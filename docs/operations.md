@@ -740,15 +740,15 @@ cast send $CREDIT_ADDR "setPeer(uint32,bytes32)" $REMOTE_EID \
 #### `homeChainEid` 部署参数护栏
 
 - `GenesisCreditFactory.homeChainEid` 与 `GenesisCredit.homeChainEid` 均为 immutable：factory 构造时写入并注入每个 credit 的 init_code，部署后无法修正。它是 `claim` 的 home-chain 门控（`endpoint.eid() == homeChainEid`）的参数来源——远程链 factory 若误把 `homeChainEid_` 设成本地 remote eid，门控在远程成立，叠加 owner 在远程也 `setMerkleRoot` 即可双铸。
-- 脚本无法自动判定此误配：远程链把 `HOME_CHAIN_EID` 填成本地 eid 时，`homeChainEid == localEid` 在远程成立，与合法的 home 链部署不可区分。故护栏是程序性的三层（与 `script/MemeverseScript.s.sol::_deployGenesisCreditFactory` NatSpec 对齐）：
-  1. 单一来源：部署脚本 `_deployGenesisCreditFactory`（`script/MemeverseScript.s.sol`）从 `HOME_CHAIN_EID` env 读规范 home eid，**绝不**从本地 endpoint 派生。每条链（home 与 remote）都传同一个规范值，消除"照搬本地 eid"的脚枪。
+- 脚本无法自动判定此误配：远程链把 `GENESIS_CREDIT_HOME_EID` 填成本地 eid 时，`homeChainEid == localEid` 在远程成立，与合法的 home 链部署不可区分。故护栏是程序性的三层（与 `script/MemeverseScript.s.sol::_deployGenesisCreditFactory` NatSpec 对齐）：
+  1. 单一来源：部署脚本 `_deployGenesisCreditFactory`（`script/MemeverseScript.s.sol`）从 `GENESIS_CREDIT_HOME_EID` env 读规范 home eid，**绝不**从本地 endpoint 派生。每条链（home 与 remote）都传同一个规范值，消除"照搬本地 eid"的脚枪。
   2. 部署后链上复核：脚本 re-read factory 的 `homeChainEid()` 并 assert 等于 env 值（防构造参数打包/顺序错误，**不**防 env 本身填错）。
   3. 日志人工对照：脚本打印 `homeChainEid` 与 `localEid`（localEid 为 best-effort，无 fork simulate 时退化为 `<unavailable>`），运维据此判定 home/remote 关系。
 - 部署后人工对照（runbook）：home 链日志须 `homeChainEid == localEid`；remote 链日志须 `homeChainEid != localEid`。任一链不符合则立即停手，已部署 factory 作废重部。
 - 第二道防线（运维纪律）：`setMerkleRoot` 仅在 home 实例调用；远程实例 `merkleRoot` 恒为 `bytes32(0)`，即便门控因 `homeChainEid` 误配在远程成立，`claim` 路径对零 root 仍 revert `InvalidProof`。此纪律是 homechain-only claim 设计的隐式防线，不得破坏。（`setMerkleRoot` 在 home 实例可重复调用；此纪律约束的是调用位置，不是调用次数。）
 - 部署路径唯一性：`GenesisCreditFactory` 必须仅经 `_deployGenesisCreditFactory` 部署，运维不得带外手动 `new GenesisCreditFactory(...)`——手动部署绕过上述全部护栏（单一来源 / re-check / 日志），会引入双铸风险。若因故必须带外部署，必须人工完成等价校验：构造参数 `homeChainEid_` 取规范 home eid、部署后 `cast call <factory> homeChainEid()` 核对、`cast call <endpoint> eid()` 对照 home/remote 关系。
 - 合约侧 fail-fast：factory 构造时 `homeChainEid_ == 0` 直接 revert `ZeroHomeChainEid`（immutable 零值会让该 factory 所有 credit 的 claim 恒 revert `NotHomeChain`，无链上修复手段，只能换新 factory + `POLendUpgradeable.setCreditFactory` 迁移）。脚本 `require(envEid != 0)`（`ZERO_HOME_CHAIN_EID`）之上再叠加合约防线。该合约防线仅覆盖零 eid 误配；非零但错误的 eid 仍须人工等价校验（见上条部署路径唯一性）。
-- 脚本侧其余前置校验（`script/MemeverseScript.s.sol::_deployGenesisCreditFactory`）：除上文 `ZERO_HOME_CHAIN_EID` 护栏外，进入部署前还 require 本地 endpoint 与 CREATE3 部署器非零（错误串 `ZERO_LOCAL_ENDPOINT` / `ZERO_OUTRUN_DEPLOYER`，factory 本体经 OutrunDeployer CREATE3 部署），并 require `HOME_CHAIN_EID` env 值不超 `uint32` 上界（`HOME_CHAIN_EID_OVERFLOW`）。
+- 脚本侧其余前置校验（`script/MemeverseScript.s.sol::_deployGenesisCreditFactory`）：除上文 `ZERO_HOME_CHAIN_EID` 护栏外，进入部署前还 require 本地 endpoint 与 CREATE3 部署器非零（错误串 `ZERO_LOCAL_ENDPOINT` / `ZERO_OUTRUN_DEPLOYER`，factory 本体经 OutrunDeployer CREATE3 部署），并 require `GENESIS_CREDIT_HOME_EID` env 值不超 `uint32` 上界（`HOME_CHAIN_EID_OVERFLOW`）。
 
 #### `setMerkleRoot` 配置
 

@@ -33,6 +33,10 @@ import {MemecoinDaoGovernorUpgradeable} from "../src/governance/MemecoinDaoGover
 import {IMemeverseRegistrationCenter} from "../src/verse/interfaces/IMemeverseRegistrationCenter.sol";
 import {MemeverseOmnichainInteroperation} from "../src/interoperation/MemeverseOmnichainInteroperation.sol";
 import {GovernanceCycleIncentivizerUpgradeable} from "../src/governance/GovernanceCycleIncentivizerUpgradeable.sol";
+import {MemeverseSwapRouter} from "../src/swap/MemeverseSwapRouter.sol";
+import {MemeverseUniswapHookLens} from "../src/swap/MemeverseUniswapHookLens.sol";
+import {IMemeverseUniswapHook} from "../src/swap/interfaces/IMemeverseUniswapHook.sol";
+import {RealV4PoolManagerBytecode} from "./RealV4PoolManagerBytecode.sol";
 
 contract MemeverseScript is BaseScript {
     using OptionsBuilder for bytes;
@@ -67,10 +71,14 @@ contract MemeverseScript is BaseScript {
     string internal constant SALT_POLSPLITTER = "POLSplitter";
     string internal constant SALT_POLSPLITTER_IMPLEMENTATION = "POLSplitterImplementation";
     string internal constant SALT_GENESIS_CREDIT_FACTORY = "GenesisCreditFactory";
+    string internal constant SALT_MEMEVERSE_UNISWAP_HOOK_LENS = "MemeverseUniswapHookLens";
+    string internal constant SALT_MEMEVERSE_SWAP_ROUTER = "MemeverseSwapRouter";
+    string internal constant SALT_UNISWAP_V4_POOL_MANAGER = "UniswapV4PoolManager";
+
+    // Canonical Uniswap Permit2 deployment (same address on every chain); overridable via env PERMIT2.
+    address internal constant CANONICAL_PERMIT2 = 0x000000000022D473030F116dDEE9F6B43aC78BA3;
 
     address internal owner;
-    address internal factory;
-    address internal router;
 
     address internal UUSD;
     address internal UETH;
@@ -114,51 +122,107 @@ contract MemeverseScript is BaseScript {
     /// @notice Executes run.
     /// @dev See the implementation for behavior details.
     function run() public broadcaster {
+        // Batch dispatch, no comment toggling: BATCH=<name> selects the call sites, DEPLOYMENT_NONCE
+        // (default 1) is the deployment generation — bump it to redeploy every CREATE3 artifact at
+        // fresh addresses (then rerun the "predict" batch and refresh the .env pins).
+        //
+        // Batches in dependency order (optimizer tier per forge invocation, see script/deploy.sh):
+        //   predict   — log every CREATE3 predicted address (run once per generation, any tier,
+        //               no broadcast needed); operator or deploy-all.sh writes them into .env
+        //   core      — tier 100000: GenesisCreditFactory (registration-center chain only; skipped
+        //               with a log on remote chains) + POLend (impl+proxy)
+        //   launcher  — tier 25000: Launcher impl+proxy + 4 siblings + fundMetaData(UETH/UUSD)
+        //   splitter  — tier 15000: POLSplitter impl+proxy
+        //   governor  — tier 500: Governor implementation template (exceeds EIP-170 at 5000+)
+        //   impls     — tier 100000: MemePol + Memecoin/YieldVault/Incentivizer implementation
+        //               templates (must precede "infra": ProxyDeployer burns these pointers)
+        //   infra     — tier 100000: LzEndpointRegistry → Registrar (variant auto-selected per
+        //               chain, remote chains setPeer back to the center pin) → ProxyDeployer →
+        //               YieldDispatcher → OmnichainInteroperation → OmnichainMemecoinStaker
+        //   center    — tier 100000: RegistrationCenter (registration-center chain only) +
+        //               peer/gas/duration wiring
+        //   poolmanager — one-time v4 PoolManager self-deploy (instance nonce 1, idempotent skip;
+        //               unaffected by DEPLOYMENT_NONCE generations)
+        //   open      — readiness-gated setSupportedUAsset(UETH/UUSD, true) as the final step;
+        //               requires MEMEVERSE_SWAP_ROUTER + MEMEVERSE_UNISWAP_HOOK wired on Launcher
         _loadScriptEnv();
 
         _chainsInit();
 
-        // _getDeployedImplementation(2);
+        uint256 nonce = vm.envOr("DEPLOYMENT_NONCE", uint256(1));
+        bytes32 batch = keccak256(bytes(vm.envOr("BATCH", string(""))));
+        // "Center chain" = the chain hosting MemeverseRegistrationCenter (+ AtLocal Registrar +
+        // GenesisCreditFactory). Fixed deployment infrastructure, not the per-registration
+        // omnichainIds the registrant chooses.
+        bool centerChain = block.chainid == vm.envUint("BSC_TESTNET_CHAINID");
 
-        // _getDeployedRegistrationCenter(2);
-
-        // _getDeployedLzEndpointRegistry(2);
-        // _getDeployedMemeverseRegistrar(2);
-        // _getDeployedMemeverseProxyDeployer(2);
-        // _getDeployedYieldDispatcher(2);
-        // _getDeployedMemeverseOmnichainInteroperation(2);
-        // _getDeployedOmnichainMemecoinStaker(2);
-        // _getDeployedMemeverseLauncher(2);
-        // _getDeployedPOLend(2);
-        // _getDeployedPOLSplitter(2);
-
-        // Update OutrunRouter after deployed
-        // _deployGenesisCreditFactory(2);             // homeChainEid guardrail — mandatory deploy path
-        // _deployPOLend(2);                            // optimizer-runs: 200
-        // _deployMemeverseLauncher(2);                 // optimizer-runs: 200
-        // _deployPOLSplitter(2);                       // optimizer-runs: 200
-        // _deployMemecoinGovernorImplementation(2);    // optimizer-runs: 2000
-        // _deployMemecoinPOLImplementation(2);         // optimizer-runs: 5000
-        // _deployImplementation(2);
-
-        // _deployLzEndpointRegistry(2);
-        // _deployMemeverseRegistrar(2);
-        // _deployMemeverseProxyDeployer(2);
-        // _deployYieldDispatcher(2);
-        // _deployMemeverseOmnichainInteroperation(2);
-        // _deployOmnichainMemecoinStaker(2);
-
-        // _deployRegistrationCenter(2);
-        // openSupportedUAssetsAfterReadiness(
-        //     MEMEVERSE_REGISTRATION_CENTER,
-        //     MEMEVERSE_SWAP_ROUTER,
-        //     MEMEVERSE_UNISWAP_HOOK
-        // );
+        if (batch == keccak256(bytes("predict"))) {
+            _getDeployedImplementation(nonce);
+            _getDeployedRegistrationCenter(nonce);
+            _getDeployedLzEndpointRegistry(nonce);
+            _getDeployedMemeverseRegistrar(nonce);
+            _getDeployedMemeverseProxyDeployer(nonce);
+            _getDeployedYieldDispatcher(nonce);
+            _getDeployedMemeverseOmnichainInteroperation(nonce);
+            _getDeployedOmnichainMemecoinStaker(nonce);
+            _getDeployedMemeverseLauncher(nonce);
+            _getDeployedPOLend(nonce);
+            _getDeployedPOLSplitter(nonce);
+        } else if (batch == keccak256(bytes("core"))) {
+            if (centerChain) {
+                _deployGenesisCreditFactory(nonce);
+            } else {
+                console.log("GenesisCreditFactory skipped on non-center chain %s", block.chainid);
+            }
+            _deployPOLend(nonce);
+        } else if (batch == keccak256(bytes("launcher"))) {
+            _deployMemeverseLauncher(nonce);
+        } else if (batch == keccak256(bytes("splitter"))) {
+            _deployPOLSplitter(nonce);
+        } else if (batch == keccak256(bytes("governor"))) {
+            _deployMemecoinGovernorImplementation(nonce);
+        } else if (batch == keccak256(bytes("impls"))) {
+            _deployMemecoinPOLImplementation(nonce);
+            _deployImplementation(nonce);
+        } else if (batch == keccak256(bytes("infra"))) {
+            _deployLzEndpointRegistry(nonce);
+            _deployMemeverseRegistrar(nonce);
+            _deployMemeverseProxyDeployer(nonce);
+            _deployYieldDispatcher(nonce);
+            _deployMemeverseOmnichainInteroperation(nonce);
+            _deployOmnichainMemecoinStaker(nonce);
+        } else if (batch == keccak256(bytes("center"))) {
+            if (!centerChain) {
+                console.log("RegistrationCenter skipped on non-center chain %s", block.chainid);
+            } else {
+                _deployRegistrationCenter(nonce);
+            }
+        } else if (batch == keccak256(bytes("poolmanager"))) {
+            // One-time infrastructure bootstrap: Uniswap v4 PoolManager via CREATE3, instance
+            // nonce pinned at 1 (never rotates with DEPLOYMENT_NONCE generations — bumping the
+            // generation redeploys Outrun contracts but never the PoolManager). Idempotent:
+            // skips with a log when the expected address already has code.
+            _deployUniswapV4PoolManager();
+        } else if (batch == keccak256(bytes("swaprouter"))) {
+            // tier 100000; requires the hook batch already run (MEMEVERSE_UNISWAP_HOOK pin) and
+            // HOOK_OWNER == OWNER so the broadcaster can drive the write-once launcher wiring.
+            _deployMemeverseSwapRouterAndWireLauncher(nonce);
+        } else if (batch == keccak256(bytes("open"))) {
+            _openSupportedUAssetsAfterReadiness(
+                MEMEVERSE_REGISTRATION_CENTER, MEMEVERSE_SWAP_ROUTER, MEMEVERSE_UNISWAP_HOOK
+            );
+        } else {
+            revert(
+                string.concat(
+                    "UnknownBatch: '",
+                    vm.envOr("BATCH", string("<unset>")),
+                    "' (expected one of: predict core launcher splitter governor impls infra center open)"
+                )
+            );
+        }
     }
 
     function _loadScriptEnv() internal {
-        factory = vm.envAddress("OUTRUN_AMM_FACTORY");
-        router = vm.envAddress("LIQUIDITY_ROUTER");
         OUTRUN_DEPLOYER = vm.envAddress("OUTRUN_DEPLOYER");
 
         // owner / LZ_ENDPOINT_REGISTRY / MEMEVERSE_REGISTRAR / MEMEVERSE_PROXY_DEPLOYER /
@@ -221,15 +285,17 @@ contract MemeverseScript is BaseScript {
         // (run() AND the standalone openSupportedUAssetsAfterReadiness entry, which both call
         // _chainsInit) has a non-empty omnichainIds for the registry content probe. run()-only
         // assignment left the standalone entry probing an empty list, i.e. passing vacuously.
-        omnichainIds = [97, 84532, 11155111];
+        omnichainIds = [97, 84532, 11155111, 421614];
 
         endpoints[97] = vm.envAddress("BSC_TESTNET_ENDPOINT");
         endpoints[84532] = vm.envAddress("BASE_SEPOLIA_ENDPOINT");
         endpoints[11155111] = vm.envAddress("ETHEREUM_SEPOLIA_ENDPOINT");
+        endpoints[421614] = vm.envAddress("ARBITRUM_SEPOLIA_ENDPOINT");
 
         endpointIds[97] = uint32(vm.envUint("BSC_TESTNET_EID"));
         endpointIds[84532] = uint32(vm.envUint("BASE_SEPOLIA_EID"));
         endpointIds[11155111] = uint32(vm.envUint("ETHEREUM_SEPOLIA_EID"));
+        endpointIds[421614] = uint32(vm.envUint("ARBITRUM_SEPOLIA_EID"));
     }
 
     /// @dev Single CREATE3 salt derivation shared by _getDeployed* and _deploy*. `saltName` is one
@@ -645,10 +711,10 @@ contract MemeverseScript is BaseScript {
     ///      home-chain gate (`endpoint.eid() == homeChainEid`). A remote-chain factory that baked in the
     ///      remote eid would open merkle minting on the remote.
     ///
-    ///      The script CANNOT auto-detect that mistake: a remote operator who sets `HOME_CHAIN_EID` to
+    ///      The script CANNOT auto-detect that mistake: a remote operator who sets `GENESIS_CREDIT_HOME_EID` to
     ///      the remote eid makes `homeChainEid == localEid` hold on the remote, indistinguishable from a
     ///      legitimate home-chain deploy. So the guardrail is procedural, in three parts:
-    ///        1. Single source — `homeChainEid` is read from the `HOME_CHAIN_EID` env var and is NEVER
+    ///        1. Single source — `homeChainEid` is read from the `GENESIS_CREDIT_HOME_EID` env var and is NEVER
     ///           derived from the local endpoint. Every chain (home and remote) passes the same canonical
     ///           value, eliminating the "copy the local eid" footgun. The raw uint256 is bound-checked
     ///           before truncating to uint32, because the on-chain re-check below cannot catch truncation
@@ -666,7 +732,7 @@ contract MemeverseScript is BaseScript {
         require(OUTRUN_DEPLOYER != address(0), "ZERO_OUTRUN_DEPLOYER");
 
         // Single source of truth: canonical home eid from env, never derived from the local endpoint.
-        uint256 envEid = vm.envUint("HOME_CHAIN_EID");
+        uint256 envEid = vm.envUint("GENESIS_CREDIT_HOME_EID");
         require(envEid != 0, "ZERO_HOME_CHAIN_EID");
         require(envEid <= type(uint32).max, "HOME_CHAIN_EID_OVERFLOW");
         uint32 homeChainEid = uint32(envEid);
@@ -692,6 +758,79 @@ contract MemeverseScript is BaseScript {
         }
 
         CREDIT_FACTORY = deployed;
+    }
+
+    /// @dev Per-chain PoolManager resolution: the chain-specific key (POOL_MANAGER_BSC_TESTNET /
+    ///      _BASE_SEPOLIA / _ETHEREUM_SEPOLIA / _ARBITRUM_SEPOLIA) wins when set; the shared
+    ///      POOL_MANAGER key is the fallback. Official Uniswap v4 testnet deployments differ per
+    ///      chain, and BSC Testnet has none (self-deployed via the "poolmanager" batch).
+    function _poolManager() internal view returns (address) {
+        string memory key = "POOL_MANAGER";
+        uint256 chainId = block.chainid;
+        if (chainId == 97) {
+            if (vm.envExists("POOL_MANAGER_BSC_TESTNET")) key = "POOL_MANAGER_BSC_TESTNET";
+        } else if (chainId == 84532) {
+            if (vm.envExists("POOL_MANAGER_BASE_SEPOLIA")) key = "POOL_MANAGER_BASE_SEPOLIA";
+        } else if (chainId == 11155111) {
+            if (vm.envExists("POOL_MANAGER_ETHEREUM_SEPOLIA")) key = "POOL_MANAGER_ETHEREUM_SEPOLIA";
+        } else if (chainId == 421614) {
+            if (vm.envExists("POOL_MANAGER_ARBITRUM_SEPOLIA")) key = "POOL_MANAGER_ARBITRUM_SEPOLIA";
+        }
+        return vm.envAddress(key);
+    }
+
+    /// @dev BATCH=poolmanager: self-deploy the v4 singleton on chains without an official one
+    ///      (BSC Testnet). CREATE3 address = f(OutrunDeployer, broadcaster, salt) with the
+    ///      instance nonce pinned at 1, so the address is stable and re-running after a
+    ///      DEPLOYMENT_NONCE bump skips instead of redeploying. initialOwner = OWNER; the
+    ///      protocol fee controller stays unset (protocol fees off — fine for a testnet).
+    function _deployUniswapV4PoolManager() internal {
+        bytes32 salt = _saltFrom(SALT_UNISWAP_V4_POOL_MANAGER, 1);
+        address expected = IOutrunDeployer(OUTRUN_DEPLOYER).getDeployed(_memeverseLauncherDeployCaller(), salt);
+        if (expected.code.length != 0) {
+            console.log("UniswapV4PoolManager already deployed on %s", expected);
+            return;
+        }
+        address poolManager = IOutrunDeployer(OUTRUN_DEPLOYER)
+            .deploy(salt, abi.encodePacked(RealV4PoolManagerBytecode.getCreationCode(), abi.encode(owner)));
+        console.log("UniswapV4PoolManager deployed on %s", poolManager);
+    }
+
+    /// @dev BATCH=swaprouter: deploys MemeverseUniswapHookLens + MemeverseSwapRouter via CREATE3,
+    ///      then completes the launcher's write-once settlement wiring in the only order that
+    ///      satisfies the on-chain checks:
+    ///        1. hook.setPoolInitializer(swapRouter)            (hook owner call)
+    ///        2. launcher.setMemeverseUniswapHook(hook)         (swapRouter still unset on the
+    ///           launcher, so only hook.launcher() == launcher is checked)
+    ///        3. launcher.setMemeverseSwapRouter(swapRouter)    (full validateSettlementWiring:
+    ///           router.hook() == hook && hook.launcher() == launcher && hook.poolInitializer() == router)
+    ///      Requires the hook batch to have run first (MEMEVERSE_UNISWAP_HOOK pin) and
+    ///      HOOK_OWNER == OWNER, since the hook-side and launcher-side owner calls all execute
+    ///      from the broadcaster.
+    function _deployMemeverseSwapRouterAndWireLauncher(uint256 nonce) internal {
+        address poolManager = _poolManager();
+        address hook = vm.envAddress("MEMEVERSE_UNISWAP_HOOK");
+        address permit2 = vm.envOr("PERMIT2", CANONICAL_PERMIT2);
+        require(vm.envAddress("HOOK_OWNER") == owner, "SWAPROUTER_BATCH_REQUIRES_HOOK_OWNER_EQ_OWNER");
+
+        bytes32 lensSalt = _saltFrom(SALT_MEMEVERSE_UNISWAP_HOOK_LENS, nonce);
+        address hookLens = IOutrunDeployer(OUTRUN_DEPLOYER)
+            .deploy(lensSalt, abi.encodePacked(type(MemeverseUniswapHookLens).creationCode, abi.encode(poolManager)));
+        console.log("MemeverseUniswapHookLens deployed on %s", hookLens);
+
+        bytes32 routerSalt = _saltFrom(SALT_MEMEVERSE_SWAP_ROUTER, nonce);
+        address swapRouter = IOutrunDeployer(OUTRUN_DEPLOYER)
+            .deploy(
+                routerSalt,
+                abi.encodePacked(
+                    type(MemeverseSwapRouter).creationCode, abi.encode(poolManager, hook, hookLens, permit2)
+                )
+            );
+        console.log("MemeverseSwapRouter deployed on %s", swapRouter);
+
+        IMemeverseUniswapHook(hook).setPoolInitializer(swapRouter);
+        IMemeverseLauncher(MEMEVERSE_LAUNCHER).setMemeverseUniswapHook(hook);
+        IMemeverseLauncher(MEMEVERSE_LAUNCHER).setMemeverseSwapRouter(swapRouter);
     }
 
     /// @dev Staticcall peer of `_readAddress`, for uint32 return values (e.g. `homeChainEid()`, endpoint `eid()`).

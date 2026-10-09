@@ -8,6 +8,7 @@ import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
 import {ImmutableState} from "@uniswap/v4-periphery/src/base/ImmutableState.sol";
 
 import {BaseScript} from "./BaseScript.s.sol";
+import {console} from "forge-std/console.sol";
 import {IOutrunDeployer} from "./deployment/interfaces/IOutrunDeployer.sol";
 import {MemeverseUniswapHookUpgradeable} from "../src/swap/MemeverseUniswapHookUpgradeable.sol";
 import {SwapFacet} from "../src/swap/SwapFacet.sol";
@@ -150,7 +151,7 @@ contract DeployMemeverseHookProxy is BaseScript {
     /// @return result All deployed addresses: hook impl/proxy, LP token impl, and the 3 facets.
     function run(uint256 nonce) public broadcaster returns (DeploymentResult memory result) {
         IOutrunDeployer outrunDeployer = IOutrunDeployer(vm.envAddress("OUTRUN_DEPLOYER"));
-        IPoolManager poolManager = IPoolManager(vm.envAddress("POOL_MANAGER"));
+        IPoolManager poolManager = IPoolManager(_poolManager());
         address hookOwner = vm.envAddress("HOOK_OWNER");
         address hookTreasury = vm.envAddress("HOOK_TREASURY");
         address hookLauncher = vm.envAddress("MEMEVERSE_LAUNCHER");
@@ -160,7 +161,29 @@ contract DeployMemeverseHookProxy is BaseScript {
         _requireNoZeroAddress(address(outrunDeployer));
         _requirePoolManagerCode(poolManager);
 
-        return _executeDeployment(outrunDeployer, deployer, poolManager, hookOwner, hookTreasury, hookLauncher, nonce);
+        DeploymentResult memory result =
+            _executeDeployment(outrunDeployer, deployer, poolManager, hookOwner, hookTreasury, hookLauncher, nonce);
+        // Machine-readable pins for deploy-all.sh backfill (MEMEVERSE_UNISWAP_HOOK).
+        console.log("MemeverseUniswapHook deployed on %s", result.hookProxy);
+        console.log("MemeverseUniswapHookImplementation deployed on %s", result.hookImplementation);
+        return result;
+    }
+
+    /// @dev Per-chain PoolManager resolution (mirrors MemeverseScript._poolManager): the
+    ///      chain-specific key wins when set, the shared POOL_MANAGER key is the fallback.
+    function _poolManager() internal view returns (address) {
+        string memory key = "POOL_MANAGER";
+        uint256 chainId = block.chainid;
+        if (chainId == 97) {
+            if (vm.envExists("POOL_MANAGER_BSC_TESTNET")) key = "POOL_MANAGER_BSC_TESTNET";
+        } else if (chainId == 84532) {
+            if (vm.envExists("POOL_MANAGER_BASE_SEPOLIA")) key = "POOL_MANAGER_BASE_SEPOLIA";
+        } else if (chainId == 11155111) {
+            if (vm.envExists("POOL_MANAGER_ETHEREUM_SEPOLIA")) key = "POOL_MANAGER_ETHEREUM_SEPOLIA";
+        } else if (chainId == 421614) {
+            if (vm.envExists("POOL_MANAGER_ARBITRUM_SEPOLIA")) key = "POOL_MANAGER_ARBITRUM_SEPOLIA";
+        }
+        return vm.envAddress(key);
     }
 
     /// @notice Deploys the implementation and a mined UUPS proxy through OutrunDeployer.

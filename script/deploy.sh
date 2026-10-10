@@ -38,16 +38,27 @@ esac
 source "$repo_root/.env"
 export BATCH="$batch"
 
+# Verification is opt-in (VERIFY=1) — mirrors OutStake deploy.sh: a post-broadcast etherscan
+# hiccup must not abort an orchestrated run after the salts are already consumed.
+verify_flags=()
+if [ "${VERIFY:-0}" = "1" ]; then verify_flags=(--verify); fi
+
 cd "$repo_root"
 broadcast_flags=(--broadcast)
 if [ "$batch" = "predict" ]; then
     broadcast_flags=()   # predict is view-only; nothing to broadcast
 fi
 
+# Explicit key: MemeverseScript links RealV4PoolManagerBytecode as an EXTERNAL library, and
+# forge deploys linked libraries from its own resolved account — without a key that is the
+# default sender (0x1804…), which cannot sign the broadcast. Passing the key makes both the
+# library predeploy and startBroadcast(deployer) (same address) broadcastable.
 forge script script/MemeverseScript.s.sol:MemeverseScript --rpc-url "$chain" \
+    --private-key "$PRIVATE_KEY" \
     --optimize --optimizer-runs "$optimizer_runs" \
     --via-ir \
     "${chain_flags[@]}" \
     "${broadcast_flags[@]}" \
     --ffi -vvvv \
+    "${verify_flags[@]}" \
     "$@"

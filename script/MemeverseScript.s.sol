@@ -305,6 +305,19 @@ contract MemeverseScript is BaseScript {
         return keccak256(abi.encodePacked(saltName, nonce));
     }
 
+    /// @dev Idempotent CREATE3 deploy: when the predicted address already holds code, it is ours
+    ///      from a prior same-nonce run — return it unchanged so a re-run of a half-failed batch
+    ///      resumes to completion instead of colliding on the consumed salt (DEPLOYMENT_FAILED).
+    ///      Downstream pin requires still hold on the skip path: prediction and deployment share
+    ///      the same (OutrunDeployer, broadcaster, salt) address recipe.
+    function _deployOnce(bytes32 salt, bytes memory creationCode) internal returns (address deployed) {
+        address expected = IOutrunDeployer(OUTRUN_DEPLOYER).getDeployed(_memeverseLauncherDeployCaller(), salt);
+        // The zero guard is test-environment armor: a real CREATE3 prediction is never zero, but a
+        // mock deployer predicting address(0) must not trip the skip on mocked-zero-address code.
+        if (expected != address(0) && expected.code.length != 0) return expected;
+        return IOutrunDeployer(OUTRUN_DEPLOYER).deploy(salt, creationCode);
+    }
+
     /// @dev Logs the predicted CREATE3 address of one artifact. `deployCaller` is the account that will
     ///      call IOutrunDeployer.deploy — always `_memeverseLauncherDeployCaller()` (the broadcaster
     ///      deployer, or address(this) in tests), since OutrunDeployer namespaces each salt by msg.sender.
@@ -383,15 +396,14 @@ contract MemeverseScript is BaseScript {
         bytes memory initializeData,
         string memory proxyMismatchError
     ) internal returns (address proxy) {
-        address implementation = IOutrunDeployer(OUTRUN_DEPLOYER)
-            .deploy(_saltFrom(implementationSaltName, nonce), implementationCreationCode);
+        address implementation = _deployOnce(_saltFrom(implementationSaltName, nonce), implementationCreationCode);
 
         bytes memory creationCode =
             abi.encodePacked(type(ERC1967Proxy).creationCode, abi.encode(implementation, initializeData));
 
         bytes32 salt = _saltFrom(proxySaltName, nonce);
         address predictedProxy = IOutrunDeployer(OUTRUN_DEPLOYER).getDeployed(_memeverseLauncherDeployCaller(), salt);
-        proxy = IOutrunDeployer(OUTRUN_DEPLOYER).deploy(salt, creationCode);
+        proxy = _deployOnce(salt, creationCode);
         require(proxy == predictedProxy, proxyMismatchError);
     }
 
@@ -405,11 +417,11 @@ contract MemeverseScript is BaseScript {
 
         bytes memory memecoinCreationCode = abi.encodePacked(type(Memecoin).creationCode, abi.encode(localEndpoint));
 
-        address memecoinImplementation = IOutrunDeployer(OUTRUN_DEPLOYER).deploy(memecoinSalt, memecoinCreationCode);
+        address memecoinImplementation = _deployOnce(memecoinSalt, memecoinCreationCode);
         address memecoinYieldVaultImplementation =
-            IOutrunDeployer(OUTRUN_DEPLOYER).deploy(memecoinYieldVaultSalt, type(MemecoinYieldVault).creationCode);
-        address cycleIncentivizerImplementation = IOutrunDeployer(OUTRUN_DEPLOYER)
-            .deploy(incentivizerSalt, type(GovernanceCycleIncentivizerUpgradeable).creationCode);
+            _deployOnce(memecoinYieldVaultSalt, type(MemecoinYieldVault).creationCode);
+        address cycleIncentivizerImplementation =
+            _deployOnce(incentivizerSalt, type(GovernanceCycleIncentivizerUpgradeable).creationCode);
 
         // These pins are burned into MemeverseProxyDeployer's constructor args and cloned per verse;
         // an actual address that diverges from its pin means the env was not pre-filled for the
@@ -434,8 +446,7 @@ contract MemeverseScript is BaseScript {
         address localEndpoint = endpoints[uint32(block.chainid)];
         require(localEndpoint != address(0), "ZERO_LOCAL_ENDPOINT");
         bytes memory memecoinPOLCreationCode = abi.encodePacked(type(MemePol).creationCode, abi.encode(localEndpoint));
-        address memecoinPOLImplementation =
-            IOutrunDeployer(OUTRUN_DEPLOYER).deploy(memecoinPOLSalt, memecoinPOLCreationCode);
+        address memecoinPOLImplementation = _deployOnce(memecoinPOLSalt, memecoinPOLCreationCode);
         require(memecoinPOLImplementation == POL_IMPLEMENTATION, "POL_IMPLEMENTATION_DEPLOY_MISMATCH");
 
         console.log("MemecoinPOLImplementation deployed on %s", memecoinPOLImplementation);
@@ -444,7 +455,7 @@ contract MemeverseScript is BaseScript {
     function _deployMemecoinGovernorImplementation(uint256 nonce) internal {
         bytes32 governorSalt = _saltFrom(SALT_MEMECOIN_GOVERNOR_IMPLEMENTATION, nonce);
         address memecoinDaoGovernorImplementation =
-            IOutrunDeployer(OUTRUN_DEPLOYER).deploy(governorSalt, type(MemecoinDaoGovernorUpgradeable).creationCode);
+            _deployOnce(governorSalt, type(MemecoinDaoGovernorUpgradeable).creationCode);
         require(
             memecoinDaoGovernorImplementation == MEMECOIN_GOVERNOR_IMPLEMENTATION,
             "MEMECOIN_GOVERNOR_IMPLEMENTATION_DEPLOY_MISMATCH"
@@ -498,7 +509,7 @@ contract MemeverseScript is BaseScript {
     function _deployLzEndpointRegistry(uint256 nonce) internal {
         bytes memory creationCode = abi.encodePacked(type(LzEndpointRegistry).creationCode, abi.encode(owner));
         bytes32 salt = _saltFrom(SALT_LZ_ENDPOINT_REGISTRY, nonce);
-        address lzEndpointRegistryAddr = IOutrunDeployer(OUTRUN_DEPLOYER).deploy(salt, creationCode);
+        address lzEndpointRegistryAddr = _deployOnce(salt, creationCode);
         // LZ_ENDPOINT_REGISTRY is a required env pin consumed by downstream constructor args (center/
         // interoperation) and readiness probes; a CREATE3 actual address that diverges from it
         // means the env was not pre-filled for the current nonce — fail fast so the fresh deploy cannot
@@ -542,7 +553,7 @@ contract MemeverseScript is BaseScript {
 
         bytes32 salt = _saltFrom(SALT_MEMEVERSE_REGISTRAR, nonce);
         bytes memory creationCode = abi.encodePacked(creationBytecode, encodedArgs);
-        address memeverseRegistrarAddr = IOutrunDeployer(OUTRUN_DEPLOYER).deploy(salt, creationCode);
+        address memeverseRegistrarAddr = _deployOnce(salt, creationCode);
         console.log("MemeverseRegistrar deployed on %s", memeverseRegistrarAddr);
 
         if (block.chainid != vm.envUint("BSC_TESTNET_CHAINID")) {
@@ -572,7 +583,7 @@ contract MemeverseScript is BaseScript {
         );
 
         bytes32 salt = _saltFrom(SALT_MEMEVERSE_PROXY_DEPLOYER, nonce);
-        address memeverseProxyDeployer = IOutrunDeployer(OUTRUN_DEPLOYER).deploy(salt, creationCode);
+        address memeverseProxyDeployer = _deployOnce(salt, creationCode);
         // MEMEVERSE_PROXY_DEPLOYER is a required env pin burned into the launcher's initialize args;
         // a CREATE3 actual address that diverges from it means the env was not pre-filled for the
         // current nonce — fail fast in simulation, before broadcast, so the fresh deploy cannot be
@@ -597,13 +608,12 @@ contract MemeverseScript is BaseScript {
         bytes32 salt = _saltFrom(SALT_MEMEVERSE_LAUNCHER, nonce);
         address predictedLauncherProxy = IOutrunDeployer(OUTRUN_DEPLOYER).getDeployed(deployCaller, salt);
         bytes32 implementationSalt = _saltFrom(SALT_MEMEVERSE_LAUNCHER_IMPLEMENTATION, nonce);
-        address implementation = IOutrunDeployer(OUTRUN_DEPLOYER)
-            .deploy(implementationSalt, type(MemeverseLauncherUpgradeable).creationCode);
+        address implementation = _deployOnce(implementationSalt, type(MemeverseLauncherUpgradeable).creationCode);
 
         bytes memory creationCode = _buildMemeverseLauncherCreationCode(
             implementation, initialOwner, localEndpoint, predictedLauncherProxy, polendProxy, polSplitterProxy
         );
-        address memeverseLauncherAddr = IOutrunDeployer(OUTRUN_DEPLOYER).deploy(salt, creationCode);
+        address memeverseLauncherAddr = _deployOnce(salt, creationCode);
         require(memeverseLauncherAddr == predictedLauncherProxy, "LAUNCHER_PROXY_MISMATCH");
 
         IMemeverseLauncher launcher = IMemeverseLauncher(memeverseLauncherAddr);
@@ -655,15 +665,14 @@ contract MemeverseScript is BaseScript {
         bytes32 polendSalt = _saltFrom(SALT_POLEND, nonce);
         address predictedPolendProxy = IOutrunDeployer(OUTRUN_DEPLOYER).getDeployed(deployCaller, polendSalt);
         bytes32 implementationSalt = _saltFrom(SALT_POLEND_IMPLEMENTATION, nonce);
-        address implementation =
-            IOutrunDeployer(OUTRUN_DEPLOYER).deploy(implementationSalt, type(POLendUpgradeable).creationCode);
+        address implementation = _deployOnce(implementationSalt, type(POLendUpgradeable).creationCode);
 
         // Build proxy creation code with predicted dependency addresses
         bytes memory creationCode =
             _buildPOLendCreationCode(implementation, initialOwner, predictedLauncherProxy, predictedPOLSplitterProxy);
 
         // Deploy POLendUpgradeable proxy via CREATE3 and verify against cached prediction
-        address polendAddr = IOutrunDeployer(OUTRUN_DEPLOYER).deploy(polendSalt, creationCode);
+        address polendAddr = _deployOnce(polendSalt, creationCode);
         require(polendAddr == predictedPolendProxy, "POLEND_PROXY_MISMATCH");
 
         // Verify local config (owner, treasury, interest rate, leverage factor).
@@ -688,14 +697,13 @@ contract MemeverseScript is BaseScript {
 
         // Deploy POLSplitterUpgradeable implementation via CREATE3
         bytes32 implementationSalt = _saltFrom(SALT_POLSPLITTER_IMPLEMENTATION, nonce);
-        address implementation =
-            IOutrunDeployer(OUTRUN_DEPLOYER).deploy(implementationSalt, type(POLSplitterUpgradeable).creationCode);
+        address implementation = _deployOnce(implementationSalt, type(POLSplitterUpgradeable).creationCode);
 
         // Build proxy creation code with actual Launcher address
         bytes memory creationCode = _buildPOLSplitterCreationCode(implementation, initialOwner, launcherProxy);
 
         // Deploy POLSplitterUpgradeable proxy via CREATE3
-        address polSplitterAddr = IOutrunDeployer(OUTRUN_DEPLOYER).deploy(polSplitterSalt, creationCode);
+        address polSplitterAddr = _deployOnce(polSplitterSalt, creationCode);
         require(polSplitterAddr == predictedPOLSplitterProxy, "POLSPLITTER_PROXY_MISMATCH");
 
         // Verify wiring: polend() must match the already-deployed POLendUpgradeable proxy
@@ -740,7 +748,7 @@ contract MemeverseScript is BaseScript {
         bytes32 salt = _saltFrom(SALT_GENESIS_CREDIT_FACTORY, nonce);
         bytes memory code =
             abi.encodePacked(type(GenesisCreditFactory).creationCode, abi.encode(localEndpoint, homeChainEid, owner));
-        address deployed = IOutrunDeployer(OUTRUN_DEPLOYER).deploy(salt, code);
+        address deployed = _deployOnce(salt, code);
 
         // On-chain re-check: the factory actually received the canonical home eid. Guards against
         // constructor-arg packing/order mistakes only; the semantic check is an operator step.
@@ -791,8 +799,8 @@ contract MemeverseScript is BaseScript {
             console.log("UniswapV4PoolManager already deployed on %s", expected);
             return;
         }
-        address poolManager = IOutrunDeployer(OUTRUN_DEPLOYER)
-            .deploy(salt, abi.encodePacked(RealV4PoolManagerBytecode.getCreationCode(), abi.encode(owner)));
+        address poolManager =
+            _deployOnce(salt, abi.encodePacked(RealV4PoolManagerBytecode.getCreationCode(), abi.encode(owner)));
         console.log("UniswapV4PoolManager deployed on %s", poolManager);
     }
 
@@ -814,23 +822,34 @@ contract MemeverseScript is BaseScript {
         require(vm.envAddress("HOOK_OWNER") == owner, "SWAPROUTER_BATCH_REQUIRES_HOOK_OWNER_EQ_OWNER");
 
         bytes32 lensSalt = _saltFrom(SALT_MEMEVERSE_UNISWAP_HOOK_LENS, nonce);
-        address hookLens = IOutrunDeployer(OUTRUN_DEPLOYER)
-            .deploy(lensSalt, abi.encodePacked(type(MemeverseUniswapHookLens).creationCode, abi.encode(poolManager)));
+        address hookLens = _deployOnce(
+            lensSalt, abi.encodePacked(type(MemeverseUniswapHookLens).creationCode, abi.encode(poolManager))
+        );
         console.log("MemeverseUniswapHookLens deployed on %s", hookLens);
 
         bytes32 routerSalt = _saltFrom(SALT_MEMEVERSE_SWAP_ROUTER, nonce);
-        address swapRouter = IOutrunDeployer(OUTRUN_DEPLOYER)
-            .deploy(
-                routerSalt,
-                abi.encodePacked(
-                    type(MemeverseSwapRouter).creationCode, abi.encode(poolManager, hook, hookLens, permit2)
-                )
-            );
+        address swapRouter = _deployOnce(
+            routerSalt,
+            abi.encodePacked(type(MemeverseSwapRouter).creationCode, abi.encode(poolManager, hook, hookLens, permit2))
+        );
         console.log("MemeverseSwapRouter deployed on %s", swapRouter);
 
-        IMemeverseUniswapHook(hook).setPoolInitializer(swapRouter);
-        IMemeverseLauncher(MEMEVERSE_LAUNCHER).setMemeverseUniswapHook(hook);
-        IMemeverseLauncher(MEMEVERSE_LAUNCHER).setMemeverseSwapRouter(swapRouter);
+        // Resume guards: launcher.setMemeverseUniswapHook is write-once (HookAlreadyConfigured),
+        // so it runs only while the launcher's hook slot is still zero. On the resume path the
+        // remaining two calls are safe to repeat — setPoolInitializer is a plain setter, and
+        // setMemeverseSwapRouter re-validates the full wiring and rewrites the same value.
+        (address wiredHook,) = IMemeverseLauncher(MEMEVERSE_LAUNCHER).getCanonicalSwapDependencies();
+        if (wiredHook == address(0)) {
+            IMemeverseUniswapHook(hook).setPoolInitializer(swapRouter);
+            IMemeverseLauncher(MEMEVERSE_LAUNCHER).setMemeverseUniswapHook(hook);
+            IMemeverseLauncher(MEMEVERSE_LAUNCHER).setMemeverseSwapRouter(swapRouter);
+        } else {
+            require(wiredHook == hook, "WIRED_HOOK_MISMATCH");
+            if (IMemeverseUniswapHook(hook).poolInitializer() != swapRouter) {
+                IMemeverseUniswapHook(hook).setPoolInitializer(swapRouter);
+            }
+            IMemeverseLauncher(MEMEVERSE_LAUNCHER).setMemeverseSwapRouter(swapRouter);
+        }
     }
 
     /// @dev Staticcall peer of `_readAddress`, for uint32 return values (e.g. `homeChainEid()`, endpoint `eid()`).
@@ -1017,10 +1036,26 @@ contract MemeverseScript is BaseScript {
         internal
     {
         _requireRegistrationCenterReady(registrationCenter);
+        _ensureCanonicalPairReserve();
         _requireDeploymentReady(swapRouter, hook);
 
         IMemeverseRegistrationCenter(registrationCenter).setSupportedUAsset(UETH, true);
         IMemeverseRegistrationCenter(registrationCenter).setSupportedUAsset(UUSD, true);
+    }
+
+    /// @dev The initial UETH/UUSD settlement-dust reserve has no dedicated deploy batch — the
+    ///      open phase is its canonical wiring point (mirrors onboardUAsset step 2: the readiness
+    ///      gate below reverts UETH/UUSD_RESERVE_NOT_READY until the cap is configured).
+    ///      Idempotent: writes only when the current cap is zero, so re-runs and manually
+    ///      configured reserves are untouched. UASSET_MAX_SETTLEMENT_DUST_RESERVE overrides the
+    ///      default (1e9 — the value the POLend test suites use as the dust cap).
+    function _ensureCanonicalPairReserve() internal {
+        uint256 cap = vm.envOr("UASSET_MAX_SETTLEMENT_DUST_RESERVE", uint256(1e9));
+        require(cap <= type(uint128).max, "MAX_SETTLEMENT_DUST_RESERVE_TOO_BIG");
+        (, uint128 uethMax) = _readSettlementDustState(UETH);
+        if (uethMax == 0) POLendUpgradeable(POLEND).setMaxSettlementDustReserve(UETH, uint128(cap));
+        (, uint128 uusdMax) = _readSettlementDustState(UUSD);
+        if (uusdMax == 0) POLendUpgradeable(POLEND).setMaxSettlementDustReserve(UUSD, uint128(cap));
     }
 
     function openSupportedUAssetsAfterReadiness(address registrationCenter, address swapRouter, address hook)
@@ -1587,7 +1622,7 @@ contract MemeverseScript is BaseScript {
         );
 
         bytes32 salt = _saltFrom(SALT_MEMEVERSE_OMNICHAIN_INTEROPERATION, nonce);
-        address interoperation = IOutrunDeployer(OUTRUN_DEPLOYER).deploy(salt, creationCode);
+        address interoperation = _deployOnce(salt, creationCode);
 
         // Cache the artifact so a same-run readiness gate (_requireDeploymentReady) reads the real
         // address instead of requiring the env pre-fill (mirrors the LAUNCHER/POLEND/POLSPLITTER

@@ -183,6 +183,10 @@ contract MockScriptPOLend {
         DustState memory state = dustStates[uAsset];
         return (state.reserve, state.maxReserve);
     }
+
+    function setMaxSettlementDustReserve(address uAsset, uint128 maxReserve) external {
+        dustStates[uAsset].maxReserve = maxReserve;
+    }
 }
 
 contract MockScriptPOLSplitter {
@@ -727,14 +731,36 @@ contract MemeverseScriptTest is Test {
         MockScriptRegistrationCenter center = new MockScriptRegistrationCenter();
         center.setLzEndpointRegistry(LZ_ENDPOINT_REGISTRY);
         (address readyRouter, address readyHook) = _configureReadySwap();
-        polend.setSettlementDustState(UETH, 0, 0);
+        polend.setSettlementDustState(UETH, 0, 1);
         polend.setSettlementDustState(UUSD, 0, 1);
+        // The reserve-missing lever is no longer a readiness failure (the open batch idempotently
+        // self-heals it), so break fund metadata instead - still a hard readiness gate.
+        launcher.setFundMetaData(UETH, MIN_GREEN_MIN_TOTAL_FUND - 1, MIN_GREEN_FUND_BASED_AMOUNT);
 
-        vm.expectRevert("UETH_RESERVE_NOT_READY");
+        vm.expectRevert("UETH_FUND_METADATA_NOT_READY");
         script.openSupportedUAssetsAfterReadinessForTest(address(center), readyRouter, readyHook);
 
         assertFalse(center.supportedUAssets(UETH));
         assertFalse(center.supportedUAssets(UUSD));
+    }
+
+    // The open batch wires the initial UETH/UUSD settlement-dust reserve itself (no dedicated
+    // deploy batch exists for it): a zero cap is set to the default 1e9 before the gate runs.
+    function testOpenSupportedUAssetsAfterReadinessSetsMissingReserveToDefault() external {
+        MockScriptRegistrationCenter center = new MockScriptRegistrationCenter();
+        center.setLzEndpointRegistry(LZ_ENDPOINT_REGISTRY);
+        (address readyRouter, address readyHook) = _configureReadySwap();
+        polend.setSettlementDustState(UETH, 0, 0);
+        polend.setSettlementDustState(UUSD, 0, 0);
+
+        script.openSupportedUAssetsAfterReadinessForTest(address(center), readyRouter, readyHook);
+
+        (, uint128 uethMax) = polend.settlementDustStates(UETH);
+        (, uint128 uusdMax) = polend.settlementDustStates(UUSD);
+        assertEq(uethMax, 1e9);
+        assertEq(uusdMax, 1e9);
+        assertTrue(center.supportedUAssets(UETH));
+        assertTrue(center.supportedUAssets(UUSD));
     }
 
     function testOpenSupportedUAssetsAfterReadinessRejectsMissingRegistrationCenterCode() external {

@@ -43,7 +43,6 @@ contract DeployMemeverseHookProxy is BaseScript {
     /// @dev Generic CREATE3-salt-consumed error for LP-token / facet / hook-implementation
     ///      deploys; `saltSeed` identifies which artifact collided (its hex literal is readable).
     error ArtifactCreate3SaltConsumed(bytes saltSeed, bytes32 salt, address create3Proxy);
-    error ExistingIntermediateDeploymentNotReusable(address deployed);
     error ExistingHookOwnerMismatch(address hook, address expectedOwner, address actualOwner);
     error ExistingHookTreasuryMismatch(address hook, address expectedTreasury, address actualTreasury);
     error ExistingHookPoolManagerMismatch(address hook, address expectedPoolManager, address actualPoolManager);
@@ -119,8 +118,10 @@ contract DeployMemeverseHookProxy is BaseScript {
     ///      calls become six independent on-chain transactions — NOT a single atomic transaction.
     ///      Simulation (forge script without --broadcast) is a full dry-run: any failure reverts the
     ///      whole script with zero on-chain state and no CREATE3 salt consumed. After --broadcast,
-    ///      a partial on-chain failure does NOT roll back earlier deploys — it consumes CREATE3 salts
-    ///      and DEPLOYMENT_NONCE must be incremented to recover. deployHookProxy(...) is a programmatic/test
+    ///      a partial on-chain failure does NOT roll back earlier deploys — but every artifact is
+    ///      deployed idempotently (an already-deployed artifact is reused at its predicted address),
+    ///      so a re-run at the SAME DEPLOYMENT_NONCE resumes from where it stopped; the nonce only
+    ///      needs incrementing when the code itself changed. deployHookProxy(...) is a programmatic/test
     ///      entrypoint (no broadcaster): its six deploys run inside one call and revert atomically, but it is
     ///      not a production EOA atomic path — production deploys use run() (non-atomic, 6-broadcast).
     ///
@@ -139,17 +140,20 @@ contract DeployMemeverseHookProxy is BaseScript {
     ///      facet deployment and Router initialization require no storage seeding for delegatecalls.
     ///
     ///      WARNING: do NOT extract individual deployment steps into separate transactions. A partial
-    ///      deployment leaves CREATE3 salts consumed and requires incrementing the nonce to recover.
+    ///      deployment consumes CREATE3 salts; recovery is a same-nonce re-run (idempotent artifact
+    ///      reuse), not manual step extraction.
     /// @return result All deployed addresses: hook impl/proxy, LP token impl, and the 3 facets.
-    function run() public returns (DeploymentResult memory result) {
-        return run(vm.envUint("DEPLOYMENT_NONCE"));
+    /// @notice Single forge entrypoint (forge refuses ABIs with overloaded `run` functions):
+    ///          reads DEPLOYMENT_NONCE from the environment and broadcasts.
+    function run() public broadcaster returns (DeploymentResult memory result) {
+        return _run(vm.envUint("DEPLOYMENT_NONCE"));
     }
 
     /// @notice Executes the deployment using environment-provided production addresses and deployment nonce.
     /// @dev The nonce is part of the CREATE3 salts and must be incremented for each new deploy.
     /// @param nonce Deployment version nonce.
     /// @return result All deployed addresses: hook impl/proxy, LP token impl, and the 3 facets.
-    function run(uint256 nonce) public broadcaster returns (DeploymentResult memory result) {
+    function _run(uint256 nonce) internal returns (DeploymentResult memory result) {
         IOutrunDeployer outrunDeployer = IOutrunDeployer(vm.envAddress("OUTRUN_DEPLOYER"));
         IPoolManager poolManager = IPoolManager(_poolManager());
         address hookOwner = vm.envAddress("HOOK_OWNER");
@@ -506,8 +510,9 @@ contract DeployMemeverseHookProxy is BaseScript {
     }
 
     /// @notice Predicts, guards, and deploys any single-salt CREATE3 artifact in one pass.
-    /// @dev Computes the address once. If that address already has code, reverts
-    ///      `ExistingIntermediateDeploymentNotReusable` (partial same-nonce leftovers are not reused).
+    /// @dev Computes the address once. If that address already has code, it is a leftover from a
+    ///      partially completed same-nonce run — reuse it and resume (the deployment doctrine is
+    ///      "code change requires a new DEPLOYMENT_NONCE", so address ownership implies identity).
     ///      If the CREATE3 proxy slot is occupied, reverts `ArtifactCreate3SaltConsumed` (saltSeed
     ///      echoes which artifact collided). A landed address that defies prediction reverts
     ///      `ProxyDeploymentMismatch`.
@@ -525,7 +530,7 @@ contract DeployMemeverseHookProxy is BaseScript {
         bytes memory creationCode
     ) internal returns (address deployed) {
         (bytes32 salt, address expected) = _computeArtifact(outrunDeployer, deployerNamespace, nonce, saltSeed);
-        if (expected.code.length != 0) revert ExistingIntermediateDeploymentNotReusable(expected);
+        if (expected.code.length != 0) return expected; // same-nonce rerun: artifact is ours, resume
         address create3Proxy = _create3ProxyAddress(outrunDeployer, deployerNamespace, salt);
         if (create3Proxy.code.length != 0) revert ArtifactCreate3SaltConsumed(saltSeed, salt, create3Proxy);
         deployed = outrunDeployer.deploy(salt, creationCode);

@@ -667,69 +667,118 @@ contract DeployMemeverseHookProxyTest is Test {
         assertEq(hookImpl.code.length, 0);
     }
 
-    /// @dev Asserts an occupied intermediate-deployment address (stale bytecode) is rejected and the next
-    ///      intermediate's CREATE3 salt is NOT consumed. Shared by the 5 occupation-guard tests.
-    function _assertIntermediateDeploymentNotReusable(address occupied, address nextCreate3Proxy) internal {
+    /// @dev Shared setup for the five same-nonce resume tests: a garbage-etched artifact must be
+    ///      REUSED (deploy returns the occupied address, no revert) and the deployment continues
+    ///      with the next artifact, consuming its CREATE3 salt. Asserted through the per-artifact
+    ///      seams because the full deployHookProxy call is atomic in tests — a downstream garbage
+    ///      revert would roll the whole call back, unlike a real broadcast where each step is its
+    ///      own transaction.
+    function _etchedResumeSetup() internal {
         vm.etch(POOL_MANAGER, hex"01");
         outrunDeployer.transferOwnership(address(script));
-        vm.etch(occupied, hex"01");
-
-        _deployExpectingRevert(
-            abi.encodeWithSelector(
-                DeployMemeverseHookProxy.ExistingIntermediateDeploymentNotReusable.selector, occupied
-            )
-        );
-
-        assertEq(nextCreate3Proxy.code.length, 0);
     }
 
-    function testDeployProxyRejectsOccupiedLpTokenImplementationBeforeSwapFacetSaltUse() external {
+    function testDeployProxyResumesPastOccupiedLpTokenImplementation() external {
+        _etchedResumeSetup();
         (, address lpTokenImpl) =
             script.exposedComputeLpTokenImpl(IOutrunDeployer(address(outrunDeployer)), address(script), 1);
+        vm.etch(lpTokenImpl, hex"01");
+        vm.prank(address(script));
+        script.exposedDeployLpTokenImpl(IOutrunDeployer(address(outrunDeployer)), address(script), 1);
+        assertEq(lpTokenImpl.code.length, 1, "occupied artifact must be reused, not redeployed or burnt");
         (bytes32 swapFacetSalt,) =
             script.exposedComputeSwapFacet(IOutrunDeployer(address(outrunDeployer)), address(script), 1);
-        _assertIntermediateDeploymentNotReusable(lpTokenImpl, _create3ProxyAddress(address(script), swapFacetSalt));
+        vm.prank(address(script));
+        script.exposedDeploySwapFacet(
+            IOutrunDeployer(address(outrunDeployer)), address(script), 1, IPoolManager(POOL_MANAGER)
+        );
+        assertGt(
+            _create3ProxyAddress(address(script), swapFacetSalt).code.length, 0, "resume must consume the next salt"
+        );
     }
 
-    function testDeployProxyRejectsOccupiedSwapFacetBeforeDynamicFeeFacetSaltUse() external {
+    function testDeployProxyResumesPastOccupiedSwapFacet() external {
+        _etchedResumeSetup();
         (, address swapFacet) =
             script.exposedComputeSwapFacet(IOutrunDeployer(address(outrunDeployer)), address(script), 1);
+        vm.etch(swapFacet, hex"01");
+        vm.prank(address(script));
+        script.exposedDeploySwapFacet(
+            IOutrunDeployer(address(outrunDeployer)), address(script), 1, IPoolManager(POOL_MANAGER)
+        );
+        assertEq(swapFacet.code.length, 1, "occupied artifact must be reused, not redeployed or burnt");
         (bytes32 dynamicFeeFacetSalt,) =
             script.exposedComputeDynamicFeeFacet(IOutrunDeployer(address(outrunDeployer)), address(script), 1);
-        _assertIntermediateDeploymentNotReusable(swapFacet, _create3ProxyAddress(address(script), dynamicFeeFacetSalt));
+        vm.prank(address(script));
+        script.exposedDeployDynamicFeeFacet(
+            IOutrunDeployer(address(outrunDeployer)), address(script), 1, IPoolManager(POOL_MANAGER)
+        );
+        assertGt(
+            _create3ProxyAddress(address(script), dynamicFeeFacetSalt).code.length,
+            0,
+            "resume must consume the next salt"
+        );
     }
 
-    function testDeployProxyRejectsOccupiedDynamicFeeFacetBeforeSettlementFacetSaltUse() external {
+    function testDeployProxyResumesPastOccupiedDynamicFeeFacet() external {
+        _etchedResumeSetup();
         (, address dynamicFeeFacet) =
             script.exposedComputeDynamicFeeFacet(IOutrunDeployer(address(outrunDeployer)), address(script), 1);
+        vm.etch(dynamicFeeFacet, hex"01");
+        vm.prank(address(script));
+        script.exposedDeployDynamicFeeFacet(
+            IOutrunDeployer(address(outrunDeployer)), address(script), 1, IPoolManager(POOL_MANAGER)
+        );
+        assertEq(dynamicFeeFacet.code.length, 1, "occupied artifact must be reused, not redeployed or burnt");
         (bytes32 settlementFacetSalt,) =
             script.exposedComputeSettlementFacet(IOutrunDeployer(address(outrunDeployer)), address(script), 1);
-        _assertIntermediateDeploymentNotReusable(
-            dynamicFeeFacet, _create3ProxyAddress(address(script), settlementFacetSalt)
+        vm.prank(address(script));
+        script.exposedDeploySettlementFacet(
+            IOutrunDeployer(address(outrunDeployer)), address(script), 1, IPoolManager(POOL_MANAGER)
+        );
+        assertGt(
+            _create3ProxyAddress(address(script), settlementFacetSalt).code.length,
+            0,
+            "resume must consume the next salt"
         );
     }
 
-    function testDeployProxyRejectsOccupiedSettlementFacetBeforeHookImplementationSaltUse() external {
+    function testDeployProxyResumesPastOccupiedSettlementFacet() external {
+        _etchedResumeSetup();
         (, address settlementFacet) =
             script.exposedComputeSettlementFacet(IOutrunDeployer(address(outrunDeployer)), address(script), 1);
+        vm.etch(settlementFacet, hex"01");
+        vm.prank(address(script));
+        script.exposedDeploySettlementFacet(
+            IOutrunDeployer(address(outrunDeployer)), address(script), 1, IPoolManager(POOL_MANAGER)
+        );
+        assertEq(settlementFacet.code.length, 1, "occupied artifact must be reused, not redeployed or burnt");
         (bytes32 hookImplSalt,) =
             script.exposedComputeHookImpl(IOutrunDeployer(address(outrunDeployer)), address(script), 1);
-        _assertIntermediateDeploymentNotReusable(settlementFacet, _create3ProxyAddress(address(script), hookImplSalt));
+        vm.prank(address(script));
+        script.exposedDeployHookImpl(
+            IOutrunDeployer(address(outrunDeployer)), address(script), 1, IPoolManager(POOL_MANAGER)
+        );
+        assertGt(
+            _create3ProxyAddress(address(script), hookImplSalt).code.length, 0, "resume must consume the next salt"
+        );
     }
 
-    function testDeployProxyRejectsOccupiedHookImplementationBeforeHookProxySaltUse() external {
-        (bytes32 hookProxySalt,,) = script.exposedSelectProxySalt(
-            IOutrunDeployer(address(outrunDeployer)),
-            address(script),
-            1,
-            HOOK_OWNER,
-            HOOK_TREASURY,
-            IPoolManager(POOL_MANAGER),
-            HOOK_LAUNCHER
-        );
+    function testDeployProxyResumesPastOccupiedHookImplementation() external {
+        _etchedResumeSetup();
+        (bytes32 lpTokenSalt,) =
+            script.exposedComputeLpTokenImpl(IOutrunDeployer(address(outrunDeployer)), address(script), 1);
         (, address hookImpl) =
             script.exposedComputeHookImpl(IOutrunDeployer(address(outrunDeployer)), address(script), 1);
-        _assertIntermediateDeploymentNotReusable(hookImpl, _create3ProxyAddress(address(script), hookProxySalt));
+        vm.etch(hookImpl, hex"01");
+        vm.prank(address(script));
+        script.exposedDeployHookImpl(
+            IOutrunDeployer(address(outrunDeployer)), address(script), 1, IPoolManager(POOL_MANAGER)
+        );
+        assertEq(hookImpl.code.length, 1, "occupied artifact must be reused, not redeployed or burnt");
+        vm.prank(address(script));
+        script.exposedDeployLpTokenImpl(IOutrunDeployer(address(outrunDeployer)), address(script), 1);
+        assertGt(_create3ProxyAddress(address(script), lpTokenSalt).code.length, 0, "resume must consume the next salt");
     }
 
     function testDeploySwapFacetRejectsConsumedCreate3Salt() external {

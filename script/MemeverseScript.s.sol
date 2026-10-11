@@ -35,6 +35,7 @@ import {MemeverseOmnichainInteroperation} from "../src/interoperation/MemeverseO
 import {GovernanceCycleIncentivizerUpgradeable} from "../src/governance/GovernanceCycleIncentivizerUpgradeable.sol";
 import {MemeverseSwapRouter} from "../src/swap/MemeverseSwapRouter.sol";
 import {MemeverseUniswapHookLens} from "../src/swap/MemeverseUniswapHookLens.sol";
+import {IMemeverseUniswapHookLens} from "../src/swap/interfaces/IMemeverseUniswapHookLens.sol";
 import {IMemeverseUniswapHook} from "../src/swap/interfaces/IMemeverseUniswapHook.sol";
 import {RealV4PoolManagerBytecode} from "./RealV4PoolManagerBytecode.sol";
 
@@ -74,6 +75,18 @@ contract MemeverseScript is BaseScript {
     string internal constant SALT_MEMEVERSE_UNISWAP_HOOK_LENS = "MemeverseUniswapHookLens";
     string internal constant SALT_MEMEVERSE_SWAP_ROUTER = "MemeverseSwapRouter";
     string internal constant SALT_UNISWAP_V4_POOL_MANAGER = "UniswapV4PoolManager";
+
+    // Mirrored deploy salt seeds of DeployMemeverseHookProxy.s.sol (hook stack artifacts). Kept in
+    // byte-exact sync so the predict batch can compute the hook-stack addresses up front; the hook
+    // PROXY itself is intentionally absent — its address encodes Uniswap v4 hook permission bits,
+    // so it is chosen by an on-chain-validity salt search at deploy time, not by a fixed salt.
+    bytes internal constant HOOK_IMPL_SALT_SEED_MIRROR =
+        hex"4d656d657665727365556e6973776170486f6f6b496d706c656d656e746174696f6e";
+    bytes internal constant LP_TOKEN_IMPL_SALT_SEED_MIRROR =
+        hex"4d656d657665727365556e69737761704c50546f6b656e496d706c656d656e746174696f6e";
+    bytes internal constant SWAP_FACET_SALT_SEED_MIRROR = hex"4d656d657665727365537761704661636574";
+    bytes internal constant DYNAMIC_FEE_FACET_SALT_SEED_MIRROR = hex"4d656d65766572736544796e616d69634665654661636574";
+    bytes internal constant SETTLEMENT_FACET_SALT_SEED_MIRROR = hex"4d656d657665727365536574746c656d656e744661636574";
 
     // Canonical Uniswap Permit2 deployment (same address on every chain); overridable via env PERMIT2.
     address internal constant CANONICAL_PERMIT2 = 0x000000000022D473030F116dDEE9F6B43aC78BA3;
@@ -168,6 +181,7 @@ contract MemeverseScript is BaseScript {
             _getDeployedMemeverseLauncher(nonce);
             _getDeployedPOLend(nonce);
             _getDeployedPOLSplitter(nonce);
+            _getDeployedSwapStack(nonce);
         } else if (batch == keccak256(bytes("core"))) {
             if (centerChain) {
                 _deployGenesisCreditFactory(nonce);
@@ -372,6 +386,27 @@ contract MemeverseScript is BaseScript {
 
     function _getDeployedPOLSplitter(uint256 nonce) internal view {
         _getDeployed(SALT_POLSPLITTER, _memeverseLauncherDeployCaller(), nonce);
+    }
+
+    /// @dev Predicts every statically-computable swap-stack address up front: HookLens + SwapRouter
+    ///      (this script's salts) and the hook-stack artifacts (DeployMemeverseHookProxy's mirrored
+    ///      seeds). The hook PROXY is the one deliberate exception — its address carries Uniswap v4
+    ///      hook permission bits and is selected by an on-chain-validity salt search at deploy time.
+    function _getDeployedSwapStack(uint256 nonce) internal view {
+        _getDeployed(SALT_MEMEVERSE_UNISWAP_HOOK_LENS, _memeverseLauncherDeployCaller(), nonce);
+        _getDeployed(SALT_MEMEVERSE_SWAP_ROUTER, _memeverseLauncherDeployCaller(), nonce);
+        _getDeployedBySeed("MemeverseUniswapHookImplementation", HOOK_IMPL_SALT_SEED_MIRROR, nonce);
+        _getDeployedBySeed("UniswapLPImplementation", LP_TOKEN_IMPL_SALT_SEED_MIRROR, nonce);
+        _getDeployedBySeed("SwapFacet", SWAP_FACET_SALT_SEED_MIRROR, nonce);
+        _getDeployedBySeed("DynamicFeeFacet", DYNAMIC_FEE_FACET_SALT_SEED_MIRROR, nonce);
+        _getDeployedBySeed("SettlementFacet", SETTLEMENT_FACET_SALT_SEED_MIRROR, nonce);
+    }
+
+    /// @dev Mirrors DeployMemeverseHookProxy._computeArtifact: salt = keccak256(seed || nonce).
+    function _getDeployedBySeed(string memory label, bytes memory seed, uint256 nonce) internal view {
+        bytes32 salt = keccak256(abi.encodePacked(seed, nonce));
+        address deployed = IOutrunDeployer(OUTRUN_DEPLOYER).getDeployed(_memeverseLauncherDeployCaller(), salt);
+        console.log("%s deployed on %s", label, deployed);
     }
 
     /// @dev Shared two-step UUPS deploy behind `_deployYieldDispatcher` / `_deployRegistrationCenter` /
@@ -820,6 +855,21 @@ contract MemeverseScript is BaseScript {
         address hook = vm.envAddress("MEMEVERSE_UNISWAP_HOOK");
         address permit2 = vm.envOr("PERMIT2", CANONICAL_PERMIT2);
         require(vm.envAddress("HOOK_OWNER") == owner, "SWAPROUTER_BATCH_REQUIRES_HOOK_OWNER_EQ_OWNER");
+        // Code-readiness + lens<->PoolManager diagonal checks, relocated from the SwapRouter
+        // constructor (constructor-time chain-state reads broke source-verification replay).
+        // Runs against the predicted lens address so a bad lens reverts BEFORE any salt is spent.
+        _requireContractCode(poolManager, "POOL_MANAGER_CODE_NOT_READY");
+        _requireContractCode(hook, "HOOK_CODE_NOT_READY");
+        _requireContractCode(permit2, "PERMIT2_CODE_NOT_READY");
+        {
+            address predictedLens = IOutrunDeployer(OUTRUN_DEPLOYER)
+                .getDeployed(_memeverseLauncherDeployCaller(), _saltFrom(SALT_MEMEVERSE_UNISWAP_HOOK_LENS, nonce));
+            _requireContractCode(predictedLens, "HOOK_LENS_CODE_NOT_READY");
+            require(
+                address(IMemeverseUniswapHookLens(predictedLens).poolManager()) == address(poolManager),
+                "HOOK_LENS_POOL_MANAGER_MISMATCH"
+            );
+        }
 
         bytes32 lensSalt = _saltFrom(SALT_MEMEVERSE_UNISWAP_HOOK_LENS, nonce);
         address hookLens = _deployOnce(

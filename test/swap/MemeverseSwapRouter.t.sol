@@ -236,31 +236,15 @@ contract MemeverseSwapRouterTest is Test, HookStorageHelper {
         _quoteSwap(key, params, address(this));
     }
 
-    /// @notice Verifies the router constructor rejects a lens address with no deployed code.
-    function testConstructor_RevertsWhenLensHasNoCode() external {
-        vm.expectRevert(abi.encodeWithSelector(IMemeverseSwapRouter.HookLensCodeNotReady.selector, address(0xCAFE)));
+    /// @notice Verifies the router constructor rejects a zero-address lens binding.
+    /// @dev Code-readiness and lens<->PoolManager diagonal checks moved to the deploy script
+    ///      (constructor-time chain-state reads broke source-verification replay).
+    function testConstructor_RevertsWhenLensIsZeroAddress() external {
+        vm.expectRevert(IMemeverseSwapRouter.ZeroAddress.selector);
         new MemeverseSwapRouter(
             IPoolManager(address(manager)),
             IMemeverseUniswapHook(address(hook)),
-            IMemeverseUniswapHookLens(address(0xCAFE)),
-            IPermit2(address(mockPermit2))
-        );
-    }
-
-    /// @notice Verifies the router constructor rejects a lens bound to a different PoolManager.
-    function testConstructor_RevertsWhenLensUsesDifferentPoolManager() external {
-        MockPoolManagerForRouterTest wrongManager = new MockPoolManagerForRouterTest();
-        MemeverseUniswapHookLens wrongLens = new MemeverseUniswapHookLens(IPoolManager(address(wrongManager)));
-
-        vm.expectRevert(
-            abi.encodeWithSelector(
-                IMemeverseSwapRouter.HookLensPoolManagerMismatch.selector, address(manager), address(wrongManager)
-            )
-        );
-        new MemeverseSwapRouter(
-            IPoolManager(address(manager)),
-            IMemeverseUniswapHook(address(hook)),
-            IMemeverseUniswapHookLens(address(wrongLens)),
+            IMemeverseUniswapHookLens(address(0)),
             IPermit2(address(mockPermit2))
         );
     }
@@ -295,43 +279,6 @@ contract MemeverseSwapRouterTest is Test, HookStorageHelper {
             IMemeverseUniswapHook(address(hook)),
             IMemeverseUniswapHookLens(address(lens)),
             IPermit2(address(0))
-        );
-    }
-
-    /// @notice Verifies the router constructor rejects a PoolManager address with no deployed code.
-    /// @dev The manager code check runs before the lens binding, so the real setUp lens stays valid.
-    function testConstructor_RevertsWhenManagerHasNoCode() external {
-        address codelessManager = makeAddr("codelessManager");
-        vm.expectRevert(abi.encodeWithSelector(IMemeverseSwapRouter.PoolManagerCodeNotReady.selector, codelessManager));
-        new MemeverseSwapRouter(
-            IPoolManager(codelessManager),
-            IMemeverseUniswapHook(address(hook)),
-            IMemeverseUniswapHookLens(address(lens)),
-            IPermit2(address(mockPermit2))
-        );
-    }
-
-    /// @notice Verifies the router constructor rejects a hook address with no deployed code.
-    function testConstructor_RevertsWhenHookHasNoCode() external {
-        address codelessHook = makeAddr("codelessHook");
-        vm.expectRevert(abi.encodeWithSelector(IMemeverseSwapRouter.HookCodeNotReady.selector, codelessHook));
-        new MemeverseSwapRouter(
-            IPoolManager(address(manager)),
-            IMemeverseUniswapHook(codelessHook),
-            IMemeverseUniswapHookLens(address(lens)),
-            IPermit2(address(mockPermit2))
-        );
-    }
-
-    /// @notice Verifies the router constructor rejects a Permit2 address with no deployed code.
-    function testConstructor_RevertsWhenPermit2HasNoCode() external {
-        address codelessPermit2 = makeAddr("codelessPermit2");
-        vm.expectRevert(abi.encodeWithSelector(IMemeverseSwapRouter.Permit2CodeNotReady.selector, codelessPermit2));
-        new MemeverseSwapRouter(
-            IPoolManager(address(manager)),
-            IMemeverseUniswapHook(address(hook)),
-            IMemeverseUniswapHookLens(address(lens)),
-            IPermit2(codelessPermit2)
         );
     }
 

@@ -861,21 +861,20 @@ contract MemeverseScript is BaseScript {
         _requireContractCode(poolManager, "POOL_MANAGER_CODE_NOT_READY");
         _requireContractCode(hook, "HOOK_CODE_NOT_READY");
         _requireContractCode(permit2, "PERMIT2_CODE_NOT_READY");
-        {
-            address predictedLens = IOutrunDeployer(OUTRUN_DEPLOYER)
-                .getDeployed(_memeverseLauncherDeployCaller(), _saltFrom(SALT_MEMEVERSE_UNISWAP_HOOK_LENS, nonce));
-            _requireContractCode(predictedLens, "HOOK_LENS_CODE_NOT_READY");
-            require(
-                address(IMemeverseUniswapHookLens(predictedLens).poolManager()) == address(poolManager),
-                "HOOK_LENS_POOL_MANAGER_MISMATCH"
-            );
-        }
 
         bytes32 lensSalt = _saltFrom(SALT_MEMEVERSE_UNISWAP_HOOK_LENS, nonce);
         address hookLens = _deployOnce(
             lensSalt, abi.encodePacked(type(MemeverseUniswapHookLens).creationCode, abi.encode(poolManager))
         );
         console.log("MemeverseUniswapHookLens deployed on %s", hookLens);
+
+        // Lens checks relocated from the SwapRouter constructor; run against the just-deployed
+        // (or same-nonce-reused) lens so a mismatched lens reverts BEFORE the router salt is spent.
+        _requireContractCode(address(hookLens), "HOOK_LENS_CODE_NOT_READY");
+        require(
+            address(IMemeverseUniswapHookLens(address(hookLens)).poolManager()) == address(poolManager),
+            "HOOK_LENS_POOL_MANAGER_MISMATCH"
+        );
 
         bytes32 routerSalt = _saltFrom(SALT_MEMEVERSE_SWAP_ROUTER, nonce);
         address swapRouter = _deployOnce(

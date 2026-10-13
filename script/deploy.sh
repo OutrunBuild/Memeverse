@@ -67,8 +67,10 @@ fi
 # Verification is ON by default (VERIFY=0 disables): forge --verify failures are non-fatal to
 # the script, and deploy-time verification shares this invocation's compile settings — the
 # tier-mismatch failure mode of post-hoc verify-contract cannot occur on this path.
+# --verify requires --broadcast (forge argument constraint) — the view-only predict
+# batch drops both (first real VERIFY=1 run caught this; fork rehearsals ran VERIFY=0)
 verify_flags=()
-if [ "${VERIFY:-1}" = "1" ]; then verify_flags=(--verify); fi
+if [ "${VERIFY:-1}" = "1" ] && [ "$batch" != "predict" ]; then verify_flags=(--verify); fi
 
 # Freeze the exact compile + broadcast for post-hoc verification (see VERIFY-ROOT-CAUSE-
 # RESOLVED.md): the build-info forge just wrote contains the exact solc input (tier included);

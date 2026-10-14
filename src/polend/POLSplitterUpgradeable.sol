@@ -297,6 +297,11 @@ contract POLSplitterUpgradeable layout at erc7201("outrun.storage.POLSplitter")
         settlementUAsset -= preRedeemedUAssetBacking;
         // PT-solvency invariant: the remaining settlement uAsset must cover every outstanding PT
         // (total supply) at the recorded backing ratio, so all PT holders can always redeem in full.
+        // Market trading alone cannot reach the revert branch: the ratio equals the bootstrap
+        // uAsset leg per LP, and the main pool's memecoin inventory is capped at its bootstrap
+        // level (the whole supply entered the pool at creation; custodial memecoin from preorders
+        // was extracted against an equal uAsset injection), so the full-range uAsset leg stays at
+        // or above that leg — only rounding-level gaps can remain.
         if (settlementUAsset < _ptReservedUAsset(info)) revert InvalidClaim();
         // Reverse the earlier `preRedeemPTFee` accrual: repay the pre-redeemed uAsset to POLendUpgradeable so
         // its global debt ledger stays consistent, then clear the pre-redeemed record. The repay triggered by

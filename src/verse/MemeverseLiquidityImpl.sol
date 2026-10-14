@@ -162,6 +162,15 @@ contract MemeverseLiquidityImpl layout at erc7201("outrun.storage.MemeverseLaunc
         uint160 mainPoolStartPrice = InitialPriceCalculator.calculateInitialSqrtPriceX96(
             memecoin, uAsset, mainPoolMemecoinBudget, mainPoolUAssetBudget
         );
+        // This mint is the memecoin's only net-supply origin on this chain (the launcher is the
+        // sole minter; cross-chain _credit only moves existing supply). The whole budget enters
+        // the main pool here and the unused remainder is burned below, so the pool's memecoin
+        // inventory starts at the bootstrap level. Preorder settlement may move memecoin into
+        // launcher custody, but only against an equal uAsset injection through the same pool
+        // (k unchanged), and Locked-stage net liquidity only grows (launcher redemption is
+        // Unlocked-only) — so the pool's memecoin inventory never exceeds its bootstrap level,
+        // which keeps the full-range uAsset leg at or above the bootstrap composition recorded
+        // as the PT backing ratio.
         IMemecoin(memecoin).mint(address(this), mainPoolMemecoinBudget);
 
         uint256 mainPoolMemecoinUsed;

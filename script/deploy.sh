@@ -43,7 +43,12 @@ case "$chain" in
     *) echo "unknown chain: $chain" >&2; exit 1 ;;
 esac
 
+# 部署代优先级：显式环境变量 > .env 的 DEPLOYMENT_NONCE（部署时由编排器回填）> 1。
+# 先捕获显式 env 再 source（source 会无条件覆盖 shell 变量），手工补部署裸跑不再静默
+# 落回 nonce=1 撞旧代地址守卫（YTFlashSwapRouter 补部署实测踩过）。
+_explicit_nonce="${DEPLOYMENT_NONCE:-}"
 source "$repo_root/.env"
+export DEPLOYMENT_NONCE="${_explicit_nonce:-${DEPLOYMENT_NONCE:-1}}"
 export BATCH="$batch"
 
 # bootstrap 批不进 run() 的 BATCH 分派，而是 --sig 直调 onboardUAsset（public broadcaster，

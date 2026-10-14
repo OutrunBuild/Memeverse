@@ -34,6 +34,7 @@ import {IMemeverseRegistrationCenter} from "../src/verse/interfaces/IMemeverseRe
 import {MemeverseOmnichainInteroperation} from "../src/interoperation/MemeverseOmnichainInteroperation.sol";
 import {GovernanceCycleIncentivizerUpgradeable} from "../src/governance/GovernanceCycleIncentivizerUpgradeable.sol";
 import {MemeverseSwapRouter} from "../src/swap/MemeverseSwapRouter.sol";
+import {MemeverseYTFlashSwapRouter} from "../src/swap/MemeverseYTFlashSwapRouter.sol";
 import {MemeverseUniswapHookLens} from "../src/swap/MemeverseUniswapHookLens.sol";
 import {IMemeverseUniswapHookLens} from "../src/swap/interfaces/IMemeverseUniswapHookLens.sol";
 import {IMemeverseUniswapHook} from "../src/swap/interfaces/IMemeverseUniswapHook.sol";
@@ -74,6 +75,7 @@ contract MemeverseScript is BaseScript {
     string internal constant SALT_GENESIS_CREDIT_FACTORY = "GenesisCreditFactory";
     string internal constant SALT_MEMEVERSE_UNISWAP_HOOK_LENS = "MemeverseUniswapHookLens";
     string internal constant SALT_MEMEVERSE_SWAP_ROUTER = "MemeverseSwapRouter";
+    string internal constant SALT_MEMEVERSE_YT_FLASH_SWAP_ROUTER = "MemeverseYTFlashSwapRouter";
     string internal constant SALT_UNISWAP_V4_POOL_MANAGER = "UniswapV4PoolManager";
 
     // Mirrored deploy salt seeds of DeployMemeverseHookProxy.s.sol (hook stack artifacts). Kept in
@@ -221,6 +223,7 @@ contract MemeverseScript is BaseScript {
             // tier 100000; requires the hook batch already run (MEMEVERSE_UNISWAP_HOOK pin) and
             // HOOK_OWNER == OWNER so the broadcaster can drive the write-once launcher wiring.
             _deployMemeverseSwapRouterAndWireLauncher(nonce);
+            _deployMemeverseYTFlashSwapRouter(nonce);
         } else if (batch == keccak256(bytes("open"))) {
             _openSupportedUAssetsAfterReadiness(
                 MEMEVERSE_REGISTRATION_CENTER, MEMEVERSE_SWAP_ROUTER, MEMEVERSE_UNISWAP_HOOK
@@ -1079,6 +1082,24 @@ contract MemeverseScript is BaseScript {
     function _optionalEnvAddress(string memory name) internal view returns (address) {
         if (!vm.envExists(name)) return address(0);
         return vm.envAddress(name);
+    }
+
+    /// @dev Runs inside the swaprouter batch, after _deployMemeverseSwapRouterAndWireLauncher: the
+    ///      YT Flash Swap Router's immutables (PoolManager / Hook / POLSplitter) are all same-nonce
+    ///      CREATE3 artifacts of this batch family — the hook pin is backfilled by the hook batch and
+    ///      the splitter pin by the splitter batch, so both are live by the time this runs. The
+    ///      contract's own constructor re-checks code readiness and the diagonal PoolManager invariant,
+    ///      so a stale pin fails with a named error before the salt is spent.
+    function _deployMemeverseYTFlashSwapRouter(uint256 nonce) internal {
+        address poolManager = _poolManager();
+        address hook = vm.envAddress("MEMEVERSE_UNISWAP_HOOK");
+        address splitter = vm.envAddress("POLSPLITTER");
+        bytes32 salt = _saltFrom(SALT_MEMEVERSE_YT_FLASH_SWAP_ROUTER, nonce);
+        address ytFlashSwapRouter = _deployOnce(
+            salt,
+            abi.encodePacked(type(MemeverseYTFlashSwapRouter).creationCode, abi.encode(poolManager, hook, splitter))
+        );
+        console.log("MemeverseYTFlashSwapRouter deployed on %s", ytFlashSwapRouter);
     }
 
     function _openSupportedUAssetsAfterReadiness(address registrationCenter, address swapRouter, address hook)

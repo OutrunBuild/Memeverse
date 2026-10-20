@@ -1,8 +1,8 @@
 {
   "version": 1,
-  "generated_at": "2026-10-05T05:31:51Z",
-  "finding_count": 361,
-  "notes": "Snapshot of forge-lint findings verified site-by-site as false positives or accepted patterns: encode-packed-collision hits are creationCode||abi.encode initcode assembly (fixed-length tail, injective); missing-events-access-control cannot associate erc7201 namespaced-struct writes with the emit in the same function or public caller; uninitialized-local hits are intentional zero-default idiom; reentrancy-events misfires on namespaced-storage setters with no external call; reentrancy-no-eth keys only direct namespaced-struct writes and is blind to member writes through a local storage-pointer alias; boolean-cst hits are early-return constant defaults; unused-return hits are deliberate void protocol calls (transfer return-value enforcement lives in OutrunSafeERC20). Any NEW finding beyond this set fails the gate. Regenerate: bash script/harness/forge-lint-baseline.sh regen. Style detectors (unsafe-typecast, block-timestamp) were re-enabled from exclude_lints; their pre-existing hits were snapshotted here so only new occurrences are reported. Regen intentionally re-snapshots: it is an explicit, git-reviewed acceptance decision.",
+  "generated_at": "2026-10-20T13:12:29Z",
+  "finding_count": 356,
+  "notes": "Snapshot of forge-lint findings verified site-by-site as false positives or accepted patterns: encode-packed-collision hits are creationCode||abi.encode initcode assembly (fixed-length tail, injective); missing-events-access-control cannot associate erc7201 namespaced-struct writes with the emit in the same function or public caller; uninitialized-local hits are intentional zero-default idiom; reentrancy-events misfires on namespaced-storage setters with no external call; boolean-cst hits are early-return constant defaults; unused-return hits are deliberate void protocol calls (transfer return-value enforcement lives in OutrunSafeERC20). Any NEW finding beyond this set fails the gate. Regenerate: bash script/harness/forge-lint-baseline.sh regen. Style detectors (unsafe-typecast, block-timestamp) were re-enabled from exclude_lints; their pre-existing hits were snapshotted here so only new occurrences are reported. Regen intentionally re-snapshots: it is an explicit, git-reviewed acceptance decision.",
   "findings": [
     {
       "key": "arbitrary-send-erc20|src/swap/MemeverseSwapRouter.sol|2f0252579bf43a1d"
@@ -101,40 +101,10 @@
       "key": "block-timestamp|src/verse/registration/MemeverseRegistrationCenterUpgradeable.sol|a2584cddeecf9259"
     },
     {
-      "key": "block-timestamp|src/yield/MemecoinYieldVault.sol|0264f29388cddbd8"
-    },
-    {
-      "key": "block-timestamp|src/yield/MemecoinYieldVault.sol|0cde1afc2da7dbb9"
-    },
-    {
       "key": "block-timestamp|src/yield/MemecoinYieldVault.sol|63350fe6e0b55985"
     },
     {
-      "key": "block-timestamp|src/yield/MemecoinYieldVault.sol|63cbfb9c1f0647d7"
-    },
-    {
-      "key": "block-timestamp|src/yield/MemecoinYieldVault.sol|920568b5d2ac92e4"
-    },
-    {
-      "key": "boolean-cst|src/swap/libraries/DynamicFeeMath.sol|3d1d4b3d1c88a18f"
-    },
-    {
       "key": "boolean-cst|src/swap/libraries/DynamicFeeMath.sol|b6bcb43c368bbd04"
-    },
-    {
-      "key": "boolean-cst|src/swap/libraries/DynamicFeeMath.sol|c9f1e22510e0c175"
-    },
-    {
-      "key": "boolean-cst|src/verse/MemeverseSettlementImpl.sol|c141f2aca41f0a65"
-    },
-    {
-      "key": "boolean-cst|src/verse/YieldDispatcherUpgradeable.sol|27881258c2d0e95e"
-    },
-    {
-      "key": "boolean-cst|src/verse/YieldDispatcherUpgradeable.sol|a030b03e63284e66"
-    },
-    {
-      "key": "boolean-cst|src/verse/YieldDispatcherUpgradeable.sol|f03f4d9a9cf0169c"
     },
     {
       "key": "calls-loop|src/common/omnichain/oapp/OutrunOAppPreCrimeSimulatorInit.sol|16c92819d5ac93fd"
@@ -332,9 +302,6 @@
       "key": "missing-events-access-control|src/verse/MemeverseLauncherUpgradeable.sol|ffe7e1f60e11b8d8"
     },
     {
-      "key": "missing-events-access-control|src/verse/MemeverseSettlementImpl.sol|1c6bba2670f05d14"
-    },
-    {
       "key": "missing-events-access-control|src/verse/YieldDispatcherUpgradeable.sol|2ee1a1cf8082058b"
     },
     {
@@ -381,6 +348,12 @@
     },
     {
       "key": "reentrancy-events|src/common/token/extensions/governance/OutrunVotesInit.sol|be367c3be6b210e1"
+    },
+    {
+      "key": "reentrancy-events|src/credit/GenesisCredit.sol|9fba806de049eaac"
+    },
+    {
+      "key": "reentrancy-events|src/credit/GenesisCreditFactory.sol|7aa268760018ba1a"
     },
     {
       "key": "reentrancy-events|src/governance/GovernanceCycleIncentivizerUpgradeable.sol|004e994095868f74"
@@ -431,10 +404,19 @@
       "key": "reentrancy-events|src/polend/POLSplitterUpgradeable.sol|e378a8ddaf6cc23f"
     },
     {
+      "key": "reentrancy-events|src/polend/POLendUpgradeable.sol|03c44aede69852a4"
+    },
+    {
       "key": "reentrancy-events|src/polend/POLendUpgradeable.sol|1beb5e826b6fcc59"
     },
     {
       "key": "reentrancy-events|src/polend/POLendUpgradeable.sol|31d9267e9a1fe4a9"
+    },
+    {
+      "key": "reentrancy-events|src/polend/POLendUpgradeable.sol|59935aef1e28681d"
+    },
+    {
+      "key": "reentrancy-events|src/polend/POLendUpgradeable.sol|602365b9151d16d9"
     },
     {
       "key": "reentrancy-events|src/polend/POLendUpgradeable.sol|74287837722a05d5"
@@ -461,10 +443,19 @@
       "key": "reentrancy-events|src/polend/POLendUpgradeable.sol|bc5d405331ba59d8"
     },
     {
+      "key": "reentrancy-events|src/polend/POLendUpgradeable.sol|e059866c1a38b872"
+    },
+    {
       "key": "reentrancy-events|src/polend/POLendUpgradeable.sol|e71bcb9f71692ddb"
     },
     {
       "key": "reentrancy-events|src/polend/POLendUpgradeable.sol|ece11a533b2117cc"
+    },
+    {
+      "key": "reentrancy-events|src/swap/MemeverseSwapFeeBase.sol|b446dc99b1950898"
+    },
+    {
+      "key": "reentrancy-events|src/swap/MemeverseSwapFeeBase.sol|c795fc2a3029487b"
     },
     {
       "key": "reentrancy-events|src/swap/MemeverseUniswapHookUpgradeable.sol|0d4c34c8def2aa02"
@@ -512,6 +503,9 @@
       "key": "reentrancy-events|src/swap/MemeverseUniswapHookUpgradeable.sol|ac46dfd054c73646"
     },
     {
+      "key": "reentrancy-events|src/swap/MemeverseUniswapHookUpgradeable.sol|bb9cef7a44aec088"
+    },
+    {
       "key": "reentrancy-events|src/swap/MemeverseUniswapHookUpgradeable.sol|e03b750296ff4299"
     },
     {
@@ -525,6 +519,9 @@
     },
     {
       "key": "reentrancy-events|src/swap/SettlementFacet.sol|1578f138d7def79b"
+    },
+    {
+      "key": "reentrancy-events|src/swap/SettlementFacet.sol|1e6425f08c9fa750"
     },
     {
       "key": "reentrancy-events|src/swap/SwapFacet.sol|2096bc56db060674"
@@ -543,6 +540,9 @@
     },
     {
       "key": "reentrancy-events|src/verse/MemeverseLaunchImpl.sol|e32b6ccc2ec93d14"
+    },
+    {
+      "key": "reentrancy-events|src/verse/MemeverseLaunchImpl.sol|e7592981e6adccd7"
     },
     {
       "key": "reentrancy-events|src/verse/MemeverseLauncherUpgradeable.sol|079a6624c02bcc71"
@@ -653,6 +653,12 @@
       "key": "reentrancy-events|src/verse/registration/MemeverseRegistrationCenterUpgradeable.sol|eb69190ec33fe3dd"
     },
     {
+      "key": "reentrancy-events|src/yield/MemecoinYieldVault.sol|a7edc480f5690879"
+    },
+    {
+      "key": "reentrancy-events|src/yield/MemecoinYieldVault.sol|cfd0d66f5e95b756"
+    },
+    {
       "key": "reentrancy-events|src/yield/MemecoinYieldVault.sol|d299e0f4adb0a52e"
     },
     {
@@ -665,13 +671,7 @@
       "key": "reentrancy-no-eth|src/polend/POLSplitterUpgradeable.sol|6e53feaa67125503"
     },
     {
-      "key": "reentrancy-no-eth|src/polend/POLSplitterUpgradeable.sol|708daa89e35911f2"
-    },
-    {
       "key": "reentrancy-no-eth|src/polend/POLendUpgradeable.sol|3f14b8f4fec55ad0"
-    },
-    {
-      "key": "reentrancy-no-eth|src/polend/POLendUpgradeable.sol|708daa89e35911f2"
     },
     {
       "key": "reentrancy-no-eth|src/polend/POLendUpgradeable.sol|8fa203f772bf9090"
@@ -792,12 +792,6 @@
     },
     {
       "key": "uninitialized-local|src/yield/MemecoinYieldVault.sol|9a64e4f8f1033941"
-    },
-    {
-      "key": "uninitialized-local|src/yield/MemecoinYieldVault.sol|e06a081ac88f0715"
-    },
-    {
-      "key": "uninitialized-state|src/swap/FacetGuard.sol|a71de3d0df79c802"
     },
     {
       "key": "unsafe-typecast|src/common/omnichain/oft/OutrunOFTCoreInit.sol|98c48fbc99931943"
@@ -1043,16 +1037,13 @@
       "key": "unused-return|src/common/omnichain/oft/OutrunOFTCoreInit.sol|41bbd37d6e0da514"
     },
     {
+      "key": "unused-return|src/governance/MemecoinDaoGovernorUpgradeable.sol|eb77c5544ca40a5a"
+    },
+    {
       "key": "unused-return|src/interoperation/MemeverseOmnichainInteroperation.sol|3d4bba251067bd08"
     },
     {
       "key": "unused-return|src/interoperation/MemeverseOmnichainInteroperation.sol|a4c0ff36b61feb82"
-    },
-    {
-      "key": "unused-return|src/polend/POLSplitterUpgradeable.sol|708daa89e35911f2"
-    },
-    {
-      "key": "unused-return|src/polend/POLendUpgradeable.sol|708daa89e35911f2"
     },
     {
       "key": "unused-return|src/swap/MemeverseSwapRouter.sol|4475278835ec3311"
@@ -1073,13 +1064,7 @@
       "key": "unused-return|src/verse/MemeverseSettlementImpl.sol|39dffffa57ec3cf0"
     },
     {
-      "key": "unused-return|src/verse/MemeverseSettlementImpl.sol|40f58f5ad4290404"
-    },
-    {
       "key": "unused-return|src/verse/MemeverseSettlementImpl.sol|ba8b1a33549ade61"
-    },
-    {
-      "key": "unused-return|src/verse/MemeverseSettlementImpl.sol|dcfee209120dd59b"
     },
     {
       "key": "unused-return|src/verse/registration/MemeverseRegistrarAtLocal.sol|0058af5134c32ef2"

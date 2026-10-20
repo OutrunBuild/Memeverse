@@ -96,7 +96,7 @@ abstract contract OutrunOAppSenderInit is OutrunOAppCoreInit {
 
         return
         // solhint-disable-next-line check-send-result
-        endpoint.send{value: messageValue}(
+            endpoint.send{value: messageValue}(
             MessagingParams(_dstEid, _getPeerOrRevert(_dstEid), _message, _options, _fee.lzTokenFee > 0), _refundAddress
         );
     }

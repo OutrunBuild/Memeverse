@@ -4,8 +4,8 @@ pragma solidity ^0.8.35;
 import {Test} from "forge-std/Test.sol";
 import {MockERC20} from "solmate/test/utils/mocks/MockERC20.sol";
 
-import {GenesisCreditFactory} from "../../src/credit/GenesisCreditFactory.sol";
-import {IGenesisCreditFactory} from "../../src/credit/interfaces/IGenesisCreditFactory.sol";
+import {GenesisCreditRegistry} from "../../src/credit/GenesisCreditRegistry.sol";
+import {IGenesisCreditRegistry} from "../../src/credit/interfaces/IGenesisCreditRegistry.sol";
 import {GenesisCredit} from "../../src/credit/GenesisCredit.sol";
 import {NeverRenounceable} from "../../src/common/access/NeverRenounceable.sol";
 
@@ -24,11 +24,11 @@ contract MockFactoryEndpoint {
     }
 }
 
-/// @title GenesisCreditFactoryTest
+/// @title GenesisCreditRegistryTest
 /// @notice Verifies CREATE3-based deterministic deployment (factory self-inlined), registry, access
 ///         control, and that contracts produced by the factory are functional GenesisCredit instances.
-contract GenesisCreditFactoryTest is Test {
-    GenesisCreditFactory internal factory;
+contract GenesisCreditRegistryTest is Test {
+    GenesisCreditRegistry internal factory;
 
     // Test inputs reused across cases. Real 18-dec mock tokens so `deployCredit` can read
     // `IERC20Metadata(uAsset).decimals()` once the factory enforces the 18-dec constraint.
@@ -47,7 +47,7 @@ contract GenesisCreditFactoryTest is Test {
         endpoint = new MockFactoryEndpoint(HOME_CHAIN_EID);
         uAsset = new MockERC20("UASSET", "UASSET", 18);
         otherUAsset = new MockERC20("OTHER", "OTHER", 18);
-        factory = new GenesisCreditFactory(address(endpoint), HOME_CHAIN_EID, address(this));
+        factory = new GenesisCreditRegistry(address(endpoint), HOME_CHAIN_EID, address(this));
     }
 
     /// @notice deployCredit lands at predictCredit and registers the credit in creditOf; the plain
@@ -57,7 +57,7 @@ contract GenesisCreditFactoryTest is Test {
         assertTrue(predicted != address(0), "predict must be non-zero before deploy");
 
         vm.expectEmit(true, true, false, true);
-        emit IGenesisCreditFactory.CreditDeployed(address(uAsset), predicted);
+        emit IGenesisCreditRegistry.CreditDeployed(address(uAsset), predicted);
 
         address deployed = factory.deployCredit(address(uAsset), "Credit", "CRT", delegate);
 
@@ -90,13 +90,13 @@ contract GenesisCreditFactoryTest is Test {
     function test_RevertWhen_DeployCreditAlreadyDeployed() public {
         factory.deployCredit(address(uAsset), "Credit", "CRT", delegate);
 
-        vm.expectRevert(IGenesisCreditFactory.AlreadyDeployed.selector);
+        vm.expectRevert(IGenesisCreditRegistry.AlreadyDeployed.selector);
         factory.deployCredit(address(uAsset), "Credit2", "CRT2", delegate);
     }
 
     /// @notice uAsset zero is rejected.
     function test_RevertWhen_DeployCreditZeroUAsset() public {
-        vm.expectRevert(IGenesisCreditFactory.ZeroUAsset.selector);
+        vm.expectRevert(IGenesisCreditRegistry.ZeroUAsset.selector);
         factory.deployCredit(address(0), "Credit", "CRT", delegate);
     }
 
@@ -106,7 +106,7 @@ contract GenesisCreditFactoryTest is Test {
     function test_RevertWhen_DeployCreditUAssetDecimalsNot18() public {
         MockERC20 usdc = new MockERC20("USDC", "USDC", 6);
         vm.expectRevert(
-            abi.encodeWithSelector(IGenesisCreditFactory.InvalidUAssetDecimals.selector, uint8(6), uint8(18))
+            abi.encodeWithSelector(IGenesisCreditRegistry.InvalidUAssetDecimals.selector, uint8(6), uint8(18))
         );
         factory.deployCredit(address(usdc), "Credit", "CRT", delegate);
     }
@@ -136,7 +136,7 @@ contract GenesisCreditFactoryTest is Test {
     ///         nested failure after the CREATE3 attempt; the entry check fails fast and keeps
     ///         the failure reason meaningful).
     function test_RevertWhen_DeployCreditZeroDelegate() public {
-        vm.expectRevert(IGenesisCreditFactory.ZeroDelegate.selector);
+        vm.expectRevert(IGenesisCreditRegistry.ZeroDelegate.selector);
         factory.deployCredit(address(uAsset), "Credit", "CRT", address(0));
 
         // Entry validation reverts before CREATE3: nothing is deployed or registered.
@@ -146,15 +146,15 @@ contract GenesisCreditFactoryTest is Test {
 
     /// @notice Constructing the factory with a zero-address endpoint reverts.
     function test_RevertWhen_ConstructWithZeroEndpoint() public {
-        vm.expectRevert(IGenesisCreditFactory.ZeroAddress.selector);
-        new GenesisCreditFactory(address(0), HOME_CHAIN_EID, address(this));
+        vm.expectRevert(IGenesisCreditRegistry.ZeroAddress.selector);
+        new GenesisCreditRegistry(address(0), HOME_CHAIN_EID, address(this));
     }
 
     /// @notice Constructing the factory with a zero home-chain eid reverts (immutable config
     ///         landmine: a zero eid would make every credit's claim permanently revert NotHomeChain).
     function test_RevertWhen_ConstructWithZeroHomeChainEid() public {
-        vm.expectRevert(IGenesisCreditFactory.ZeroHomeChainEid.selector);
-        new GenesisCreditFactory(address(endpoint), 0, address(this));
+        vm.expectRevert(IGenesisCreditRegistry.ZeroHomeChainEid.selector);
+        new GenesisCreditRegistry(address(endpoint), 0, address(this));
     }
 
     /// @notice A credit produced by the factory behaves like a standalone GenesisCredit: setMerkleRoot,

@@ -11,7 +11,7 @@ import {POLendUpgradeable} from "../../src/polend/POLendUpgradeable.sol";
 import {IPOLend} from "../../src/polend/interfaces/IPOLend.sol";
 import {IMemeverseLauncher} from "../../src/verse/interfaces/IMemeverseLauncher.sol";
 import {BurnableMockERC20} from "../mocks/polend/POLendMocks.sol";
-import {MockGenesisCreditFactory} from "../mocks/credit/MockGenesisCreditFactory.sol";
+import {MockGenesisCreditRegistry} from "../mocks/credit/MockGenesisCreditRegistry.sol";
 
 /// @notice Minimal launcher mock for the credit-accounting invariant. Only the launcher surface
 ///         POLendUpgradeable reads during the credit lifecycle is implemented (genesis funds, uAsset lookup,
@@ -107,7 +107,7 @@ contract CreditAccountingHandler is Test {
     // invariant must therefore hold globally across verses, not per-verse.
     BurnableMockERC20 internal yt;
     InvariantLauncher internal launcher;
-    MockGenesisCreditFactory internal factory;
+    MockGenesisCreditRegistry internal factory;
     POLendUpgradeable internal polend;
 
     // Ghost counter incremented on each successful claimLeveragedYT. The canary test
@@ -125,7 +125,7 @@ contract CreditAccountingHandler is Test {
         credit = new BurnableMockERC20("CREDIT", "CREDIT");
         yt = new BurnableMockERC20("YT", "YT");
         launcher = new InvariantLauncher();
-        factory = new MockGenesisCreditFactory();
+        factory = new MockGenesisCreditRegistry();
         factory.setCreditOf(address(uAsset), address(credit));
 
         // interestRate 0.1e18 => debt = interest * 10; leveragedDebtFactor 10e18.

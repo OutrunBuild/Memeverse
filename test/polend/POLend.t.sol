@@ -20,7 +20,7 @@ import {
 import {MockPOL} from "../mocks/polend/MockPOL.sol";
 import {POLendStorageHelper} from "../mocks/polend/POLendStorageHelper.sol";
 import {MockLauncherForPOLend, MockSplitterForPOLend} from "../mocks/polend/POLendTestMocks.sol";
-import {MockGenesisCreditFactory} from "../mocks/credit/MockGenesisCreditFactory.sol";
+import {MockGenesisCreditRegistry} from "../mocks/credit/MockGenesisCreditRegistry.sol";
 
 contract POLendTest is Test, POLendStorageHelper {
     uint256 internal constant VERSE_ID = 1;
@@ -403,13 +403,13 @@ contract POLendTest is Test, POLendStorageHelper {
 
     // --- leveragedGenesisWithCredit ---
 
-    /// @dev Stand up a fresh MockGenesisCreditFactory + credit token, register the
+    /// @dev Stand up a fresh MockGenesisCreditRegistry + credit token, register the
     ///      (uAsset -> credit) pair, fund `user` with `amount` and approve POLendUpgradeable.
     function _setupCreditPath(address user, uint256 amount)
         internal
-        returns (BurnableMockERC20 credit, MockGenesisCreditFactory factory)
+        returns (BurnableMockERC20 credit, MockGenesisCreditRegistry factory)
     {
-        factory = new MockGenesisCreditFactory();
+        factory = new MockGenesisCreditRegistry();
         credit = new BurnableMockERC20("CREDIT", "CREDIT");
         factory.setCreditOf(address(uAsset), address(credit));
         polend.setCreditFactory(address(factory));
@@ -439,7 +439,7 @@ contract POLendTest is Test, POLendStorageHelper {
     }
 
     function test_RevertWhen_NoCreditForUAsset() external {
-        MockGenesisCreditFactory factory = new MockGenesisCreditFactory();
+        MockGenesisCreditRegistry factory = new MockGenesisCreditRegistry();
         polend.setCreditFactory(address(factory));
         // Factory has no credit registered for `uAsset` => factory.creditOf returns address(0).
 
@@ -500,7 +500,7 @@ contract POLendTest is Test, POLendStorageHelper {
 
         // 18-dec GenesisCredit mapped to a 6-dec uAsset — exactly the misconfiguration the check
         // guards against. The check fires before any transferFrom, so no credit funding is needed.
-        MockGenesisCreditFactory factory = new MockGenesisCreditFactory();
+        MockGenesisCreditRegistry factory = new MockGenesisCreditRegistry();
         BurnableMockERC20 credit = new BurnableMockERC20("CREDIT", "CREDIT");
         factory.setCreditOf(address(usdc), address(credit));
         polend.setCreditFactory(address(factory));
@@ -523,7 +523,7 @@ contract POLendTest is Test, POLendStorageHelper {
         vm.prank(address(launcher));
         localPolend.registerLendMarket(verseId);
 
-        MockGenesisCreditFactory factory = new MockGenesisCreditFactory();
+        MockGenesisCreditRegistry factory = new MockGenesisCreditRegistry();
         BurnableMockERC20 credit = new BurnableMockERC20("CREDIT", "CREDIT");
         factory.setCreditOf(address(uAsset), address(credit));
         localPolend.setCreditFactory(address(factory));
@@ -562,7 +562,7 @@ contract POLendTest is Test, POLendStorageHelper {
         vm.prank(address(launcher));
         localPolend.registerLendMarket(verseId);
 
-        MockGenesisCreditFactory factory = new MockGenesisCreditFactory();
+        MockGenesisCreditRegistry factory = new MockGenesisCreditRegistry();
         BurnableMockERC20 credit = new BurnableMockERC20("CREDIT", "CREDIT");
         factory.setCreditOf(address(uAsset), address(credit));
         localPolend.setCreditFactory(address(factory));
@@ -596,7 +596,7 @@ contract POLendTest is Test, POLendStorageHelper {
         vm.prank(address(launcher));
         localPolend.registerLendMarket(verseId);
 
-        MockGenesisCreditFactory factory = new MockGenesisCreditFactory();
+        MockGenesisCreditRegistry factory = new MockGenesisCreditRegistry();
         BurnableMockERC20 credit = new BurnableMockERC20("CREDIT", "CREDIT");
         factory.setCreditOf(address(uAsset), address(credit));
         localPolend.setCreditFactory(address(factory));
@@ -956,7 +956,7 @@ contract POLendTest is Test, POLendStorageHelper {
         polend.leveragedGenesisWithCredit(VERSE_ID, 10 ether, ALICE);
 
         // Swap the factory mapping to a different token for the same uAsset.
-        MockGenesisCreditFactory factoryB = new MockGenesisCreditFactory();
+        MockGenesisCreditRegistry factoryB = new MockGenesisCreditRegistry();
         BurnableMockERC20 creditB = new BurnableMockERC20("CREDIT_B", "CREDIT_B");
         factoryB.setCreditOf(address(uAsset), address(creditB));
         polend.setCreditFactory(address(factoryB));
@@ -983,7 +983,7 @@ contract POLendTest is Test, POLendStorageHelper {
         vm.prank(ALICE);
         polend.leveragedGenesisWithCredit(VERSE_ID, 10 ether, ALICE);
 
-        MockGenesisCreditFactory factoryB = new MockGenesisCreditFactory();
+        MockGenesisCreditRegistry factoryB = new MockGenesisCreditRegistry();
         BurnableMockERC20 creditB = new BurnableMockERC20("CREDIT_B", "CREDIT_B");
         factoryB.setCreditOf(address(uAsset), address(creditB));
         polend.setCreditFactory(address(factoryB));
@@ -1157,7 +1157,7 @@ contract POLendTest is Test, POLendStorageHelper {
         vm.prank(ALICE);
         polend.leveragedGenesisWithCredit(VERSE_ID, 10 ether, ALICE);
 
-        MockGenesisCreditFactory factoryB = new MockGenesisCreditFactory();
+        MockGenesisCreditRegistry factoryB = new MockGenesisCreditRegistry();
         BurnableMockERC20 creditB = new BurnableMockERC20("CREDIT_B", "CREDIT_B");
         factoryB.setCreditOf(address(uAsset), address(creditB));
         polend.setCreditFactory(address(factoryB));
@@ -1259,10 +1259,10 @@ contract POLendTest is Test, POLendStorageHelper {
         );
     }
 
-    /// @dev Stand up a fresh MockGenesisCreditFactory + credit token for the given uAsset and
+    /// @dev Stand up a fresh MockGenesisCreditRegistry + credit token for the given uAsset and
     ///      wire it into POLendUpgradeable. Returns the credit token so tests can mint/inspect balances.
     function _wireCreditFactoryForUAsset(address uAsset_) internal returns (BurnableMockERC20 credit) {
-        MockGenesisCreditFactory factory = new MockGenesisCreditFactory();
+        MockGenesisCreditRegistry factory = new MockGenesisCreditRegistry();
         credit = new BurnableMockERC20("CREDIT", "CREDIT");
         factory.setCreditOf(uAsset_, address(credit));
         polend.setCreditFactory(address(factory));

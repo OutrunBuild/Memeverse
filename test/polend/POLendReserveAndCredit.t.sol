@@ -16,7 +16,7 @@ import {POLendUpgradeable} from "../../src/polend/POLendUpgradeable.sol";
 import {IPOLend} from "../../src/polend/interfaces/IPOLend.sol";
 
 import {BurnableMockERC20, MintableToken} from "../mocks/polend/POLendMocks.sol";
-import {MockGenesisCreditFactory} from "../mocks/credit/MockGenesisCreditFactory.sol";
+import {MockGenesisCreditRegistry} from "../mocks/credit/MockGenesisCreditRegistry.sol";
 import {POLendStorageHelper} from "../mocks/polend/POLendStorageHelper.sol";
 import {SettlementResultLauncher} from "../mocks/polend/POLendReserveMocks.sol";
 
@@ -268,7 +268,7 @@ contract POLendMixedCreditPathFuzz is POLendSharedReserveFixture {
         vm.assume(realAmount + creditAmount > 0);
 
         // Credit path: factory resolves a credit token for this uAsset; CAROL holds it.
-        MockGenesisCreditFactory factory = new MockGenesisCreditFactory();
+        MockGenesisCreditRegistry factory = new MockGenesisCreditRegistry();
         BurnableMockERC20 credit = new BurnableMockERC20("CREDIT", "CREDIT");
         factory.setCreditOf(address(uAsset), address(credit));
         polend.setCreditFactory(address(factory));

@@ -15,7 +15,7 @@ import {IPOLSplitter} from "./interfaces/IPOLSplitter.sol";
 import {POLRedeemLib} from "./POLRedeemLib.sol";
 import {IUniversalAssets} from "./interfaces/IUniversalAssets.sol";
 import {IMemeverseLauncher} from "../verse/interfaces/IMemeverseLauncher.sol";
-import {IGenesisCreditFactory} from "../credit/interfaces/IGenesisCreditFactory.sol";
+import {IGenesisCreditRegistry} from "../credit/interfaces/IGenesisCreditRegistry.sol";
 import {IGenesisCredit} from "../credit/interfaces/IGenesisCredit.sol";
 import {OutrunOwnableUpgradeable} from "../common/access/OutrunOwnableUpgradeable.sol";
 
@@ -92,7 +92,7 @@ contract POLendUpgradeable layout at erc7201("outrun.storage.POLend")
     /// @param treasury_ Protocol treasury receiving the full real-uAsset leveraged interest slice at finalize, plus dust-reserve overflow from over-capacity funding.
     /// @param launcher_ MemeverseLauncherUpgradeable authorized to drive verse lifecycle.
     /// @param splitter_ POLSplitterUpgradeable authorized to redeem PTs and burn backing.
-    /// @param creditFactory_ GenesisCreditFactory issuing credit tokens.
+    /// @param creditFactory_ GenesisCreditRegistry issuing credit tokens.
     function initialize(
         address initialOwner,
         uint256 interestRate_,
@@ -278,7 +278,7 @@ contract POLendUpgradeable layout at erc7201("outrun.storage.POLend")
             // the function top so the warm path — which skips this block — does not pay a cold
             // SLOAD of market.uAsset (slot 0) it would never use.
             address marketUAsset_ = market.uAsset;
-            credit = IGenesisCreditFactory(polendStorage.creditFactory).creditOf(marketUAsset_);
+            credit = IGenesisCreditRegistry(polendStorage.creditFactory).creditOf(marketUAsset_);
             if (credit == address(0)) revert NoCreditForUAsset();
             // 18-decimals invariant: see `CreditDecimalsMismatch`'s @dev in IPOLend. A replaceable
             // creditFactory pointer could map a non-18-dec uAsset to an 18-dec credit, so guard at

@@ -519,15 +519,15 @@
         },
         {
           "change_tests": [
-            "test/credit/GenesisCreditFactory.t.sol"
+            "test/credit/GenesisCreditRegistry.t.sol"
           ],
           "evidence_tests": [
-            "test/credit/GenesisCreditFactory.t.sol"
+            "test/credit/GenesisCreditRegistry.t.sol"
           ],
-          "id": "credit-factory",
+          "id": "credit-registry",
           "paths": [
-            "src/credit/GenesisCreditFactory.sol",
-            "src/credit/interfaces/IGenesisCreditFactory.sol"
+            "src/credit/GenesisCreditRegistry.sol",
+            "src/credit/interfaces/IGenesisCreditRegistry.sol"
           ]
         },
         {

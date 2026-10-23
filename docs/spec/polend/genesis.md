@@ -204,7 +204,7 @@ event LeveragedGenesis(uint256 indexed verseId, address indexed payer, address i
 
 `leveragedGenesisWithCredit(verseId, creditAmount, user)`：冷启动期允许用 GenesisCredit（与该 verse `uAsset` raw-unit 1:1 对应的 ERC20/OFT）抵扣杠杆利息，等价于"免费借贷参与创世"。`msg.sender` 是 payer（资金来源），头寸记在 `user` 名下（可异于 payer，与 `leveragedGenesis` 同口径）。
 
-GenesisCredit 当前固定 18 decimals，因此 credit path 只支持 `uAsset.decimals() == 18` 的 verse。`GenesisCreditFactory.deployCredit` 必须拒绝非 18-dec `uAsset`（revert `InvalidUAssetDecimals`），`POLendUpgradeable.leveragedGenesisWithCredit` 在该 verse 首次解析 credit token 的流程内（经 `creditOf(uAsset)` 取得地址后、写入 `market.creditToken` 缓存前）校验 `uAsset` 与 GenesisCredit 均为 18 decimals；不满足时 revert `CreditDecimalsMismatch`。非 18-dec `uAsset` 仍可走普通 `genesis` 与真付 `uAsset` 的 `leveragedGenesis`，但不得启用 GenesisCredit credit path。
+GenesisCredit 当前固定 18 decimals，因此 credit path 只支持 `uAsset.decimals() == 18` 的 verse。`GenesisCreditRegistry.deployCredit` 必须拒绝非 18-dec `uAsset`（revert `InvalidUAssetDecimals`），`POLendUpgradeable.leveragedGenesisWithCredit` 在该 verse 首次解析 credit token 的流程内（经 `creditOf(uAsset)` 取得地址后、写入 `market.creditToken` 缓存前）校验 `uAsset` 与 GenesisCredit 均为 18 decimals；不满足时 revert `CreditDecimalsMismatch`。非 18-dec `uAsset` 仍可走普通 `genesis` 与真付 `uAsset` 的 `leveragedGenesis`，但不得启用 GenesisCredit credit path。
 
 - 只允许 Launcher 已注册的 verse
 - 只允许 Launcher verse 处于 `Genesis`
@@ -212,7 +212,7 @@ GenesisCredit 当前固定 18 decimals，因此 credit path 只支持 `uAsset.de
 - market 为 `Genesis` 时，继续累计
 - `creditAmount > 0`
 - 要求该 verse 的 `uAsset` 已完成全局 reserve 配置
-- 经 `GenesisCreditFactory` 查该 `uAsset` 对应的 GenesisCredit 地址；无则 revert `NoCreditForUAsset`（credit 是可选路径，不影响正常 `leveragedGenesis`）
+- 经 `GenesisCreditRegistry` 查该 `uAsset` 对应的 GenesisCredit 地址；无则 revert `NoCreditForUAsset`（credit 是可选路径，不影响正常 `leveragedGenesis`）
 - `GenesisCredit.transferFrom(msg.sender, POLendUpgradeable, creditAmount)` → 托管到 `POLendUpgradeable`（**不 burn**，finalize 时统一 burn）
 - `creditInterestPaid[verseId][user] += creditAmount`（按受益人 `user` 记账）
 - `market.totalCreditInterest += creditAmount`

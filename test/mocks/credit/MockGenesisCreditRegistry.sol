@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0
 pragma solidity ^0.8.35;
 
-import {IGenesisCreditFactory} from "../../../src/credit/interfaces/IGenesisCreditFactory.sol";
+import {IGenesisCreditRegistry} from "../../../src/credit/interfaces/IGenesisCreditRegistry.sol";
 
-/// @title MockGenesisCreditFactory
-/// @notice Minimal `IGenesisCreditFactory` stub for POLendUpgradeable unit tests. Test code wires
+/// @title MockGenesisCreditRegistry
+/// @notice Minimal `IGenesisCreditRegistry` stub for POLendUpgradeable unit tests. Test code wires
 ///         (uAsset -> credit) pairs directly via `setCreditOf`, avoiding any reliance on the
 ///         real factory/clone deployment path (those are exercised in dedicated factory tests).
-contract MockGenesisCreditFactory is IGenesisCreditFactory {
+contract MockGenesisCreditRegistry is IGenesisCreditRegistry {
     mapping(address => address) internal _credits;
 
     /// @notice Register a credit token for the given uAsset.
@@ -16,17 +16,17 @@ contract MockGenesisCreditFactory is IGenesisCreditFactory {
         _credits[uAsset] = credit;
     }
 
-    /// @inheritdoc IGenesisCreditFactory
+    /// @inheritdoc IGenesisCreditRegistry
     function creditOf(address uAsset) external view returns (address) {
         return _credits[uAsset];
     }
 
-    /// @inheritdoc IGenesisCreditFactory
+    /// @inheritdoc IGenesisCreditRegistry
     function predictCredit(address uAsset) external view returns (address) {
         return _credits[uAsset];
     }
 
-    /// @inheritdoc IGenesisCreditFactory
+    /// @inheritdoc IGenesisCreditRegistry
     function deployCredit(address, string calldata, string calldata, address) external pure returns (address) {
         revert("not implemented");
     }

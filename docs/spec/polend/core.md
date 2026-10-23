@@ -77,7 +77,7 @@ POLendUpgradeable 定义产品语义、资金流、状态边界、结算规则�
 - 杠杆侧全局结算与债务偿还
 - settle 前杠杆侧 PT fee 预兑付
 - settle 时预兑付 PT fee backing 的 repay
-- 维护 `GenesisCreditFactory` 地址指针（用于按 `uAsset` 查 GenesisCredit 地址）
+- 维护 `GenesisCreditRegistry` 地址指针（用于按 `uAsset` 查 GenesisCredit 地址）
 
 `POLendUpgradeable.protocolTreasury` 接收全部真付部分杠杆利息（realInterest = `totalLeveragedInterest - totalCreditInterest`）、Launcher over-capacity funding excess 以及其他明确归 treasury 的杠杆利息收入。该产品术语映射到当前实现 getter/storage `treasury()` / `treasury`，不要求 ABI 重命名。它不是 Memeverse DAO governor，不是 `yieldVault`，也不接收主池 fee 或辅助池 fee。
 
@@ -433,7 +433,7 @@ else:
 
 - `registerLendMarket`：market 已注册；Launcher 返回的 verse `uAsset == address(0)` 时 `ZeroInput`
 - `leveragedGenesis`：market 未注册或非 None/Genesis，Launcher verse 非 Genesis，`interestAmount == 0 || user == address(0)` 时 `ZeroInput`
-- `leveragedGenesisWithCredit`：market 未注册或非 None/Genesis，Launcher verse 非 Genesis，`creditAmount == 0 || user == address(0)` 时 `ZeroInput`，该 `uAsset` 在 `GenesisCreditFactory` 未部署对应 GenesisCredit（revert `NoCreditForUAsset`），或该 verse `uAsset` / 缓存的 GenesisCredit decimals 非 18（revert `CreditDecimalsMismatch`，仅在该 verse 首次解析 credit token 时触发）
+- `leveragedGenesisWithCredit`：market 未注册或非 None/Genesis，Launcher verse 非 Genesis，`creditAmount == 0 || user == address(0)` 时 `ZeroInput`，该 `uAsset` 在 `GenesisCreditRegistry` 未部署对应 GenesisCredit（revert `NoCreditForUAsset`），或该 verse `uAsset` / 缓存的 GenesisCredit decimals 非 18（revert `CreditDecimalsMismatch`，仅在该 verse 首次解析 credit token 时触发）
 - `markRefundable`：market 非 Genesis
 - `finalizeLeveragedGenesis`：market 非 Genesis
 - `recordLeveragedYT`：market 非 Locked 或已记录，`yt == address(0) || totalLeveragedYT == 0` 时 `ZeroInput`
@@ -477,7 +477,7 @@ else:
 
 `recordPTBackingRatio` 的 settled 与已有 split 检查均为防御性守卫：正常流程中不会触发（Launcher 在 Genesis→Locked 建池流程中于任何 split 前调用一次；`split / merge` 被 `_requirePTBackingRatio` 门控，ratio 未记录时即 revert，故先 split 后 record 不可达）；其作用是在 Launcher 调用逻辑异常时阻止对已 settled 或存在未合并回零 split collateral 的 verse 重复记录 backing ratio。
 
-`GenesisCredit` / `GenesisCreditFactory` 侧错误语义（permissionless claim 与 owner-only 部署）：
+`GenesisCredit` / `GenesisCreditRegistry` 侧错误语义（permissionless claim 与 owner-only 部署）：
 
 GenesisCredit 侧（permissionless，home-chain 限定）：
 
@@ -487,10 +487,10 @@ GenesisCredit 侧（permissionless，home-chain 限定）：
 - `InvalidProof()`：`claim` 的 merkle proof 校验失败。
 - `EnforcedPause()`：GenesisCredit 处于 pause 状态时，所有 ERC20 状态变更路径（`transfer` / `transferFrom` / `claim` 的 mint / `burn` / OFT send 侧 `_burn` 与 receive 侧 `_mint`，经 `_update` 全挡）revert；未 pause 时 `unpause` revert `ExpectedPause()`。`pause()` / `unpause()` 为 owner-only（继承 OZ `ERC20Pausable`，与 `setMerkleRoot` 同一权限面），pause 期间对 POLend credit 路径（`leveragedGenesisWithCredit` 托管 / `claimRefund` 退 credit / `finalizeLeveragedGenesis` burn）的阻断见 [genesis.md §4.1](genesis.md)。
 
-GenesisCreditFactory 侧（owner-only 部署）：
+GenesisCreditRegistry 侧（owner-only 部署）：
 
 - `ZeroAddress()`：构造时 `lzEndpoint_` 为零地址（`owner_` 由 OZ Ownable 内部零地址校验）。
-- `ZeroHomeChainEid()`：构造时 `homeChainEid_ == 0`。`homeChainEid` 是 `claim` 的 home-chain 门控参数（immutable，部署后无法修正），零值会使该 factory 部署的所有 credit 的 claim 恒 revert `NotHomeChain(0)`（airdrop 永久关闭），构造时 fail-fast。
+- `ZeroHomeChainEid()`：构造时 `homeChainEid_ == 0`。`homeChainEid` 是 `claim` 的 home-chain 门控参数（immutable，部署后无法修正），零值会使该 registry 部署的所有 credit 的 claim 恒 revert `NotHomeChain(0)`（airdrop 永久关闭），构造时 fail-fast。
 - `ZeroUAsset()`：`deployCredit` 时 `uAsset == address(0)`。
 - `ZeroDelegate()`：`deployCredit` 时 `delegate == address(0)`。delegate 是 GenesisCredit 初始 owner / LayerZero admin delegate，零值时构造链由 OZ Ownable v5 构造器零地址校验先于 OAppCore 的 delegate 检查 revert `OwnableInvalidOwner(address(0))`；入口校验使失败清晰化（否则 owner 看到的是晦涩的 CREATE3 `INITIALIZATION_FAILED`）。
 - `AlreadyDeployed()`：`deployCredit` 时该 `uAsset` 已部署（`registry[uAsset] != address(0)`）。

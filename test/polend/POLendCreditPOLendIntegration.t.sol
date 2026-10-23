@@ -13,7 +13,7 @@ import {IPOLend} from "../../src/polend/interfaces/IPOLend.sol";
 import {IMemeverseLauncher} from "../../src/verse/interfaces/IMemeverseLauncher.sol";
 import {MintableToken, BurnableMockERC20} from "../mocks/polend/POLendMocks.sol";
 import {MockPOL} from "../mocks/polend/MockPOL.sol";
-import {MockGenesisCreditFactory} from "../mocks/credit/MockGenesisCreditFactory.sol";
+import {MockGenesisCreditRegistry} from "../mocks/credit/MockGenesisCreditRegistry.sol";
 import {PausableBurnableMockERC20} from "../mocks/credit/PausableBurnableMockERC20.sol";
 
 /// @notice Launcher mock that drives a verse through Genesis -> Locked -> Settled for the
@@ -211,7 +211,7 @@ contract GenesisCreditPOLendIntegration is Test {
     MockPOL internal pol;
     IntegrationLauncher internal launcher;
     IntegrationSplitter internal splitter;
-    MockGenesisCreditFactory internal creditFactory;
+    MockGenesisCreditRegistry internal creditFactory;
     POLendUpgradeable internal polend;
 
     function setUp() external {
@@ -229,7 +229,7 @@ contract GenesisCreditPOLendIntegration is Test {
         launcher.setGenesisFunds(VERSE_ID, 1_000 ether);
         launcher.setMinTotalFund(address(uAsset), 1_000 ether);
 
-        creditFactory = new MockGenesisCreditFactory();
+        creditFactory = new MockGenesisCreditRegistry();
         creditFactory.setCreditOf(address(uAsset), address(credit));
 
         // interestRate = 0.1e18 => debt = interest * 10; leveragedDebtFactor = 10e18.

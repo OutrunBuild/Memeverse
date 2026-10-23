@@ -42,7 +42,7 @@
 
 1. launcher 面：`MemeverseLauncherUpgradeable.sol::setFundMetaData`（onlyOwner，入参校验 `ZeroInput` / `FundBasedAmountTooHigh` / `VirtualAssetsTooLow`）。漏配 → 注册路径 `MemeverseLaunchImpl.sol::registerMemeverse` 在 `fundMetaData.minTotalFund/fundBasedAmount` 为 0 时 revert `ZeroInput`，注册事务注册前 fail-fast。`[代码已证]`
 2. POLendUpgradeable 面：`POLendUpgradeable.sol::setMaxSettlementDustReserve`（onlyOwner；`maxReserve == 0` 被 setter 以 `ZeroInput` 拒绝，其"未配置"哨兵语义由 `POLendUpgradeable.sol::registerLendMarket` / `_debtCapacity` / `fundSettlementDustReserve` 复用，不存在"已配置但禁用"状态）。漏配 → `POLendUpgradeable.sol::registerLendMarket` revert `InvalidConfig`，该调用发生在 `MemeverseLaunchImpl.sol::registerMemeverse` 内 token 部署之后、同一条注册事务里，注册事务本身（含已部署 token 克隆）原子回滚成立，但后果分两支——本链分支（`MemeverseRegistrationCenterUpgradeable.sol::_omnichainSend` 的 eid==0 同步回调 `MemeverseRegistrarAtLocal.sol::localRegistration`，与 center 侧 symbol/nonce 写同事务）任一 revert 整笔回滚、零残留、可干净重试；远端 fan-out 分支 center 事务已独立提交（nonce 已消耗、symbol 锁定至 endTime、该目标链 fan-out native 费已付且 LayerZero `refundAddress` 为 center 自身），远端注册以 LayerZero failed message 滞留，补配前重试恒失败。`[代码已证]`
-3. 可选 credit 面：`GenesisCreditFactory.sol::deployCredit`（onlyOwner，per-uAsset CREATE3，同 uAsset 重复部署 revert）——仅启用 credit path 时执行。漏配 → `POLendUpgradeable.sol::leveragedGenesisWithCredit` revert `NoCreditForUAsset`，普通 genesis 路径不受影响。`[代码已证]`
+3. 可选 credit 面：`GenesisCreditRegistry.sol::deployCredit`（onlyOwner，per-uAsset CREATE3，同 uAsset 重复部署 revert）——仅启用 credit path 时执行。漏配 → `POLendUpgradeable.sol::leveragedGenesisWithCredit` revert `NoCreditForUAsset`，普通 genesis 路径不受影响。`[代码已证]`
 4. center 面（**最后**开启，完成标志）：`MemeverseRegistrationCenterUpgradeable.sol::setSupportedUAsset(uAsset, true)`（onlyOwner）。漏配 → 注册参数校验 `MemeverseRegistrationCenterUpgradeable.sol::_registrationParamValidation` 在 `supportedUAssets[uAsset]` 未配置时 revert `InvalidUAsset`，注册直接被拒；前三步 readiness 断言通过前不得开启。`[代码已证]`
 
 补充说明：
@@ -452,7 +452,7 @@ fee sibling 进 readiness check：`settlementImpl`、`liquidityImpl` 与 `feePre
 
 > readiness 经一次 typed decode `getLauncherContracts()` 读出全部依赖字段（launcher 的 direct config getter 仅有 router 热路径消费的 `getCanonicalSwapDependencies()`（返回 hook/splitter 两字段）与 `polend()`（不在 `LauncherContracts` 内）；`memeverseRegistrar()` / `memeverseProxyDeployer()` / `yieldDispatcher()` / `polSplitter()` 无 direct getter）。
 
-`creditFactory` 进 readiness check：POLendUpgradeable 的 `creditFactory` 指针由脚本 `_readAddress(POLEND, "creditFactory()")` 取值后 `_requireContractCode` 校验有代码，与 bootstrap/fee sibling 同类（用户路径接线指针——`leveragedGenesisWithCredit` 经 `IGenesisCreditFactory(creditFactory).creditOf(uAsset)` 解析 GenesisCredit）；未接线或被占位 owner 兜底（`_buildPOLendCreationCode` 在未设 `CREDIT_FACTORY_PROXY` 时写入的 EOA，无代码）时 readiness 失败、阻断 registration 打开。`cast call $POLEND_PROXY "creditFactory()(address)" --rpc-url $RPC` 应返回非零且有代码的 factory 地址。校验口径为有代码而非非零——owner 兜底占位是 EOA（非零但无代码，能蒙过零检查）；未接线时首次 `leveragedGenesisWithCredit` 对无代码地址 staticcall 返空并 `abi.decode` revert，credit 路径静默阻断至 `setCreditFactory`。`[代码已证]`
+`creditFactory` 进 readiness check：POLendUpgradeable 的 `creditFactory` 指针由脚本 `_readAddress(POLEND, "creditFactory()")` 取值后 `_requireContractCode` 校验有代码，与 bootstrap/fee sibling 同类（用户路径接线指针——`leveragedGenesisWithCredit` 经 `IGenesisCreditRegistry(creditFactory).creditOf(uAsset)` 解析 GenesisCredit）；未接线或被占位 owner 兜底（`_buildPOLendCreationCode` 在未设 `CREDIT_FACTORY_PROXY` 时写入的 EOA，无代码）时 readiness 失败、阻断 registration 打开。`cast call $POLEND_PROXY "creditFactory()(address)" --rpc-url $RPC` 应返回非零且有代码的 registry 地址。校验口径为有代码而非非零——owner 兜底占位是 EOA（非零但无代码，能蒙过零检查）；未接线时首次 `leveragedGenesisWithCredit` 对无代码地址 staticcall 返空并 `abi.decode` revert，credit 路径静默阻断至 `setCreditFactory`。`[代码已证]`
 
 `staker` 进 readiness check：`OMNICHAIN_MEMECOIN_STAKER` 由脚本 `_requireContractCode` 校验有代码（错误串 `STAKER_CODE_NOT_READY`）——dispatcher 已有三重检查（code/双向接线）而 staker readiness 校验有代码，拦截 env 配错（EOA/错合约）时 `memecoinStaking` 远端路径静默指向坏 composer 的配置错误。`cast call $OMNICHAIN_MEMECOIN_STAKER --rpc-url $RPC` 应返回有代码地址。认识论边界：该码检与 `STAKER_ENDPOINT_NOT_READY` endpoint 读回均为本链局部检查——源链 interoperation 构造烘焙的 `OMNICHAIN_MEMECOIN_STAKER` 直接充当远端 OFT `SendParam.to`（`MemeverseOmnichainInteroperation.sol::_buildStakingSendParam`），其跨链地址等价（== gov 链真实 staker proxy）无任何 readiness 覆盖，唯一防线是部署清单人工核对（见上方逐字段校验区人工核对行）；拓扑前提与错配后果的权威条目见 [deployment.md §6 staker 层拓扑事实](spec/verse/deployment.md)。`[代码已证]`
 
@@ -694,9 +694,9 @@ GenesisCredit 是 per-uAsset ERC20+OFT 凭证，固定 18 decimals，与某个 1
 
 #### 部署时序
 
-- `GenesisCreditFactory` 必须先于 `POLendUpgradeable` 部署完成。`_buildPOLendCreationCode` 将本次脚本部署的 factory 地址写入 POLendUpgradeable `initialize` 的 `creditFactory` 参数；未在本次运行部署 factory 时使用 `CREDIT_FACTORY_PROXY` env。`leveragedGenesisWithCredit` 经 `creditOf(uAsset)` 查 GenesisCredit 地址，`setCreditFactory`（owner-only）用于事后修正或迁移。readiness 校验 `POLendUpgradeable.creditFactory()` 有代码，阻断占位（未设 `CREDIT_FACTORY_PROXY` 时 owner 兜底写入的 EOA，无代码）无声通过——避免系统开放后 `leveragedGenesisWithCredit` 首次解析因对无代码地址 staticcall 返空、`abi.decode` revert 而阻断 credit 路径。
-- 无循环依赖：`GenesisCreditFactory` 本体经 `OutrunDeployer` CREATE3 部署，仅依赖 LayerZero `lzEndpoint`，不依赖 POLendUpgradeable / Launcher；其下的 per-uAsset GenesisCredit 才由 factory 自身内联 CREATE3 部署（不依赖 `OutrunDeployer`）。
-- per-uAsset GenesisCredit 通过 `deployCredit(uAsset, name, symbol, delegate)` 按需部署，`salt = keccak256(abi.encode(uAsset))` 保证本链确定性地址（同链不同 uAsset 不冲突、`predictCredit` 可预测；factory 地址作 CREATE3 namespace）。跨链同址需 `factory + uAsset` 均跨链同址（部署前提），非合约强制；`uAsset` 是外部 Outrun 资产，其跨链同址性非本代码校验。`setPeer` 必须按各链实际 `creditOf(localUAsset)` 配置，不得复用本链地址。
+- `GenesisCreditRegistry` 必须先于 `POLendUpgradeable` 部署完成。`_buildPOLendCreationCode` 将本次脚本部署的 registry 地址写入 POLendUpgradeable `initialize` 的 `creditFactory` 参数；未在本次运行部署 registry 时使用 `CREDIT_FACTORY_PROXY` env。`leveragedGenesisWithCredit` 经 `creditOf(uAsset)` 查 GenesisCredit 地址，`setCreditFactory`（owner-only）用于事后修正或迁移。readiness 校验 `POLendUpgradeable.creditFactory()` 有代码，阻断占位（未设 `CREDIT_FACTORY_PROXY` 时 owner 兜底写入的 EOA，无代码）无声通过——避免系统开放后 `leveragedGenesisWithCredit` 首次解析因对无代码地址 staticcall 返空、`abi.decode` revert 而阻断 credit 路径。
+- 无循环依赖：`GenesisCreditRegistry` 本体经 `OutrunDeployer` CREATE3 部署，仅依赖 LayerZero `lzEndpoint`，不依赖 POLendUpgradeable / Launcher；其下的 per-uAsset GenesisCredit 才由 registry 自身内联 CREATE3 部署（不依赖 `OutrunDeployer`）。
+- per-uAsset GenesisCredit 通过 `deployCredit(uAsset, name, symbol, delegate)` 按需部署，`salt = keccak256(abi.encode(uAsset))` 保证本链确定性地址（同链不同 uAsset 不冲突、`predictCredit` 可预测；registry 地址作 CREATE3 namespace）。跨链同址需 `registry + uAsset` 均跨链同址（部署前提），非合约强制；`uAsset` 是外部 Outrun 资产，其跨链同址性非本代码校验。`setPeer` 必须按各链实际 `creditOf(localUAsset)` 配置，不得复用本链地址。
 
 #### `deployCredit(uAsset, name, symbol, delegate)` 流程
 
@@ -711,7 +711,7 @@ GenesisCredit 是 per-uAsset ERC20+OFT 凭证，固定 18 decimals，与某个 1
 #### 执行模板（cast）
 
 ```bash
-# 1) 按需部署 per-uAsset GenesisCredit（GenesisCreditFactory owner 私钥）
+# 1) 按需部署 per-uAsset GenesisCredit（GenesisCreditRegistry owner 私钥）
 #    $CREDIT_FACTORY = 脚本部署输出，或 cast call $POLEND_PROXY "creditFactory()(address)" 读回
 #    name/symbol 取值：符号约定 "cr" + uAsset symbol（如 crUUSD）；$UASSET 必须 18-dec，
 #    非 18-dec revert InvalidUAssetDecimals；$DELEGATE = credit 初始 owner / LZ admin delegate
@@ -739,22 +739,22 @@ cast send $CREDIT_ADDR "setPeer(uint32,bytes32)" $REMOTE_EID \
 
 #### `homeChainEid` 部署参数护栏
 
-- `GenesisCreditFactory.homeChainEid` 与 `GenesisCredit.homeChainEid` 均为 immutable：factory 构造时写入并注入每个 credit 的 init_code，部署后无法修正。它是 `claim` 的 home-chain 门控（`endpoint.eid() == homeChainEid`）的参数来源——远程链 factory 若误把 `homeChainEid_` 设成本地 remote eid，门控在远程成立，叠加 owner 在远程也 `setMerkleRoot` 即可双铸。
-- 脚本无法自动判定此误配：远程链把 `GENESIS_CREDIT_HOME_EID` 填成本地 eid 时，`homeChainEid == localEid` 在远程成立，与合法的 home 链部署不可区分。故护栏是程序性的三层（与 `script/MemeverseScript.s.sol::_deployGenesisCreditFactory` NatSpec 对齐）：
-  1. 单一来源：部署脚本 `_deployGenesisCreditFactory`（`script/MemeverseScript.s.sol`）从 `GENESIS_CREDIT_HOME_EID` env 读规范 home eid，**绝不**从本地 endpoint 派生。每条链（home 与 remote）都传同一个规范值，消除"照搬本地 eid"的脚枪。
-  2. 部署后链上复核：脚本 re-read factory 的 `homeChainEid()` 并 assert 等于 env 值（防构造参数打包/顺序错误，**不**防 env 本身填错）。
+- `GenesisCreditRegistry.homeChainEid` 与 `GenesisCredit.homeChainEid` 均为 immutable：registry 构造时写入并注入每个 credit 的 init_code，部署后无法修正。它是 `claim` 的 home-chain 门控（`endpoint.eid() == homeChainEid`）的参数来源——远程链 registry 若误把 `homeChainEid_` 设成本地 remote eid，门控在远程成立，叠加 owner 在远程也 `setMerkleRoot` 即可双铸。
+- 脚本无法自动判定此误配：远程链把 `GENESIS_CREDIT_HOME_EID` 填成本地 eid 时，`homeChainEid == localEid` 在远程成立，与合法的 home 链部署不可区分。故护栏是程序性的三层（与 `script/MemeverseScript.s.sol::_deployGenesisCreditRegistry` NatSpec 对齐）：
+  1. 单一来源：部署脚本 `_deployGenesisCreditRegistry`（`script/MemeverseScript.s.sol`）从 `GENESIS_CREDIT_HOME_EID` env 读规范 home eid，**绝不**从本地 endpoint 派生。每条链（home 与 remote）都传同一个规范值，消除"照搬本地 eid"的脚枪。
+  2. 部署后链上复核：脚本 re-read registry 的 `homeChainEid()` 并 assert 等于 env 值（防构造参数打包/顺序错误，**不**防 env 本身填错）。
   3. 日志人工对照：脚本打印 `homeChainEid` 与 `localEid`（localEid 为 best-effort，无 fork simulate 时退化为 `<unavailable>`），运维据此判定 home/remote 关系。
-- 部署后人工对照（runbook）：home 链日志须 `homeChainEid == localEid`；remote 链日志须 `homeChainEid != localEid`。任一链不符合则立即停手，已部署 factory 作废重部。
+- 部署后人工对照（runbook）：home 链日志须 `homeChainEid == localEid`；remote 链日志须 `homeChainEid != localEid`。任一链不符合则立即停手，已部署 registry 作废重部。
 - 第二道防线（运维纪律）：`setMerkleRoot` 仅在 home 实例调用；远程实例 `merkleRoot` 恒为 `bytes32(0)`，即便门控因 `homeChainEid` 误配在远程成立，`claim` 路径对零 root 仍 revert `InvalidProof`。此纪律是 homechain-only claim 设计的隐式防线，不得破坏。（`setMerkleRoot` 在 home 实例可重复调用；此纪律约束的是调用位置，不是调用次数。）
-- 部署路径唯一性：`GenesisCreditFactory` 必须仅经 `_deployGenesisCreditFactory` 部署，运维不得带外手动 `new GenesisCreditFactory(...)`——手动部署绕过上述全部护栏（单一来源 / re-check / 日志），会引入双铸风险。若因故必须带外部署，必须人工完成等价校验：构造参数 `homeChainEid_` 取规范 home eid、部署后 `cast call <factory> homeChainEid()` 核对、`cast call <endpoint> eid()` 对照 home/remote 关系。
-- 合约侧 fail-fast：factory 构造时 `homeChainEid_ == 0` 直接 revert `ZeroHomeChainEid`（immutable 零值会让该 factory 所有 credit 的 claim 恒 revert `NotHomeChain`，无链上修复手段，只能换新 factory + `POLendUpgradeable.setCreditFactory` 迁移）。脚本 `require(envEid != 0)`（`ZERO_HOME_CHAIN_EID`）之上再叠加合约防线。该合约防线仅覆盖零 eid 误配；非零但错误的 eid 仍须人工等价校验（见上条部署路径唯一性）。
-- 脚本侧其余前置校验（`script/MemeverseScript.s.sol::_deployGenesisCreditFactory`）：除上文 `ZERO_HOME_CHAIN_EID` 护栏外，进入部署前还 require 本地 endpoint 与 CREATE3 部署器非零（错误串 `ZERO_LOCAL_ENDPOINT` / `ZERO_OUTRUN_DEPLOYER`，factory 本体经 OutrunDeployer CREATE3 部署），并 require `GENESIS_CREDIT_HOME_EID` env 值不超 `uint32` 上界（`HOME_CHAIN_EID_OVERFLOW`）。
+- 部署路径唯一性：`GenesisCreditRegistry` 必须仅经 `_deployGenesisCreditRegistry` 部署，运维不得带外手动 `new GenesisCreditRegistry(...)`——手动部署绕过上述全部护栏（单一来源 / re-check / 日志），会引入双铸风险。若因故必须带外部署，必须人工完成等价校验：构造参数 `homeChainEid_` 取规范 home eid、部署后 `cast call <registry> homeChainEid()` 核对、`cast call <endpoint> eid()` 对照 home/remote 关系。
+- 合约侧 fail-fast：registry 构造时 `homeChainEid_ == 0` 直接 revert `ZeroHomeChainEid`（immutable 零值会让该 registry 所有 credit 的 claim 恒 revert `NotHomeChain`，无链上修复手段，只能换新 registry + `POLendUpgradeable.setCreditFactory` 迁移）。脚本 `require(envEid != 0)`（`ZERO_HOME_CHAIN_EID`）之上再叠加合约防线。该合约防线仅覆盖零 eid 误配；非零但错误的 eid 仍须人工等价校验（见上条部署路径唯一性）。
+- 脚本侧其余前置校验（`script/MemeverseScript.s.sol::_deployGenesisCreditRegistry`）：除上文 `ZERO_HOME_CHAIN_EID` 护栏外，进入部署前还 require 本地 endpoint 与 CREATE3 部署器非零（错误串 `ZERO_LOCAL_ENDPOINT` / `ZERO_OUTRUN_DEPLOYER`，registry 本体经 OutrunDeployer CREATE3 部署），并 require `GENESIS_CREDIT_HOME_EID` env 值不超 `uint32` 上界（`HOME_CHAIN_EID_OVERFLOW`）。
 
 #### `setMerkleRoot` 配置
 
 - GenesisCredit 的 `claim(...)` 是 permissionless merkle claim：任何地址凭 merkle proof 领取分配给它的 credit。
 - merkle root 由链下快照生成（链下计算每个 claimer 的分配额，构造 merkle tree，发布 root）；树的 leaf/节点构造格式契约见下文「merkle tree 构造格式」。
-- root 只在 **home 链（Ethereum 主网）** 写入：操作方可先通过 `GenesisCreditFactory.creditOf(uAsset)` 查询对应 GenesisCredit 地址；只有该 GenesisCredit 的 owner（部署时传入 `deployCredit(..., delegate)` 的 `delegate`，或后续 `transferOwnership` 后的新 owner）可以直接调用 `GenesisCredit.setMerkleRoot(root)`；非 home 链调用 `claim` 直接 revert，防止跨链重复领取。
+- root 只在 **home 链（Ethereum 主网）** 写入：操作方可先通过 `GenesisCreditRegistry.creditOf(uAsset)` 查询对应 GenesisCredit 地址；只有该 GenesisCredit 的 owner（部署时传入 `deployCredit(..., delegate)` 的 `delegate`，或后续 `transferOwnership` 后的新 owner）可以直接调用 `GenesisCredit.setMerkleRoot(root)`；非 home 链调用 `claim` 直接 revert，防止跨链重复领取。
 - 安全敏感：root 必须仅 home 链；目标链上的 GenesisCredit 不接受 claim，只能从 home 链 claim 后经 OFT 桥过来。
 
 #### merkle tree 构造格式（链下建树契约）

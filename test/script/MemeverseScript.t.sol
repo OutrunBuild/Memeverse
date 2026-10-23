@@ -1724,7 +1724,7 @@ contract MemeverseScriptTest is Test {
     }
 
     // Regression: a zero local endpoint must fail loudly at deploy time instead of baking
-    // localEndpoint=0 into a permanently unusable dispatcher (same guard as _deployGenesisCreditFactory).
+    // localEndpoint=0 into a permanently unusable dispatcher (same guard as _deployGenesisCreditRegistry).
     function testDeployYieldDispatcherRevertsOnZeroLocalEndpoint() external {
         MockScriptOutrunDeployer deployer = new MockScriptOutrunDeployer();
         script.setOutrunDeployerForTest(address(deployer));

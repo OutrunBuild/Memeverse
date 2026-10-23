@@ -140,7 +140,7 @@
       "key": "divide-before-multiply|src/common/omnichain/oft/OutrunOFTCoreInit.sol|effd596448ee09e4"
     },
     {
-      "key": "encode-packed-collision|src/credit/GenesisCreditFactory.sol|9a4e60b9b2450a86"
+      "key": "encode-packed-collision|src/credit/GenesisCreditRegistry.sol|9a4e60b9b2450a86"
     },
     {
       "key": "encode-packed-collision|src/verse/deployment/MemeverseProxyDeployer.sol|00a3eb2032b03745"
@@ -353,7 +353,7 @@
       "key": "reentrancy-events|src/credit/GenesisCredit.sol|9fba806de049eaac"
     },
     {
-      "key": "reentrancy-events|src/credit/GenesisCreditFactory.sol|7aa268760018ba1a"
+      "key": "reentrancy-events|src/credit/GenesisCreditRegistry.sol|7aa268760018ba1a"
     },
     {
       "key": "reentrancy-events|src/governance/GovernanceCycleIncentivizerUpgradeable.sol|004e994095868f74"

@@ -25,7 +25,7 @@ import {MemeverseFeePreviewReader} from "../src/verse/MemeverseFeePreviewReader.
 import {MemeverseLiquidityImpl} from "../src/verse/MemeverseLiquidityImpl.sol";
 import {POLendUpgradeable} from "../src/polend/POLendUpgradeable.sol";
 import {POLSplitterUpgradeable} from "../src/polend/POLSplitterUpgradeable.sol";
-import {GenesisCreditFactory} from "../src/credit/GenesisCreditFactory.sol";
+import {GenesisCreditRegistry} from "../src/credit/GenesisCreditRegistry.sol";
 import {OmnichainMemecoinStakerUpgradeable} from "../src/interoperation/OmnichainMemecoinStakerUpgradeable.sol";
 import {LzEndpointRegistry} from "../src/common/omnichain/LzEndpointRegistry.sol";
 import {ILzEndpointRegistry} from "../src/common/omnichain/interfaces/ILzEndpointRegistry.sol";
@@ -72,7 +72,8 @@ contract MemeverseScript is BaseScript {
     string internal constant SALT_POLEND_IMPLEMENTATION = "POLendImplementation";
     string internal constant SALT_POLSPLITTER = "POLSplitter";
     string internal constant SALT_POLSPLITTER_IMPLEMENTATION = "POLSplitterImplementation";
-    string internal constant SALT_GENESIS_CREDIT_FACTORY = "GenesisCreditFactory";
+    // Salt value frozen pre-rename ("GenesisCreditFactory") so the CREATE3 registry address stays at 0x32b847cBB95aB9337aF0a99290f04f7ffc3d2005.
+    string internal constant SALT_GENESIS_CREDIT_REGISTRY = "GenesisCreditFactory";
     string internal constant SALT_MEMEVERSE_UNISWAP_HOOK_LENS = "MemeverseUniswapHookLens";
     string internal constant SALT_MEMEVERSE_SWAP_ROUTER = "MemeverseSwapRouter";
     string internal constant SALT_MEMEVERSE_YT_FLASH_SWAP_ROUTER = "MemeverseYTFlashSwapRouter";
@@ -144,7 +145,7 @@ contract MemeverseScript is BaseScript {
         // Batches in dependency order (optimizer tier per forge invocation, see script/deploy.sh):
         //   predict   — log every CREATE3 predicted address (run once per generation, any tier,
         //               no broadcast needed); operator or deploy-all.sh writes them into .env
-        //   core      — tier 100000: GenesisCreditFactory (registration-center chain only; skipped
+        //   core      — tier 100000: GenesisCreditRegistry (registration-center chain only; skipped
         //               with a log on remote chains) + POLend (impl+proxy)
         //   launcher  — tier 25000: Launcher impl+proxy + 4 siblings + fundMetaData(UETH/UUSD)
         //   splitter  — tier 15000: POLSplitter impl+proxy
@@ -167,7 +168,7 @@ contract MemeverseScript is BaseScript {
         uint256 nonce = vm.envOr("DEPLOYMENT_NONCE", uint256(1));
         bytes32 batch = keccak256(bytes(vm.envOr("BATCH", string(""))));
         // "Center chain" = the chain hosting MemeverseRegistrationCenter (+ AtLocal Registrar +
-        // GenesisCreditFactory). Fixed deployment infrastructure, not the per-registration
+        // GenesisCreditRegistry). Fixed deployment infrastructure, not the per-registration
         // omnichainIds the registrant chooses.
         bool centerChain = block.chainid == vm.envUint("BSC_TESTNET_CHAINID");
 
@@ -186,9 +187,9 @@ contract MemeverseScript is BaseScript {
             _getDeployedSwapStack(nonce);
         } else if (batch == keccak256(bytes("core"))) {
             if (centerChain) {
-                _deployGenesisCreditFactory(nonce);
+                _deployGenesisCreditRegistry(nonce);
             } else {
-                console.log("GenesisCreditFactory skipped on non-center chain %s", block.chainid);
+                console.log("GenesisCreditRegistry skipped on non-center chain %s", block.chainid);
             }
             _deployPOLend(nonce);
         } else if (batch == keccak256(bytes("launcher"))) {
@@ -751,10 +752,10 @@ contract MemeverseScript is BaseScript {
         console.log("POLSplitterUpgradeable deployed on %s", polSplitterAddr);
     }
 
-    /// @notice Deploys GenesisCreditFactory with the canonical home-chain eid baked in as an immutable.
-    /// @dev Home-chain guardrail. `homeChainEid` is immutable on the factory and on every credit it deploys
+    /// @notice Deploys GenesisCreditRegistry with the canonical home-chain eid baked in as an immutable.
+    /// @dev Home-chain guardrail. `homeChainEid` is immutable on the registry and on every credit it deploys
     ///      (injected into the credit init_code), and is the parameter source for `GenesisCredit.claim`'s
-    ///      home-chain gate (`endpoint.eid() == homeChainEid`). A remote-chain factory that baked in the
+    ///      home-chain gate (`endpoint.eid() == homeChainEid`). A remote-chain registry that baked in the
     ///      remote eid would open merkle minting on the remote.
     ///
     ///      The script CANNOT auto-detect that mistake: a remote operator who sets `GENESIS_CREDIT_HOME_EID` to
@@ -772,7 +773,7 @@ contract MemeverseScript is BaseScript {
     ///           relationship (home: equal; remote: not equal). The local-eid
     ///           read is best-effort: an unavailable endpoint in a no-fork simulate must not block the
     ///           deploy broadcast, so failure degrades to an `<unavailable>` log line.
-    function _deployGenesisCreditFactory(uint256 nonce) internal {
+    function _deployGenesisCreditRegistry(uint256 nonce) internal {
         address localEndpoint = endpoints[uint32(block.chainid)];
         require(localEndpoint != address(0), "ZERO_LOCAL_ENDPOINT");
         require(OUTRUN_DEPLOYER != address(0), "ZERO_OUTRUN_DEPLOYER");
@@ -783,16 +784,16 @@ contract MemeverseScript is BaseScript {
         require(envEid <= type(uint32).max, "HOME_CHAIN_EID_OVERFLOW");
         uint32 homeChainEid = uint32(envEid);
 
-        bytes32 salt = _saltFrom(SALT_GENESIS_CREDIT_FACTORY, nonce);
+        bytes32 salt = _saltFrom(SALT_GENESIS_CREDIT_REGISTRY, nonce);
         bytes memory code =
-            abi.encodePacked(type(GenesisCreditFactory).creationCode, abi.encode(localEndpoint, homeChainEid, owner));
+            abi.encodePacked(type(GenesisCreditRegistry).creationCode, abi.encode(localEndpoint, homeChainEid, owner));
         address deployed = _deployOnce(salt, code);
 
-        // On-chain re-check: the factory actually received the canonical home eid. Guards against
+        // On-chain re-check: the registry actually received the canonical home eid. Guards against
         // constructor-arg packing/order mistakes only; the semantic check is an operator step.
         require(_readUint32(deployed, "homeChainEid()") == homeChainEid, "HOME_CHAIN_EID_MISMATCH");
 
-        console.log("GenesisCreditFactory deployed on %s", deployed);
+        console.log("GenesisCreditRegistry deployed on %s", deployed);
         console.log("homeChainEid=%s", uint256(homeChainEid));
         // Best-effort local-eid log for operator eyeball (home: homeChainEid==localEid; remote: !=).
         // Wrapped so an unavailable endpoint in a no-fork simulate cannot block the deploy broadcast.
@@ -1003,12 +1004,12 @@ contract MemeverseScript is BaseScript {
             POLEND_LEVERAGED_DEBT_FACTOR <= uint256(type(uint128).max) * 1e18, "POLEND_LEVERAGED_DEBT_FACTOR_OVERFLOW"
         );
 
-        // Wire the GenesisCreditFactory into POLendUpgradeable at initialize time. Prefer the factory
-        // deployed earlier in this script run (`_deployGenesisCreditFactory` sets CREDIT_FACTORY);
+        // Wire the GenesisCreditRegistry into POLendUpgradeable at initialize time. Prefer the registry
+        // deployed earlier in this script run (`_deployGenesisCreditRegistry` sets CREDIT_FACTORY);
         // fall back to the CREDIT_FACTORY_PROXY env var for a standalone POLendUpgradeable deploy where the
-        // factory was deployed in a prior run. The deploy-owner fallback remains only so a
-        // standalone POLendUpgradeable deploy with no factory still passes initialize's zero-check;
-        // setCreditFactory is then the post-deploy remediation path that swaps in the real factory.
+        // registry was deployed in a prior run. The deploy-owner fallback remains only so a
+        // standalone POLendUpgradeable deploy with no registry still passes initialize's zero-check;
+        // setCreditFactory is then the post-deploy remediation path that swaps in the real registry.
         address creditFactoryProxy =
             CREDIT_FACTORY != address(0) ? CREDIT_FACTORY : vm.envOr("CREDIT_FACTORY_PROXY", initialOwner);
         require(creditFactoryProxy != address(0), "ZERO_CREDIT_FACTORY_PROXY");
@@ -1206,7 +1207,7 @@ contract MemeverseScript is BaseScript {
             _requireContractCode(creditFactory, "CREDIT_FACTORY_CODE_NOT_READY");
             require(_readAddress(creditFactory, "owner()") == owner, "CREDIT_FACTORY_OWNER_NOT_READY");
             if (_readCreditOf(creditFactory, uAsset) == address(0)) {
-                GenesisCreditFactory(creditFactory).deployCredit(uAsset, creditName, creditSymbol, creditDelegate);
+                GenesisCreditRegistry(creditFactory).deployCredit(uAsset, creditName, creditSymbol, creditDelegate);
             }
             require(_readCreditOf(creditFactory, uAsset) != address(0), "CREDIT_NOT_READY");
         }
@@ -1369,7 +1370,7 @@ contract MemeverseScript is BaseScript {
         require(_readAddress(POLEND, "launcher()") == MEMEVERSE_LAUNCHER, "POLEND_LAUNCHER_NOT_READY");
         require(_readAddress(POLEND, "splitter()") == POLSPLITTER, "POLEND_SPLITTER_NOT_READY");
         // creditFactory is a POLendUpgradeable runtime pointer resolved on the user path
-        // (leveragedGenesisWithCredit -> IGenesisCreditFactory(creditFactory).creditOf). Like the
+        // (leveragedGenesisWithCredit -> IGenesisCreditRegistry(creditFactory).creditOf). Like the
         // bootstrap/fee siblings it is lazy-wired at initialize (a standalone POLendUpgradeable deploy with
         // CREDIT_FACTORY_PROXY unset falls back to the deploy owner); readiness must confirm a real
         // contract is bound before opening, else the owner placeholder (an EOA with no code) lets the

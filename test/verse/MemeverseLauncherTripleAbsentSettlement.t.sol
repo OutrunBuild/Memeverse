@@ -32,7 +32,7 @@ import {LzEndpointRegistryMock} from "../mocks/common/LzEndpointRegistryMock.sol
 import {MockLauncherSwapIntegrationProxyDeployer} from "../mocks/verse/LauncherSwapIntegrationMocks.sol";
 import {UniversalAssetForPOLendSettlementInvariant} from "../mocks/verse/LauncherSettlementMocks.sol";
 import {BurnableMockERC20} from "../mocks/polend/POLendMocks.sol";
-import {MockGenesisCreditFactory} from "../mocks/credit/MockGenesisCreditFactory.sol";
+import {MockGenesisCreditRegistry} from "../mocks/credit/MockGenesisCreditRegistry.sol";
 
 /// @notice Probes the "triple-absent" verse: NO normal genesis funds, NO preorder, and leveraged
 ///         genesis funded ENTIRELY via GenesisCredit. Drives the REAL swap stack (PoolManager + Hook +
@@ -74,7 +74,7 @@ contract MemeverseLauncherTripleAbsentSettlementTest is Test, MemeverseLauncherT
 
     // ── Credit path (the only leveraged entry in the triple-absent verse) ──
     BurnableMockERC20 internal credit;
-    MockGenesisCreditFactory internal creditFactory;
+    MockGenesisCreditRegistry internal creditFactory;
 
     function setUp() external {
         // 1. Real PoolManager.
@@ -128,7 +128,7 @@ contract MemeverseLauncherTripleAbsentSettlementTest is Test, MemeverseLauncherT
 
         // 5. Credit token + factory wired to the verse uAsset. creditOf(uAsset) resolves to `credit`.
         credit = new BurnableMockERC20("CREDIT", "CREDIT");
-        creditFactory = new MockGenesisCreditFactory();
+        creditFactory = new MockGenesisCreditRegistry();
         creditFactory.setCreditOf(address(uAsset), address(credit));
 
         // 6. Real POLSplitterUpgradeable then real POLendUpgradeable. POLendUpgradeable's creditFactory now points at the real factory

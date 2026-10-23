@@ -4,26 +4,27 @@ pragma solidity ^0.8.35;
 import {IERC20Metadata} from "@openzeppelin/contracts/token/ERC20/extensions/IERC20Metadata.sol";
 import {CREATE3} from "solmate/utils/CREATE3.sol";
 
-import {IGenesisCreditFactory} from "./interfaces/IGenesisCreditFactory.sol";
+import {IGenesisCreditRegistry} from "./interfaces/IGenesisCreditRegistry.sol";
 import {GenesisCredit} from "./GenesisCredit.sol";
 import {NeverRenounceable} from "../common/access/NeverRenounceable.sol";
 
 /**
- * @title GenesisCreditFactory
- * @notice Owner-gated factory that deploys GenesisCredit tokens via CREATE3.
+ * @title GenesisCreditRegistry
+ * @notice Owner-gated registry that deploys GenesisCredit tokens via CREATE3 and records the
+ *         on-chain uAsset -> credit lookup table.
  * @dev Each credit token is keyed by its `uAsset`: the CREATE3 salt is `keccak256(abi.encode(uAsset))`
- *      and the factory delegates to solmate's `CREATE3` library (deployer = `address(this)`), so the CREATE3 namespace is the
- *      factory's own address. Each credit address is therefore
- *      `CREATE3.getDeployed(factory, keccak256(uAsset))` and is fully determined by the factory
+ *      and the registry delegates to solmate's `CREATE3` library (deployer = `address(this)`), so the CREATE3 namespace is the
+ *      registry's own address. Each credit address is therefore
+ *      `CREATE3.getDeployed(registry, keccak256(uAsset))` and is fully determined by the registry
  *      address plus `uAsset`. Because GenesisCredit is a plain (non-initializable) OFT, the full
  *      contract bytecode is deployed in one CREATE3 call and its constructor runs in-line; no
  *      separate implementation provisioning or initialize step is needed.
  *
- *      Ownership: this factory is OZ `Ownable` (non-upgradeable) and gates `deployCredit` behind
+ *      Ownership: this registry is OZ `Ownable` (non-upgradeable) and gates `deployCredit` behind
  *      `onlyOwner`. There is no separate deployer contract to own, so no ownership transfer is
  *      required before first deployment.
  */
-contract GenesisCreditFactory is IGenesisCreditFactory, NeverRenounceable {
+contract GenesisCreditRegistry is IGenesisCreditRegistry, NeverRenounceable {
     /// @notice LayerZero endpoint address baked into every deployed credit token.
     address public immutable lzEndpoint;
 
@@ -33,21 +34,21 @@ contract GenesisCreditFactory is IGenesisCreditFactory, NeverRenounceable {
     /// @notice Registry of already-deployed credit tokens keyed by uAsset; address(0) means not deployed.
     mapping(address => address) private registry;
 
-    /// @notice Construct the factory, baking the LayerZero endpoint, home-chain eid, and owner
+    /// @notice Construct the registry, baking the LayerZero endpoint, home-chain eid, and owner
     ///         into immutable state that every deployed credit token inherits.
     /// @param lzEndpoint_ LayerZero endpoint address forwarded to every credit constructor.
     /// @param homeChainEid_ LayerZero endpoint id of the home chain where claims are allowed.
-    /// @param owner_ Initial owner of this factory (gates deployCredit).
+    /// @param owner_ Initial owner of this registry (gates deployCredit).
     constructor(address lzEndpoint_, uint32 homeChainEid_, address owner_) NeverRenounceable(owner_) {
         require(lzEndpoint_ != address(0), ZeroAddress());
         // Zero eid would bake a permanently reverting claim gate (endpoint.eid() != 0 on every
-        // real chain) into every credit this factory deploys; fail fast at construction.
+        // real chain) into every credit this registry deploys; fail fast at construction.
         require(homeChainEid_ != 0, ZeroHomeChainEid());
         lzEndpoint = lzEndpoint_;
         homeChainEid = homeChainEid_;
     }
 
-    /// @inheritdoc IGenesisCreditFactory
+    /// @inheritdoc IGenesisCreditRegistry
     function deployCredit(address uAsset, string calldata name, string calldata symbol, address delegate)
         external
         override
@@ -83,13 +84,13 @@ contract GenesisCreditFactory is IGenesisCreditFactory, NeverRenounceable {
         emit CreditDeployed(uAsset, credit);
     }
 
-    /// @inheritdoc IGenesisCreditFactory
+    /// @inheritdoc IGenesisCreditRegistry
     function predictCredit(address uAsset) public view override returns (address credit) {
-        // CREATE3.getDeployed namespaces by deployer (this factory) and the uAsset-derived salt.
+        // CREATE3.getDeployed namespaces by deployer (this registry) and the uAsset-derived salt.
         return CREATE3.getDeployed(keccak256(abi.encode(uAsset)));
     }
 
-    /// @inheritdoc IGenesisCreditFactory
+    /// @inheritdoc IGenesisCreditRegistry
     function creditOf(address uAsset) external view override returns (address credit) {
         return registry[uAsset];
     }

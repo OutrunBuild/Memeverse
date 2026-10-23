@@ -909,7 +909,7 @@ contract MemeverseLauncherUpgradeable layout at erc7201("outrun.storage.Memevers
      *      `virtualAssets` derivation (`MemeverseLaunchImpl.sol::_deployGovernanceComponents`,
      *      `MemecoinYieldVault.sol::initialize`), and (4) debt-cap base
      *      (`MemeverseLauncherUpgradeable.sol::getDebtCapBaseByVerseId`). Only the GenesisCredit path
-     *      gates 18 decimals (`GenesisCreditFactory.sol::deployCredit`,
+     *      gates 18 decimals (`GenesisCreditRegistry.sol::deployCredit`,
      *      `POLendUpgradeable.sol::leveragedGenesisWithCredit`); non-credit `genesis` /
      *      `leveragedGenesis` intentionally supports arbitrary decimals — correct calibration is an
      *      operational requirement, not an on-chain invariant. Mis-calibration cannot steal funds

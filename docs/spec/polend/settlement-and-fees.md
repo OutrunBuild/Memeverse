@@ -686,7 +686,7 @@ Splitter 给 POLendUpgradeable 的 allowance 只在 `preRedeemedPT > 0` 时设�
 - `protocolTreasury`
 - `launcher`
 - `splitter`
-- `creditFactory`（`GenesisCreditFactory` 地址，用于按 `uAsset` 查 GenesisCredit 地址）
+- `creditFactory`（`GenesisCreditRegistry` 地址，用于按 `uAsset` 查 GenesisCredit 地址）
 
 `protocolTreasury` 必须非零。
 
@@ -733,7 +733,7 @@ Splitter 给 POLendUpgradeable 的 allowance 只在 `preRedeemedPT > 0` 时设�
 
 - 仅 owner
 - `newFactory != address(0)`
-- 替换 `GenesisCreditFactory` 地址指针，影响后续 `leveragedGenesisWithCredit` 按 `uAsset` 查 GenesisCredit 的路径；只影响未来 credit 路径解析，正常 `leveragedGenesis` 路径与已锁定 `market.creditToken` 的 verse 不受影响
+- 替换 `GenesisCreditRegistry` 地址指针，影响后续 `leveragedGenesisWithCredit` 按 `uAsset` 查 GenesisCredit 的路径；只影响未来 credit 路径解析，正常 `leveragedGenesis` 路径与已锁定 `market.creditToken` 的 verse 不受影响
 - 事件 `event CreditFactoryChanged(address indexed oldFactory, address indexed newFactory);`
 
 `fundSettlementDustReserve(address uAsset, amount)`：
@@ -753,7 +753,7 @@ Splitter 给 POLendUpgradeable 的 allowance 只在 `preRedeemedPT > 0` 时设�
 | --- | --- | --- | --- | --- |
 | `registerLendMarket` | `Launcher` | market 未注册 | verse `uAsset` 必须有效，且 `settlementDustStates[uAsset].maxReserve > 0`；复制当前 `defaultInterestRate`，校验 `leveragedDebtFactor` 与利率约束 | 注册后利率固定;emit `LendMarketRegistered` |
 | `leveragedGenesis` | 用户 | Launcher verse 为 `Genesis`；market 为 `None / Genesis` | `interestAmount > 0`；该 `uAsset` 已完成全局 reserve 配置；`user != address(0)`（否则 `ZeroInput`）；`msg.sender` 为 payer、`user` 为受益人（可分离，语义见 [genesis.md §4](genesis.md)）；累计 `nextTotalLeveragedInterest -> previewDebt` 预检双条件见 §10.2 | `LeveragedGenesis` |
-| `leveragedGenesisWithCredit` | 用户 | Launcher verse 为 `Genesis`；market 为 `None / Genesis` | `creditAmount > 0`；该 `uAsset` 已完成全局 reserve 配置且在 `GenesisCreditFactory` 已部署对应 GenesisCredit（否则 `NoCreditForUAsset`）；对应 GenesisCredit 未处于 pause 状态（否则 `transferFrom` revert `EnforcedPause`，见 [genesis.md §4.1](genesis.md)）；`user != address(0)`（否则 `ZeroInput`）；`msg.sender` 为 payer、`user` 为受益人（可分离，见 [genesis.md §4.1](genesis.md)）；累计 `nextTotalLeveragedInterest -> previewDebt` 预检同上（real + credit 合计吃 debt cap） | `LeveragedGenesisWithCredit` |
+| `leveragedGenesisWithCredit` | 用户 | Launcher verse 为 `Genesis`；market 为 `None / Genesis` | `creditAmount > 0`；该 `uAsset` 已完成全局 reserve 配置且在 `GenesisCreditRegistry` 已部署对应 GenesisCredit（否则 `NoCreditForUAsset`）；对应 GenesisCredit 未处于 pause 状态（否则 `transferFrom` revert `EnforcedPause`，见 [genesis.md §4.1](genesis.md)）；`user != address(0)`（否则 `ZeroInput`）；`msg.sender` 为 payer、`user` 为受益人（可分离，见 [genesis.md §4.1](genesis.md)）；累计 `nextTotalLeveragedInterest -> previewDebt` 预检同上（real + credit 合计吃 debt cap） | `LeveragedGenesisWithCredit` |
 | `markRefundable` | `Launcher` | market 为 `Genesis` | 无金额输入 | 状态改为 `Refund`;emit `MarketRefundable` |
 | `finalizeLeveragedGenesis` | `Launcher` | `Genesis -> Locked` 流程；market 为 `Genesis` | `totalLeveragedDebt > 0` | 状态改为 `Locked`，mint debt（基于合计 `totalLeveragedInterest`），真付部分 realInterest = totalLeveragedInterest - totalCreditInterest 全额转 `protocolTreasury`（credit 部分无 token 流入，跳过），burn 该 verse `totalCreditInterest` 对应的托管 GenesisCredit，emit `CreditBurned`。另无条件 emit `LeveragedGenesisFinalized`(real-only 市场 `creditBurned==0`)。finalize 不读 `maxReserve`，reserve 配置由 `registerLendMarket` 在注册时强制。GenesisCredit pause 期间 credit 部分被阻断（real-only 不受影响），见 [genesis.md §4.1](genesis.md) / [INV-27](../invariants.md) |
 | `recordLeveragedYT` | `Launcher` | market 为 `Locked` | `yt != address(0)`，`totalLeveragedYT > 0`，防重复 | 记录杠杆初始 `YT`;emit `LeveragedYTRecorded` |
@@ -768,7 +768,7 @@ Splitter 给 POLendUpgradeable 的 allowance 只在 `preRedeemedPT > 0` 时设�
 | `setDefaultInterestRate` | owner | 任意 | `0 < newRate <= 1e18`；当前 `leveragedDebtFactor` 与 `newRate` 满足杠杆约束 | 仅影响未来注册 market |
 | `setLeveragedDebtFactor` | owner | 任意 | `newFactor != 0`；`newFactor <= uint128.max * 1e18`；`newFactor` 与当前 `defaultInterestRate` 满足杠杆约束 | 仅影响可继续新增杠杆创世的 `None / Genesis` market 后续 debt cap / `remainingAdditionalInterest` |
 | `setMaxSettlementDustReserve` | owner | 任意 | `uAsset != address(0)`，`maxReserve > 0`，且下调时当前 `reserve <= maxReserve` | 配置该 `uAsset` 全局 settlement dust reserve 上限；不支持用 0 作为 launch-supported 运行模式 |
-| `setCreditFactory` | owner | 任意 | `newFactory != address(0)` | 替换 `GenesisCreditFactory` 地址指针，影响后续 `leveragedGenesisWithCredit` 按 `uAsset` 查 GenesisCredit 的路径;emit `CreditFactoryChanged` |
+| `setCreditFactory` | owner | 任意 | `newFactory != address(0)` | 替换 `GenesisCreditRegistry` 地址指针，影响后续 `leveragedGenesisWithCredit` 按 `uAsset` 查 GenesisCredit 的路径;emit `CreditFactoryChanged` |
 | upgrade authorization | owner（UUPS `_authorizeUpgrade`） | 按升级框架 | 新实现初始化与存储布局必须兼容 | 不改变既有 market 语义 |
 | pause behavior | pauser / owner policy | 任意 | pause 不得阻断必要的 unlock / refund / repay 安全出口；`fundSettlementDustReserve` 视为 unlock / repay 安全出口 | 受 `whenNotPaused` 阻断与豁免的完整入口枚举（含类别口径）唯一权威见 [docs/spec/access-control.md](../access-control.md) §3。 |
 
@@ -781,7 +781,7 @@ Splitter 给 POLendUpgradeable 的 allowance 只在 `preRedeemedPT > 0` 时设�
 | `redeemPT` | `amount > 0`，`to != address(0)` |
 | `redeemYT` | `amount > 0`，`to != address(0)` |
 | `leveragedGenesis` | `interestAmount > 0`；该 `uAsset` 已完成全局 reserve 配置；`user != address(0)`（否则 `ZeroInput`）；`msg.sender` 为 payer、`user` 为受益人；累计 `nextTotalLeveragedInterest -> previewDebt` 必须同时满足 `previewDebt <= rawDebtCap` 与 `totalNormalFunds + previewDebt <= MAX_SUPPORTED_TOTAL_GENESIS_FUNDS` |
-| `leveragedGenesisWithCredit` | `creditAmount > 0`；该 `uAsset` 已完成全局 reserve 配置且 `GenesisCreditFactory` 已部署对应 GenesisCredit；`user != address(0)`；`msg.sender` 为 payer、`user` 为受益人；累计 `nextTotalLeveragedInterest -> previewDebt` 预检同 `leveragedGenesis` |
+| `leveragedGenesisWithCredit` | `creditAmount > 0`；该 `uAsset` 已完成全局 reserve 配置且 `GenesisCreditRegistry` 已部署对应 GenesisCredit；`user != address(0)`；`msg.sender` 为 payer、`user` 为受益人；累计 `nextTotalLeveragedInterest -> previewDebt` 预检同 `leveragedGenesis` |
 | `claimResidual` | 用户有有效利息且未领取时可标记 claimed，即使向下取整后的 payout 为 0 |
 | `getUserLeveragedDebt` | `user != address(0)`，`ZeroInput`；market 未注册时 `InvalidState` |
 | `getTotalDebtByUAsset` | `uAsset != address(0)`，`ZeroInput` |

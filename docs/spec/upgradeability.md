@@ -72,7 +72,7 @@ UUPS 合约中，「构造期可固化的依赖」（如本链 LayerZero endpoin
 
 owner 经 `src/verse/MemeverseLauncherUpgradeable.sol::setLaunchImpl` / `::setSettlementImpl` / `::setLiquidityImpl` 替换 sibling 指针（普通 setter 换指针，非 UUPS `upgradeToAndCall`）；setter 链上只校验 `impl != address(0)`，以下责任由 owner（multisig）在轮换时承担：
 
-- 新实现必须已部署（有代码），并实现对应接口（`IMemeverseLaunchImpl` / `IMemeverseSettlementImpl` / `IMemeverseLiquidityImpl`）的全部 selector，ABI 与返回语义保持兼容：delegatecall 不做 ABI 检查，错误实现会让依赖该 sibling 的入口失效（运行时多为响亮 revert；带 fallback 的错合约在 `src/verse/interfaces/IMemeverseLaunchImpl.sol::genesis` / `::preorder` / `::registerMemeverse` 三个非解码入口是静默 no-op；组合入口 `::genesisAndPreorder` 将随本变更删除，删除后不再列入）。
+- 新实现必须已部署（有代码），并实现对应接口（`IMemeverseLaunchImpl` / `IMemeverseSettlementImpl` / `IMemeverseLiquidityImpl`）的全部 selector，ABI 与返回语义保持兼容：delegatecall 不做 ABI 检查，错误实现会让依赖该 sibling 的入口失效（运行时多为响亮 revert；带 fallback 的错合约在 `src/verse/interfaces/IMemeverseLaunchImpl.sol::genesis` / `::preorder` / `::registerMemeverse` 三个非解码入口是静默 no-op）。
 - 新实现必须继承 `DelegatecallOnly`：否则直接调用不再以 `DelegatecallOnlyCall` 拒绝，防护姿态静默改变（直接调用以自身空 storage 执行，ACL 读空 storage 大多 fail-closed，但具名拒绝面消失）。
 - 存储布局必须与共享 `outrun.storage.MemeverseLauncher` namespace 的 `IMemeverseLauncherStorage::MemeverseLauncherStorage` struct 保持同步：升级该 struct 时三者必须同步重编（该约束已由 §4 的 sibling 通用段覆盖，此处不重复展开）。
 - 前置校验（如 `impl.code.length > 0`）可把 EOA 错误提前到设置时刻暴露，但 ABI / 布局兼容无法链上校验，最终责任在 owner（multisig）。

@@ -1877,15 +1877,6 @@
       "key": "unused-return|src/verse/MemeverseLauncherUpgradeable.sol|MemeverseLauncherUpgradeable.genesis(uint256,uint256,address) ignores return value by impl.functionDelegateCall(abi.encodeWithSelector(IMemeverseLaunchImpl.genesis.selector,verseId,amountInUAsset,user))"
     },
     {
-      "id": "747548720d8bd60b606fc7fdda2a671a81ef77340fe749d468a7fc83671dcfc6",
-      "check": "unused-return",
-      "impact": "Medium",
-      "confidence": "Medium",
-      "location": "src/verse/MemeverseLauncherUpgradeable.sol#L353-L366",
-      "summary": "MemeverseLauncherUpgradeable.genesisAndPreorder(uint256,uint256,uint256,address) ignores return value by impl.functionDelegateCall(abi.encodeWithSelector(IMemeverseLaunchImpl.genesisAndPreorder.selector,verseId,genesisAmount,preorderAmount,user))",
-      "key": "unused-return|src/verse/MemeverseLauncherUpgradeable.sol|MemeverseLauncherUpgradeable.genesisAndPreorder(uint256,uint256,uint256,address) ignores return value by impl.functionDelegateCall(abi.encodeWithSelector(IMemeverseLaunchImpl.genesisAndPreorder.selector,verseId,genesisAmount,preorderAmount,user))"
-    },
-    {
       "id": "e3ff797ace2ea3093cc5a800640b525f3ebf41a51b8cedd2a6375b8f12a5a821",
       "check": "unused-return",
       "impact": "Medium",

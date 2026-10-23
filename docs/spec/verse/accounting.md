@@ -32,7 +32,7 @@
 `preorderCap = (totalNormalFunds + totalLeveragedDebt) * 70% * preorderCapRatio / BPS_BASE`
 - `totalLeveragedDebt` 由当前 market 利率和 `totalLeveragedInterest` 推导；无杠杆参与时视为 0。
 - `Refund` 状态下，preorder 用户按 `userPreorderFunds` 一次性退回该 verse 的 `uAsset`。
-- 组合原子入口 `genesisAndPreorder`（`MemeverseLaunchImpl.sol::genesisAndPreorder`）将随本变更从 launcher 公开面删除：删除后 launcher 侧仅保留独立 `genesis` 与 `preorder` 两步语义，preorder 容量始终按各自调用时刻的 `totalNormalFunds + totalLeveragedDebt` 独立计算（公式同上），两笔独立调用之间不保证容量占用连续；创世+预购的原子组合参与迁移至 OutStake 仓 `OutrunRouter.sol::genesisAndPreorder` / `::leveragedGenesisAndPreorder`（多来源 FundInput）。launcher 记账口径不变，容量、退款与结算仍以本节独立口径为准，不引入新记账口径。
+- launcher 无组合原子入口，仅保留独立 `genesis` 与 `preorder` 两步语义：preorder 容量始终按各自调用时刻的 `totalNormalFunds + totalLeveragedDebt` 独立计算（公式同上），两笔独立调用之间不保证容量占用连续；创世+预购的原子组合参与位于 OutStake 仓 `OutrunRouter.sol::genesisAndPreorder` / `::leveragedGenesisAndPreorder`（多来源 FundInput）。容量、退款与结算仍以本节独立口径为准，不引入新记账口径。
 
 ### 2.4 公开预览接口
 

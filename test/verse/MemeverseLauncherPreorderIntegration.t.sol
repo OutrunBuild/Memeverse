@@ -150,23 +150,25 @@ contract MemeverseLauncherPreorderIntegrationTest is Test, HookStorageHelper {
         _provideLiquiditySettleAndAssert(1);
     }
 
-    /// @notice The combined genesis+preorder entry reaches the same settled state as the two-call path.
-    /// @dev Replaces the standalone `genesis` + `preorder` pair with a single `genesisAndPreorder`, then reuses
-    ///      the real launcher-router-hook settlement path. Also asserts the combined entry applies both legs'
-    ///      accounting and emits `Genesis` then `Preorder` exactly once.
-    function testGenesisAndPreorder_SettlesThroughRealLauncherRouterHookPath() external {
-        // Genesis then Preorder, emitted in order by the two helpers under the single call.
+    /// @notice Back-to-back `genesis` then `preorder` reaches the same settled state as the standalone path.
+    /// @dev Runs the two entries in order, so the preorder call already sees the enlarged preorder base, then
+    ///      reuses the real launcher-router-hook settlement path. Also asserts both entries' accounting and
+    ///      that `Genesis` then `Preorder` each emit exactly once.
+    function testGenesisThenPreorder_SettlesThroughRealLauncherRouterHookPath() external {
         vm.expectEmit(true, true, true, true);
         emit IMemeverseLauncher.Genesis(1, ALICE, ALICE, 10 ether);
+        vm.prank(ALICE);
+        launcher.genesis(1, 10 ether, ALICE);
+
         vm.expectEmit(true, true, true, true);
         emit IMemeverseLauncher.Preorder(1, ALICE, ALICE, 1 ether);
         vm.prank(ALICE);
-        launcher.genesisAndPreorder(1, 10 ether, 1 ether, ALICE);
+        launcher.preorder(1, 1 ether, ALICE);
 
         vm.prank(BOB);
         launcher.preorder(1, 0.5 ether, BOB);
 
-        // The genesis leg enlarged the preorder base and both legs credited the shared `user`.
+        // The genesis call enlarged the preorder base and both entries credited ALICE.
         assertEq(launcher.totalNormalFunds(1), 10 ether, "genesis enlarged normal funds");
         (uint256 aliceGenesisFund,,) = launcher.userGenesisData(1, ALICE);
         assertEq(aliceGenesisFund, 10 ether, "alice genesis fund");
@@ -175,45 +177,30 @@ contract MemeverseLauncherPreorderIntegrationTest is Test, HookStorageHelper {
         (uint256 bobPreorderFunds,,) = launcher.userPreorderData(1, BOB);
         assertEq(bobPreorderFunds, 0.5 ether, "bob preorder funds");
 
-        // Both legs debited the shared payer atomically: genesisAmount + preorderAmount left ALICE's balance.
+        // Both entries debited the same payer: 10e genesis + 1e preorder left ALICE's balance.
         assertEq(uAsset.balanceOf(ALICE), 199 ether, "alice paid 11e uAsset (10 genesis + 1 preorder)");
 
         _provideLiquiditySettleAndAssert(1);
     }
 
-    /// @notice A preorder amount over the capacity the genesis leg just opened must revert, and the genesis
-    ///         leg's transfer-in and accounting must roll back atomically.
+    /// @notice A preorder amount over the capacity the earlier genesis call opened still reverts, but the
+    ///         separately committed genesis entry is not rolled back.
     /// @dev After a 10 ether genesis (totalLeveragedDebt = 0 here), the preorder cap is
     ///      `10e18 * 7 * 2500 / (10 * 10000) = 1.75 ether`. A 2 ether preorder exceeds it, so `_preorder`
-    ///      reverts `InvalidLength`; because `_genesis` ran first in the same call, its `totalNormalFunds`
-    ///      write, user-genesis credit, and uAsset transfer-in are all undone.
-    function testGenesisAndPreorder_RevertWhen_PreorderExceedsCap_RollsBackAtomically() external {
-        assertEq(launcher.totalNormalFunds(1), 0, "clean slate");
-        uint256 aliceBalanceBefore = uAsset.balanceOf(ALICE);
+    ///      reverts `InvalidLength`; the genesis entry committed in its own transaction stays applied.
+    function testPreorderAfterGenesis_RevertWhen_PreorderExceedsCap() external {
+        vm.prank(ALICE);
+        launcher.genesis(1, 10 ether, ALICE);
 
         vm.expectPartialRevert(IMemeverseLauncher.InvalidLength.selector);
         vm.prank(ALICE);
-        launcher.genesisAndPreorder(1, 10 ether, 2 ether, ALICE);
+        launcher.preorder(1, 2 ether, ALICE);
 
-        // Atomic rollback: the genesis leg's effects never partially apply.
-        assertEq(launcher.totalNormalFunds(1), 0, "totalNormalFunds rolled back");
+        // Two-step semantics: the genesis entry stays committed; only the preorder entry reverts.
+        assertEq(launcher.totalNormalFunds(1), 10 ether, "genesis stays committed");
         (uint256 aliceGenesisFund,,) = launcher.userGenesisData(1, ALICE);
-        assertEq(aliceGenesisFund, 0, "genesis fund rolled back");
-        assertEq(uAsset.balanceOf(ALICE), aliceBalanceBefore, "alice uAsset rolled back");
-    }
-
-    /// @notice A zero genesis amount is rejected before either leg runs.
-    function testGenesisAndPreorder_RevertWhen_GenesisAmountZero() external {
-        vm.expectPartialRevert(IMemeverseLauncher.ZeroInput.selector);
-        vm.prank(ALICE);
-        launcher.genesisAndPreorder(1, 0, 1 ether, ALICE);
-    }
-
-    /// @notice A zero preorder amount is rejected before either leg runs.
-    function testGenesisAndPreorder_RevertWhen_PreorderAmountZero() external {
-        vm.expectPartialRevert(IMemeverseLauncher.ZeroInput.selector);
-        vm.prank(ALICE);
-        launcher.genesisAndPreorder(1, 10 ether, 0, ALICE);
+        assertEq(aliceGenesisFund, 10 ether, "genesis fund committed");
+        assertEq(uAsset.balanceOf(ALICE), 200 ether, "genesis transfer-in applied");
     }
 
     /// @notice Shared settlement + linear-vesting claim assertions for the real launcher-router-hook preorder path.

@@ -202,7 +202,7 @@ contract MemeverseLauncherViewsTest is Test, MemeverseLauncherTestHelper {
     }
 
     function _expectedLauncherSelectorSignatures() internal pure returns (string[] memory signatures) {
-        signatures = new string[](72);
+        signatures = new string[](71);
         signatures[0] = "BPS_BASE()";
         signatures[1] = "auxiliaryLiquidities(uint256)";
         signatures[2] = "bootstrapResidualClaims(uint256)";
@@ -214,68 +214,67 @@ contract MemeverseLauncherViewsTest is Test, MemeverseLauncherTestHelper {
         signatures[8] = "communitiesMap(uint256,uint256)";
         signatures[9] = "fundMetaDatas(address)";
         signatures[10] = "genesis(uint256,uint256,address)";
-        signatures[11] = "genesisAndPreorder(uint256,uint256,uint256,address)";
-        signatures[12] = "getCanonicalSwapDependencies()";
-        signatures[13] = "getDebtCapBaseByVerseId(uint256)";
-        signatures[14] = "getGovernorByVerseId(uint256)";
-        signatures[15] = "getLauncherContracts()";
-        signatures[16] = "getLauncherParameters()";
-        signatures[17] = "getMemeverseByMemecoin(address)";
-        signatures[18] = "getMemeverseByVerseId(uint256)";
-        signatures[19] = "getStageByMemecoin(address)";
-        signatures[20] = "getStageByVerseId(uint256)";
-        signatures[21] = "getStakingRouteByMemecoin(address)";
-        signatures[22] = "getUAssetByVerseId(uint256)";
-        signatures[23] = "getVerseIdByMemecoin(address)";
-        signatures[24] = "getYieldVaultByVerseId(uint256)";
-        signatures[25] =
+        signatures[11] = "getCanonicalSwapDependencies()";
+        signatures[12] = "getDebtCapBaseByVerseId(uint256)";
+        signatures[13] = "getGovernorByVerseId(uint256)";
+        signatures[14] = "getLauncherContracts()";
+        signatures[15] = "getLauncherParameters()";
+        signatures[16] = "getMemeverseByMemecoin(address)";
+        signatures[17] = "getMemeverseByVerseId(uint256)";
+        signatures[18] = "getStageByMemecoin(address)";
+        signatures[19] = "getStageByVerseId(uint256)";
+        signatures[20] = "getStakingRouteByMemecoin(address)";
+        signatures[21] = "getUAssetByVerseId(uint256)";
+        signatures[22] = "getVerseIdByMemecoin(address)";
+        signatures[23] = "getYieldVaultByVerseId(uint256)";
+        signatures[24] =
             "initialize(address,address,address,address,address,address,address,address,uint256,uint128,uint128,uint256,uint256)";
-        signatures[26] = "memecoinToIds(address)";
-        signatures[27] = "mintPOLToken(uint256,uint256,uint256,uint256,uint256,uint256,uint256)";
-        signatures[28] = "normalFeeStates(uint256)";
-        signatures[29] = "normalYTClaimed(uint256,address)";
-        signatures[30] = "owner()";
-        signatures[31] = "pause()";
-        signatures[32] = "paused()";
-        signatures[33] = "pendingAuxiliaryGovFeeStates(uint256)";
-        signatures[34] = "polToIds(address)";
-        signatures[35] = "polend()";
-        signatures[36] = "preorder(uint256,uint256,address)";
-        signatures[37] = "previewPreorderCapacity(uint256)";
-        signatures[38] = "proxiableUUID()";
-        signatures[39] = "redeemAndDistributeFees(uint256,address)";
-        signatures[40] = "redeemAuxiliaryLiquidity(uint256)";
-        signatures[41] = "redeemMemecoinLiquidity(uint256,uint256,bool)";
-        signatures[42] = "redeemMemecoinLiquidity(uint256,uint256,bool,uint256,uint256,uint256)";
-        signatures[43] = "refund(uint256)";
-        signatures[44] = "refundPreorder(uint256)";
-        signatures[45] = "registerMemeverse(string,string,uint256,uint128,uint128,uint32[],address,bool)";
-        signatures[46] = "remainingGenesisCapacity(uint256)";
-        signatures[47] = "removeGasDust(address)";
-        signatures[48] = "setLaunchImpl(address)";
-        signatures[49] = "setExecutorRewardRate(uint256)";
-        signatures[50] = "setExternalInfo(uint256,string,string,string[])";
-        signatures[51] = "setSettlementImpl(address)";
-        signatures[52] = "setFeePreviewReader(address)";
-        signatures[53] = "setFundMetaData(address,uint256,uint256)";
-        signatures[54] = "setGasLimits(uint128,uint128)";
-        signatures[55] = "setMemeverseProxyDeployer(address)";
-        signatures[56] = "setMemeverseRegistrar(address)";
-        signatures[57] = "setMemeverseSwapRouter(address)";
-        signatures[58] = "setMemeverseUniswapHook(address)";
-        signatures[59] = "setLiquidityImpl(address)";
-        signatures[60] = "setPreorderConfig(uint256,uint256)";
-        signatures[61] = "setYieldDispatcher(address)";
-        signatures[62] = "settleLeveragedAuxiliaryLiquidity(uint256)";
-        signatures[63] = "totalNormalClaimableYT(uint256)";
-        signatures[64] = "totalNormalFunds(uint256)";
-        signatures[65] = "transferOwnership(address)";
-        signatures[66] = "unpause()";
-        signatures[67] = "UPGRADE_INTERFACE_VERSION()";
-        signatures[68] = "upgradeToAndCall(address,bytes)";
-        signatures[69] = "userGenesisData(uint256,address)";
-        signatures[70] = "userNormalFeeClaims(uint256,address)";
-        signatures[71] = "userPreorderData(uint256,address)";
+        signatures[25] = "memecoinToIds(address)";
+        signatures[26] = "mintPOLToken(uint256,uint256,uint256,uint256,uint256,uint256,uint256)";
+        signatures[27] = "normalFeeStates(uint256)";
+        signatures[28] = "normalYTClaimed(uint256,address)";
+        signatures[29] = "owner()";
+        signatures[30] = "pause()";
+        signatures[31] = "paused()";
+        signatures[32] = "pendingAuxiliaryGovFeeStates(uint256)";
+        signatures[33] = "polToIds(address)";
+        signatures[34] = "polend()";
+        signatures[35] = "preorder(uint256,uint256,address)";
+        signatures[36] = "previewPreorderCapacity(uint256)";
+        signatures[37] = "proxiableUUID()";
+        signatures[38] = "redeemAndDistributeFees(uint256,address)";
+        signatures[39] = "redeemAuxiliaryLiquidity(uint256)";
+        signatures[40] = "redeemMemecoinLiquidity(uint256,uint256,bool)";
+        signatures[41] = "redeemMemecoinLiquidity(uint256,uint256,bool,uint256,uint256,uint256)";
+        signatures[42] = "refund(uint256)";
+        signatures[43] = "refundPreorder(uint256)";
+        signatures[44] = "registerMemeverse(string,string,uint256,uint128,uint128,uint32[],address,bool)";
+        signatures[45] = "remainingGenesisCapacity(uint256)";
+        signatures[46] = "removeGasDust(address)";
+        signatures[47] = "setLaunchImpl(address)";
+        signatures[48] = "setExecutorRewardRate(uint256)";
+        signatures[49] = "setExternalInfo(uint256,string,string,string[])";
+        signatures[50] = "setSettlementImpl(address)";
+        signatures[51] = "setFeePreviewReader(address)";
+        signatures[52] = "setFundMetaData(address,uint256,uint256)";
+        signatures[53] = "setGasLimits(uint128,uint128)";
+        signatures[54] = "setMemeverseProxyDeployer(address)";
+        signatures[55] = "setMemeverseRegistrar(address)";
+        signatures[56] = "setMemeverseSwapRouter(address)";
+        signatures[57] = "setMemeverseUniswapHook(address)";
+        signatures[58] = "setLiquidityImpl(address)";
+        signatures[59] = "setPreorderConfig(uint256,uint256)";
+        signatures[60] = "setYieldDispatcher(address)";
+        signatures[61] = "settleLeveragedAuxiliaryLiquidity(uint256)";
+        signatures[62] = "totalNormalClaimableYT(uint256)";
+        signatures[63] = "totalNormalFunds(uint256)";
+        signatures[64] = "transferOwnership(address)";
+        signatures[65] = "unpause()";
+        signatures[66] = "UPGRADE_INTERFACE_VERSION()";
+        signatures[67] = "upgradeToAndCall(address,bytes)";
+        signatures[68] = "userGenesisData(uint256,address)";
+        signatures[69] = "userNormalFeeClaims(uint256,address)";
+        signatures[70] = "userPreorderData(uint256,address)";
     }
 
     function _expectSelectorMissing(string memory signature) internal view {
@@ -286,9 +285,9 @@ contract MemeverseLauncherViewsTest is Test, MemeverseLauncherTestHelper {
 
     function testExpectedSelectorBaselineIncludesRuntimeSurface() external {
         string[] memory signatures = _expectedLauncherSelectorSignatures();
-        assertEq(signatures.length, 72, "expected selector count");
+        assertEq(signatures.length, 71, "expected selector count");
         assertEq(signatures[0], "BPS_BASE()", "first selector");
-        assertEq(signatures[71], "userPreorderData(uint256,address)", "last selector");
+        assertEq(signatures[70], "userPreorderData(uint256,address)", "last selector");
 
         // Verify every expected selector actually exists on the proxy.
         // Pad calldata with 512 zero-bytes so the abi decoder does not revert

@@ -364,30 +364,6 @@ contract MemeverseLauncherUpgradeable layout at erc7201("outrun.storage.Memevers
         );
     }
 
-    /**
-     * @notice Atomically contribute uAsset to genesis then preorder for the same `user` in one transaction.
-     * @dev Eliminates the two-tx race where a standalone `preorder` could be front-run and fill the capacity
-     *      the standalone `genesis` just opened. Thin delegatecall to the launch sibling, which runs both legs
-     *      and emits `Genesis` and `Preorder`.
-     * @param genesisAmount uAsset contributed to the genesis pool (enlarges the preorder base).
-     * @param preorderAmount uAsset contributed to the preorder pool.
-     * @param user Address credited for both the genesis and the preorder participation.
-     */
-    function genesisAndPreorder(uint256 verseId, uint256 genesisAmount, uint256 preorderAmount, address user)
-        external
-        override
-        versIdValidate(verseId)
-        whenNotPaused
-    {
-        address impl = memeverseLauncherStorage.launchImpl;
-        require(impl != address(0), LaunchImplNotSet());
-        impl.functionDelegateCall(
-            abi.encodeWithSelector(
-                IMemeverseLaunchImpl.genesisAndPreorder.selector, verseId, genesisAmount, preorderAmount, user
-            )
-        );
-    }
-
     /// @inheritdoc IMemeverseLauncher
     /// @dev Delegatecalls the launch sibling, which owns the eligibility checks, stage transition, nested
     ///      delegatecalls into the liquidity/settlement siblings, and the `ChangeStage` emit. The facade keeps
@@ -775,7 +751,7 @@ contract MemeverseLauncherUpgradeable layout at erc7201("outrun.storage.Memevers
 
     /**
      * @notice Pause new-fund and non-essential claim entrypoints.
-     * @dev Only callable by the owner. Blocks `genesis`, `preorder`, `genesisAndPreorder`,
+     * @dev Only callable by the owner. Blocks `genesis`, `preorder`,
      *      `claimNormalYT`, `claimNormalFees`, `redeemAuxiliaryLiquidity`,
      *      `claimUnlockedPreorderMemecoin`, `redeemAndDistributeFees`, `mintPOLToken`, and
      *      `registerMemeverse` via `whenNotPaused`; refunds, `POL` redemptions, stage transitions,

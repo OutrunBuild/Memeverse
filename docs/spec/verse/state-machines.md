@@ -49,6 +49,8 @@
 | `POLSplitterUpgradeable.redeemPT` / `POLSplitterUpgradeable.redeemYT` | 禁止 | 禁止 | 禁止 | 允许（settle 后） | 当前规则（POLendUpgradeable 四池） |
 | `claimUnlockedPreorderMemecoin` | 禁止 | 禁止 | 允许（按线性解锁） | 允许 | 当前规则（代码已证） |
 
+注：组合原子入口 `genesisAndPreorder`（Genesis 阶段允许、pause 受阻）将随本变更从 launcher 公开面删除，删除后从本表移除；组合参与迁移至 OutStake 仓 `OutrunRouter.sol::genesisAndPreorder` / `::leveragedGenesisAndPreorder`。
+
 `genesis` 成功写入后受聚合上限约束（聚合上限见 [polend/genesis.md §3](../polend/genesis.md)）；实现上先更新普通创世账本再执行 uAsset 拉取，使 callback-capable token 重入 POLendUpgradeable 时读取到累计普通资金。
 
 bootstrap auxiliary pool creation 的 auxiliary underspend 处置（actual spend 记账、不施加独立 bootstrap backing / equality guard、不依赖独立 rounding-envelope 规则）见 [docs/spec/invariants.md](../invariants.md) INV-04。

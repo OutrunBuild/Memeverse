@@ -35,7 +35,7 @@
 
 除标注为目标事件规格的条目外，以上均为 `[代码已证]`。
 
-**`genesisAndPreorder(...)` 合并入口事件**：该组合入口将随本变更从 launcher 公开面删除；`Genesis` / `Preorder` 事件本身保留，仍由独立 `genesis` / `preorder` 调用各自 emit。删除后，创世+预购同笔原子事件序列（先 `Genesis` 后 `Preorder`）由 OutStake 仓 `OutrunRouter.sol::genesisAndPreorder` / `::leveragedGenesisAndPreorder` 侧入口产生，launcher 事件面不新增事件。语义与容量校验见 [docs/spec/polend/genesis.md §2](polend/genesis.md)。
+**`genesisAndPreorder(...)` 合并入口事件**：该组合入口将随本变更从 launcher 公开面删除；`Genesis` / `Preorder` 事件本身保留，仍由独立 `genesis` / `preorder` 调用各自 emit。删除后，创世+预购同笔原子事件序列由 OutStake 仓 `OutrunRouter.sol::genesisAndPreorder` / `::leveragedGenesisAndPreorder` 侧入口产生，按族区分：普通族先 `Genesis` 后 `Preorder`；杠杆族先 `LeveragedGenesis` / `LeveragedGenesisWithCredit`（POLend 侧）后 `Preorder`。launcher 事件面不新增事件，容量规则见 [docs/spec/polend/genesis.md §2](polend/genesis.md)。
 
 ### 2.2 POLendUpgradeable / POLSplitterUpgradeable 目标事件面
 

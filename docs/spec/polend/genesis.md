@@ -88,7 +88,7 @@ totalPreorderFunds + amount <= preorderCap
 
 `Refund` 状态下，preorder 用户按 `userPreorderFunds` 一次性退回 `uAsset`。`userPreorderFunds = 0` 或重复 refund revert `InvalidClaim`。
 
-组合原子入口 `genesisAndPreorder`（原 `MemeverseLaunchImpl.sol::genesisAndPreorder`）将随本变更从 launcher 公开面删除：删除后 launcher 侧仅保留独立 `genesis` 与 `preorder`（uAsset 直充，语义同上），两步各自独立校验 preorder 容量，不再提供 launcher 侧创世+预购同笔原子化；需要原子组合参与（含杠杆组合预购）的入口位于 OutStake 仓 `OutrunRouter.sol::genesisAndPreorder` / `::leveragedGenesisAndPreorder`（多来源 FundInput）。`_genesis` / `_preorder` 内部函数保留，独立入口的事件与容量口径不变（两仓 pre-deployment，无兼容约束）。
+组合原子入口 `genesisAndPreorder`（原 `MemeverseLaunchImpl.sol::genesisAndPreorder`）将随本变更从 launcher 公开面删除：删除后 launcher 侧仅保留独立 `genesis` 与 `preorder`（uAsset 直充，语义同上），preorder 容量由 `preorder` 步按其调用时刻的基数独立校验（genesis 步不做容量校验），不再提供 launcher 侧创世+预购同笔原子化；需要原子组合参与（含杠杆组合预购）的入口位于 OutStake 仓 `OutrunRouter.sol::genesisAndPreorder` / `::leveragedGenesisAndPreorder`（多来源 FundInput）。`_genesis` / `_preorder` 内部函数保留，独立入口的事件与容量口径不变（两仓 pre-deployment，无兼容约束）。
 
 ## 3. 成功门槛与杠杆上限
 

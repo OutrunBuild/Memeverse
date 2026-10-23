@@ -40,7 +40,6 @@
 | --- | --- | --- | --- | --- | --- |
 | `genesis` | 允许 | 禁止 | 禁止 | 禁止 | 当前规则（代码已证） |
 | `preorder` | 允许 | 禁止 | 禁止 | 禁止 | 当前规则（代码已证） |
-| `genesisAndPreorder` | 允许 | 禁止 | 禁止 | 禁止 | 当前规则（代码已证） |
 | `refund` / `refundPreorder` | 禁止 | 允许（每地址一次） | 禁止 | 禁止 | 当前规则（代码已证） |
 | `claimNormalYT` | 禁止 | 禁止 | 允许 | 允许 | 当前规则（POLendUpgradeable 四池） |
 | `claimNormalFees` | 禁止 | 禁止 | 允许 | 允许 | 当前规则（代码已证） |

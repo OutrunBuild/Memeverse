@@ -145,8 +145,10 @@ contract MemeverseScript is BaseScript {
         // Batches in dependency order (optimizer tier per forge invocation, see script/deploy.sh):
         //   predict   — log every CREATE3 predicted address (run once per generation, any tier,
         //               no broadcast needed); operator or deploy-all.sh writes them into .env
-        //   core      — tier 100000: GenesisCreditRegistry (registration-center chain only; skipped
-        //               with a log on remote chains) + POLend (impl+proxy)
+        //   core      — tier 100000: GenesisCreditRegistry (every chain — the per-chain credit path
+        //               reads creditOf from the local registry; CREATE3 keeps the address identical
+        //               across chains; homeChainEid from the GENESIS_CREDIT_HOME_EID env guard keeps
+        //               claim-gating home-only on remotes) + POLend (impl+proxy)
         //   launcher  — tier 25000: Launcher impl+proxy + 4 siblings + fundMetaData(UETH/UUSD)
         //   splitter  — tier 15000: POLSplitter impl+proxy
         //   governor  — tier 500: Governor implementation template (exceeds EIP-170 at 5000+)
@@ -167,8 +169,8 @@ contract MemeverseScript is BaseScript {
 
         uint256 nonce = vm.envOr("DEPLOYMENT_NONCE", uint256(1));
         bytes32 batch = keccak256(bytes(vm.envOr("BATCH", string(""))));
-        // "Center chain" = the chain hosting MemeverseRegistrationCenter (+ AtLocal Registrar +
-        // GenesisCreditRegistry). Fixed deployment infrastructure, not the per-registration
+        // "Center chain" = the chain hosting MemeverseRegistrationCenter (+ AtLocal Registrar).
+        // Fixed deployment infrastructure, not the per-registration
         // omnichainIds the registrant chooses.
         bool centerChain = block.chainid == vm.envUint("BSC_TESTNET_CHAINID");
 
@@ -186,11 +188,10 @@ contract MemeverseScript is BaseScript {
             _getDeployedPOLSplitter(nonce);
             _getDeployedSwapStack(nonce);
         } else if (batch == keccak256(bytes("core"))) {
-            if (centerChain) {
-                _deployGenesisCreditRegistry(nonce);
-            } else {
-                console.log("GenesisCreditRegistry skipped on non-center chain %s", block.chainid);
-            }
+            // Every chain, not center-only: the per-chain credit path needs this chain's own
+            // registry (creditOf lookup for credits deployed at the identical CREATE3 address);
+            // homeChainEid keeps remote claim-gating home-only.
+            _deployGenesisCreditRegistry(nonce);
             _deployPOLend(nonce);
         } else if (batch == keccak256(bytes("launcher"))) {
             _deployMemeverseLauncher(nonce);

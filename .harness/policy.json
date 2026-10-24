@@ -93,6 +93,7 @@
       "^remappings\\.txt$",
       "^script/harness/.*$",
       "^script/deploy\\.sh$",
+      "^script/relay-lz-packet\\.sh$",
       "^\\.?solhint.*(\\.config\\.js|\\.json)$"
     ],
     "solidity_prod": [

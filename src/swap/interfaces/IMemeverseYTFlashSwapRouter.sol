@@ -37,7 +37,7 @@ interface IMemeverseYTFlashSwapRouter {
     /// @notice Reverts when the constructor `manager_` differs from the hook's immutable PoolManager.
     /// @dev Operational guardrail (not a security boundary): the Router and Hook each bind an immutable PoolManager;
     ///      a mismatch would make every swap revert at the Hook's `onlyPoolManager`. Mirrors the codebase's
-    ///      `FacetPoolManagerMismatch`/`UpgradePoolManagerMismatch`/`HookLensPoolManagerMismatch`.
+    ///      `FacetPoolManagerMismatch`/`UpgradePoolManagerMismatch`.
     error RouterPoolManagerMismatch(address routerPoolManager, address hookPoolManager);
 
     /// @notice Reverts when `recipient` is the zero address or the router itself.

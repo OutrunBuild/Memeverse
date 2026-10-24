@@ -789,19 +789,6 @@ contract MemeverseSwapRouter is SafeCallback, IMemeverseSwapRouter {
         inputBudget = params.amountSpecified < 0 ? uint256(-params.amountSpecified) : amountInMaximum;
     }
 
-    /// @dev Validates that the lens has deployed code and reads from the same PoolManager as the router.
-    function _validateHookLens(IMemeverseUniswapHookLens newLens) internal view {
-        address newLensAddress = address(newLens);
-        if (newLensAddress.code.length == 0) revert HookLensCodeNotReady(newLensAddress);
-
-        address expectedPoolManager = address(poolManager);
-        address actualPoolManager = address(newLens.poolManager());
-        // Quotes must read slot0 and liquidity from the same PoolManager used for routed swaps.
-        if (actualPoolManager != expectedPoolManager) {
-            revert HookLensPoolManagerMismatch(expectedPoolManager, actualPoolManager);
-        }
-    }
-
     function _quoteExactLiquidityAmounts(Currency currency0, Currency currency1, uint128 liquidityDesired)
         internal
         view

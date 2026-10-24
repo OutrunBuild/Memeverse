@@ -76,14 +76,6 @@ interface IMemeverseSwapRouter {
     /// @param recipient The zero-address recipient that was rejected.
     error InvalidRecipient(address recipient);
 
-    /// @param lens Address that failed the code check.
-    error HookLensCodeNotReady(address lens);
-
-    /// @notice Reverts when a lens reads pool state from a different PoolManager than the router.
-    /// @param expectedPoolManager PoolManager bound to the router.
-    /// @param actualPoolManager PoolManager bound to the lens.
-    error HookLensPoolManagerMismatch(address expectedPoolManager, address actualPoolManager);
-
     /// @notice Reverts when the constructor is deployed with a zero-address `_manager`, `_hook`, or `_permit2`.
     error ZeroAddress();
 

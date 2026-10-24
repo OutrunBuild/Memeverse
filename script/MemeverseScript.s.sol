@@ -540,7 +540,11 @@ contract MemeverseScript is BaseScript {
             IOAppCore(centerAddr).setPeer(endpointId, bytes32(abi.encode(MEMEVERSE_REGISTRAR)));
         }
 
-        IMemeverseRegistrationCenter(centerAddr).setRegisterGasLimit(1000000);
+        // Remote registration receive measured at ~1.12M gas (Base/Arb, incl. lzReceive wrapper +
+        // registerMemeverse + setExternalInfo + POLend market); 1.3M leaves ~16% headroom for
+        // metadata-length variance. Oversized uri/communities (no on-chain cap) can exceed this —
+        // keep inputs within a few hundred bytes of string payload per registration.
+        IMemeverseRegistrationCenter(centerAddr).setRegisterGasLimit(1300000);
         IMemeverseRegistrationCenter(centerAddr).setDurationDaysRange(1, 3);
 
         console.log("MemeverseRegistrationCenter deployed on %s", centerAddr);
@@ -584,9 +588,13 @@ contract MemeverseScript is BaseScript {
                 MEMEVERSE_LAUNCHER,
                 uint32(vm.envUint("BSC_TESTNET_EID")),
                 uint32(vm.envUint("BSC_TESTNET_CHAINID")),
-                150000,
-                750000,
-                250000
+                // Center receive executes the full registration: local verse deploy (~1.07M) plus one
+                // outbound lzSend per remote destination (~260k each, ~1.68M total for a 3-chain
+                // registration). base 200k + local 1.25M + omnichain 350k/dest keeps ~25% headroom
+                // and scales faster than the per-destination cost.
+                200000,
+                1250000,
+                350000
             );
             creationBytecode = type(MemeverseRegistrarOmnichain).creationCode;
         }

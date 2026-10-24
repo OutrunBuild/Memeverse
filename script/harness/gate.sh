@@ -1986,10 +1986,16 @@ if [ "${#changed_files[@]}" -gt 0 ]; then
                 fi
                 ;;
             coverage_when_required)
+                # Coverage executes for local gate invocations (no event
+                # context) and for schedule/workflow_dispatch CI events; push
+                # and pull_request events defer it to the scheduled run because
+                # the instrumented coverage workload exceeds per-push runner memory.
                 if [ "$hard_blocked" -eq 1 ]; then
                     record_blocked_command "$command_id" "forge coverage --report summary --ir-minimum" "run coverage for semantic production Solidity changes" '[]' "command blocked before execution by policy hard-block"
-                elif [ "$coverage_required_full_ci" = true ]; then
+                elif [ "$coverage_required_full_ci" = true ] && { [ -z "${HARNESS_EVENT_NAME:-}" ] || [ "$HARNESS_EVENT_NAME" = "schedule" ] || [ "$HARNESS_EVENT_NAME" = "workflow_dispatch" ]; }; then
                     run_single_command "$command_id" "run coverage for semantic production Solidity changes" '[]' forge coverage --report summary --ir-minimum
+                elif [ "$coverage_required_full_ci" = true ]; then
+                    record_not_applicable_command "$command_id" "forge coverage --report summary --ir-minimum" "run coverage for semantic production Solidity changes" '[]' "coverage deferred to scheduled full-coverage run (HARNESS_EVENT_NAME=${HARNESS_EVENT_NAME:-})"
                 else
                     record_not_applicable_command "$command_id" "forge coverage --report summary --ir-minimum" "run coverage for semantic production Solidity changes" '[]' "coverage not required for current change class and surface sensitivity"
                 fi

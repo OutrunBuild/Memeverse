@@ -580,11 +580,15 @@ exit 0
 EOF
     chmod +x "$fake_bin/slither"
 
+    if [ -n "${4:-}" ]; then
+        export HARNESS_EVENT_NAME="$4"
+    fi
     set +e
     PATH="$fake_bin:$PATH" RUN_RECORD_PATH="$record" CHANGE_CLASSIFIER_DIFF_FILE="$diff_file" \
         bash script/harness/gate.sh --profile full --changed-files "${changed_file_args[@]}" >"$stdout" 2>&1
     status=$?
     set -e
+    unset HARNESS_EVENT_NAME 2>/dev/null || true
 
     printf '%s\n%s\n%s\n' "$status" "$record" "$stdout"
 }
@@ -937,6 +941,32 @@ jq -e '
   (.blocking_findings[] | select(.rule_id == "slither_when_required"))
 ' "$slither_record" >/dev/null
 grep -Fq "new slither finding" "$slither_stdout"
+
+# Coverage deferral is event-gated: push/PR defer the coverage command to the
+# scheduled run; local (unset event) and schedule events execute it. The
+# slither fake still injects a failing finding, so the overall verdict stays
+# fail — only the coverage command record is asserted here.
+mapfile -t coverage_defer_run < <(run_gate_full_capture coverage-defer "$slither_changed" "$slither_diff" push)
+coverage_defer_record="${coverage_defer_run[1]}"
+jq -e '
+  .command_results.coverage_when_required.status == "passed" and
+  (.command_results.coverage_when_required.summary |
+    contains("coverage deferred to scheduled full-coverage run (HARNESS_EVENT_NAME=push)"))
+' "$coverage_defer_record" >/dev/null
+
+mapfile -t coverage_local_run < <(run_gate_full_capture coverage-local "$slither_changed" "$slither_diff")
+coverage_local_record="${coverage_local_run[1]}"
+jq -e '
+  .command_results.coverage_when_required.status == "passed" and
+  ((.command_results.coverage_when_required.summary // "") | contains("deferred") | not)
+' "$coverage_local_record" >/dev/null
+
+mapfile -t coverage_sched_run < <(run_gate_full_capture coverage-sched "$slither_changed" "$slither_diff" schedule)
+coverage_sched_record="${coverage_sched_run[1]}"
+jq -e '
+  .command_results.coverage_when_required.status == "passed" and
+  ((.command_results.coverage_when_required.summary // "") | contains("deferred") | not)
+' "$coverage_sched_record" >/dev/null
 
 if grep -Fq "review roles are the union" docs/TRACEABILITY.md; then
     echo "TRACEABILITY still contains old review union wording" >&2

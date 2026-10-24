@@ -6,6 +6,11 @@ on:
   push:
   pull_request:
   workflow_dispatch:
+  # Nightly full run: gate.sh defers the coverage command on push/pull_request
+  # events (the instrumented coverage workload exceeds per-push runner memory)
+  # and executes it only for schedule/workflow_dispatch events.
+  schedule:
+    - cron: "0 19 * * *"
 
 jobs:
   check:

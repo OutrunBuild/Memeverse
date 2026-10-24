@@ -11,8 +11,11 @@ if [ -z "$event_name" ]; then
     exit 1
 fi
 
-# CI runs the full ci gate over every surface file (--all) on every push/PR,
+# CI runs the full ci gate over every surface file (--all) on every event,
 # regardless of the diff: forge_test_full (full test suite) + forge_build +
-# coverage + slither + full fmt/lint/bash/node checks. This is the full
-# backstop for the local gate:fast pre-push, which only runs targeted tests.
+# slither + full fmt/lint/bash/node checks. This is the full backstop for the
+# local gate:fast pre-push, which only runs targeted tests. Coverage is the one
+# event-gated exception: gate.sh executes it only for schedule and
+# workflow_dispatch events (nightly full run) and defers it on push/PR because
+# the instrumented coverage workload exceeds per-push runner memory.
 npm run gate:ci -- --all

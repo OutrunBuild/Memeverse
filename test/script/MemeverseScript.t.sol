@@ -1457,12 +1457,12 @@ contract MemeverseScriptTest is Test {
         // centerAddr = address(0)): a high-level void call reverts on Solidity's extcodesize guard (the
         // compiled script checks extcodesize before the CALL), so mock both. foundry intercepts any call
         // matching the registered (address(0), exact calldata prefix) and bypasses that guard entirely.
-        // Using the script's exact wiring literals (1000000 / 1,3) in the prefix is a deliberate secondary
+        // Using the script's exact wiring literals (1300000 / 1,3) in the prefix is a deliberate secondary
         // pin: editing either literal makes the interception miss, the real call falls back to the guard,
         // and the test fails.
         vm.mockCall(
             address(0),
-            abi.encodeWithSelector(IMemeverseRegistrationCenter.setRegisterGasLimit.selector, uint256(1000000)),
+            abi.encodeWithSelector(IMemeverseRegistrationCenter.setRegisterGasLimit.selector, uint256(1300000)),
             bytes("mocked")
         );
         vm.mockCall(

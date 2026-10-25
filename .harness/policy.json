@@ -94,6 +94,7 @@
       "^script/harness/.*$",
       "^script/deploy\\.sh$",
       "^script/relay-lz-packet\\.sh$",
+      "^script/relay-registration-packets\\.sh$",
       "^\\.?solhint.*(\\.config\\.js|\\.json)$"
     ],
     "solidity_prod": [

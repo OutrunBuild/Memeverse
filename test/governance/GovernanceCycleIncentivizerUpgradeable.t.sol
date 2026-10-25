@@ -242,6 +242,122 @@ contract GovernanceCycleIncentivizerUpgradeableTest is Test {
         assertEq(incentivizer.getTreasuryBalance(2, address(tokenB)), 75 ether);
     }
 
+    /// @notice Re-registering inside the claim window seeds the ledger at max(G - R, 0) = 0 and leaves the
+    ///         earlier cycle reserve booked in its original cycle.
+    /// @dev Companion to `testReRegisterTreasuryTokenSeedsLedgerMinusPreviousCycleRewardReserve`, which only
+    ///      covers the R < G branch. Here R = 25 ether exceeds custody G = 10 ether, so the seed clamps to 0.
+    ///      Custody is deliberately left non-zero: with G == 0 a plain `synced = governorBalance` regression
+    ///      would also produce 0 and the clamp would be unobservable.
+    ///      This test does NOT pin stranding: the token is re-registered while `currentCycleId == 2`, so it is
+    ///      back in `_treasuryTokenList` and the next finalize rolls the cycle-1 reserve forward as ordinary
+    ///      treasury balance. The stranding terminal state is covered separately.
+    function testReRegisterTreasuryTokenSaturatesAtZeroWhenReserveExceedsCustody() external {
+        tokenB.mint(address(governor), 100 ether);
+        vm.startPrank(address(governor));
+        incentivizer.registerTreasuryToken(address(tokenB));
+        incentivizer.registerRewardToken(address(tokenB));
+        incentivizer.accumCycleVotes(address(this), 100);
+        vm.stopPrank();
+
+        // Cycle 1 finalization parks 25 ether (25% of 100) as the reward reserve.
+        vm.warp(block.timestamp + incentivizer.CYCLE_DURATION());
+        incentivizer.finalizeCurrentCycle();
+        assertEq(incentivizer.getRemainingClaimableRewards(address(tokenB)), 25 ether, "cycle 1 reserve");
+
+        // Leave 10 ether of custody (G = 10) while the reserve stays at R = 25 ether, so G < R but G != 0.
+        vm.prank(address(governor));
+        tokenB.transfer(OTHER, 90 ether);
+        assertEq(tokenB.balanceOf(address(governor)), 10 ether, "setup: custody is non-zero");
+
+        vm.startPrank(address(governor));
+        incentivizer.unregisterTreasuryToken(address(tokenB));
+        incentivizer.registerTreasuryToken(address(tokenB));
+        vm.stopPrank();
+
+        // max(G - R, 0) = max(10 - 25, 0) = 0. A plain-G seed would have written 10 ether here.
+        assertEq(incentivizer.getTreasuryBalance(2, address(tokenB)), 0, "seed clamps to zero");
+        // The cycle-1 reserve is still booked in cycle 1 and still visible through the claim-window view.
+        assertEq(incentivizer.getRemainingClaimableRewards(address(tokenB)), 25 ether, "reserve still recorded");
+    }
+
+    /// @notice A reserve left unclaimed by a token that is never re-registered is stranded in its cycle.
+    /// @dev Terminal-state behaviour documented on `unregisterTreasuryToken`. Mechanism verified here:
+    ///      `finalizeCurrentCycle` iterates `_treasuryTokenList` only, so an unregistered token is skipped by
+    ///      the roll-forward; and `claimReward` reads only `currentCycleId - 1`, so once two cycles pass the
+    ///      reserve is unreachable.
+    ///
+    ///      Votes are accumulated in every cycle and a second reward token stays registered throughout. Both
+    ///      matter: with `totalVotes == 0` (or with no reward token) the claim views short-circuit to zero
+    ///      regardless of the reserve, so the assertions below would hold even if the reserve were correctly
+    ///      rolled forward. The raw cycle-1 word is read directly so the 25 ether is observed, not inferred.
+    function testUnregisteredTreasuryTokenReserveIsStrandedAfterTwoCycles() external {
+        tokenA.mint(address(governor), 100 ether);
+        tokenB.mint(address(governor), 100 ether);
+
+        // tokenA (already a registered treasury token from setUp) needs its ledger resynced to the funding
+        // above; without this its cycle-1 treasury balance stays at the zero seeded at initialize.
+        vm.prank(address(governor));
+        incentivizer.syncTreasuryBalance(address(tokenA));
+
+        vm.startPrank(address(governor));
+        incentivizer.registerTreasuryToken(address(tokenB));
+        incentivizer.registerRewardToken(address(tokenB));
+        // tokenA is the control: setUp already registered it as an initial treasury token, so it only needs
+        // the reward role. It keeps every later cycle's vote/reward machinery live with real custody.
+        incentivizer.registerRewardToken(address(tokenA));
+        incentivizer.accumCycleVotes(address(this), 100);
+        vm.stopPrank();
+
+        // Cycle 1: finalize splits 75/25 for both tokens; tokenB parks 25 ether as its reward reserve.
+        vm.warp(block.timestamp + incentivizer.CYCLE_DURATION());
+        incentivizer.finalizeCurrentCycle();
+        assertEq(incentivizer.getRemainingClaimableRewards(address(tokenB)), 25 ether, "cycle 1 tokenB reserve");
+
+        // Unregister tokenB while its reserve is still unclaimed; it also leaves the reward-token list.
+        vm.prank(address(governor));
+        incentivizer.unregisterTreasuryToken(address(tokenB));
+        assertFalse(incentivizer.isTreasuryToken(2, address(tokenB)), "tokenB no longer registered");
+
+        // Advance two more cycles, keeping votes and a live reward token each time so nothing short-circuits.
+        for (uint256 i = 0; i < 2; ++i) {
+            vm.prank(address(governor));
+            incentivizer.accumCycleVotes(address(this), 100);
+            vm.warp(block.timestamp + incentivizer.CYCLE_DURATION());
+            incentivizer.finalizeCurrentCycle();
+        }
+        assertEq(incentivizer.currentCycleId(), 4, "advanced to cycle 4");
+
+        // Direct observation: cycle 1 still holds the 25 ether reserve. Roll-forward never touched it.
+        assertEq(_cycleRewardBalance(1, address(tokenB)), 25 ether, "cycle 1 reserve still booked");
+
+        // And it was never moved into the subsequent cycles' treasury ledgers.
+        assertEq(incentivizer.getTreasuryBalance(3, address(tokenB)), 0, "not rolled into cycle 3 treasury");
+        assertEq(incentivizer.getTreasuryBalance(4, address(tokenB)), 0, "not rolled into cycle 4 treasury");
+
+        // The control token proves the claim machinery is live in the prev cycle: tokenA alone is claimable.
+        (address[] memory claimableTokens, uint256[] memory claimableRewards) =
+            incentivizer.getClaimableReward(address(this));
+        assertEq(claimableTokens.length, 1, "only the still-registered token is claimable");
+        assertEq(claimableTokens[0], address(tokenA), "control token remains claimable");
+        assertGt(claimableRewards[0], 0, "control token has a non-zero reward");
+
+        // tokenB's stranded reserve is unreachable from every claim path.
+        assertEq(incentivizer.getClaimableReward(address(this), address(tokenB)), 0, "no claimable share for tokenB");
+        assertEq(incentivizer.getRemainingClaimableRewards(address(tokenB)), 0, "no remaining reward view for tokenB");
+    }
+
+    /// @dev Reads `_cycles[cycleId].rewardBalances[token]` from the incentivizer's ERC-7201 namespace.
+    ///      Storage layout: `_rewardRatio` + `_currentCycleId` pack slot 0, `_governor` slot 1,
+    ///      `_rewardTokenList` slot 2, `_treasuryTokenList` slot 3, `_cycles` mapping slot 4.
+    ///      Inside `Cycle`: startTime+endTime pack slot 0, totalVotes slot 1, `treasuryBalances` slot 2,
+    ///      `rewardBalances` slot 3, `userVotes` slot 4, then the two arrays.
+    function _cycleRewardBalance(uint128 cycleId, address token) internal view returns (uint256) {
+        bytes32 base = 0x99c67075de64491849821c50466dd705dae8bfdda77a190b7f78ed5af150e100;
+        bytes32 cycleBase = keccak256(abi.encode(cycleId, bytes32(uint256(base) + 4)));
+        bytes32 rewardBalancesSlot = bytes32(uint256(cycleBase) + 3);
+        return uint256(vm.load(address(incentivizer), keccak256(abi.encode(token, rewardBalancesSlot))));
+    }
+
     /// @notice Test register reward token rejects zero input and duplicate token.
     function testRegisterRewardTokenRejectsZeroInputAndDuplicateToken() external {
         vm.prank(address(governor));

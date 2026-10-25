@@ -757,6 +757,81 @@ contract MemeverseLauncherLifecycleTest is Test, MemeverseLauncherTestHelper {
         assertEq(uint256(launcher.getStageByVerseId(verseId)), uint256(IMemeverseLauncher.Stage.Locked), "stored stage");
     }
 
+    /// @notice Exactly meeting the funding threshold through normal funds must launch, not refund.
+    /// @dev Pins the `>=` side of `_handleGenesisStage` at the equality point. Every other fixture samples
+    ///      values away from the threshold, so a `>=` -> `>` regression would send exactly-funded verses
+    ///      into the refund branch without failing any existing test.
+    function testChangeStage_GenesisExactlyAtMinTotalFund_Locks() external {
+        uint256 verseId = 41;
+        _setGenesisVerse(verseId, false, uint128(block.timestamp + 1 days));
+        launcher.setFundMetaData(address(uAsset), 10 ether, 4);
+        setGenesisFundForTest(launcherProxy, verseId, 10 ether);
+        router.setAddLiquidityResult(address(memecoin), address(uAsset), 90 ether, 0, 0);
+        router.setAddLiquidityResult(address(liquidProof), address(uAsset), 30 ether, 0, 0);
+        vm.warp(block.timestamp + 1 days + 1);
+
+        IMemeverseLauncher.Stage stage = launcher.changeStage(verseId);
+
+        assertEq(uint256(stage), uint256(IMemeverseLauncher.Stage.Locked), "exact threshold locks");
+        assertEq(
+            uint256(launcher.getStageByVerseId(verseId)),
+            uint256(IMemeverseLauncher.Stage.Locked),
+            "stored stage locked"
+        );
+    }
+
+    /// @notice One wei below the threshold must refund, proving the equality case above is a real boundary.
+    function testChangeStage_GenesisOneWeiBelowMinTotalFund_Refunds() external {
+        uint256 verseId = 42;
+        _setGenesisVerse(verseId, false, uint128(block.timestamp + 1 days));
+        launcher.setFundMetaData(address(uAsset), 10 ether, 4);
+        setGenesisFundForTest(launcherProxy, verseId, 10 ether - 1);
+        vm.warp(block.timestamp + 1 days + 1);
+
+        IMemeverseLauncher.Stage stage = launcher.changeStage(verseId);
+
+        assertEq(uint256(stage), uint256(IMemeverseLauncher.Stage.Refund), "sub-threshold refunds");
+        assertEq(
+            uint256(launcher.getStageByVerseId(verseId)),
+            uint256(IMemeverseLauncher.Stage.Refund),
+            "stored stage refund"
+        );
+    }
+
+    /// @notice Exactly meeting the threshold through leveraged interest alone must also launch.
+    /// @dev The leveraged leg measures paid interest, not derived debt, and is compared with its own `>=`
+    ///      against the same `minTotalFund`.
+    function testChangeStage_LeveragedInterestExactlyAtMinTotalFund_Locks() external {
+        uint256 verseId = 43;
+        _setGenesisVerse(verseId, false, uint128(block.timestamp + 1 days));
+        launcher.setFundMetaData(address(uAsset), 10 ether, 4);
+        setGenesisFundForTest(launcherProxy, verseId, 0);
+        polend.setTotalLeveragedInterest(verseId, 10 ether);
+        polend.setTotalLeveragedDebt(verseId, 40 ether);
+        router.setAddLiquidityResult(address(memecoin), address(uAsset), 90 ether, 0, 0);
+        router.setAddLiquidityResult(address(liquidProof), address(uAsset), 30 ether, 0, 0);
+        vm.warp(block.timestamp + 1 days + 1);
+
+        IMemeverseLauncher.Stage stage = launcher.changeStage(verseId);
+
+        assertEq(uint256(stage), uint256(IMemeverseLauncher.Stage.Locked), "leveraged exact threshold locks");
+    }
+
+    /// @notice One wei below the threshold in leveraged interest alone must refund.
+    function testChangeStage_LeveragedInterestOneWeiBelowMinTotalFund_Refunds() external {
+        uint256 verseId = 44;
+        _setGenesisVerse(verseId, false, uint128(block.timestamp + 1 days));
+        launcher.setFundMetaData(address(uAsset), 10 ether, 4);
+        setGenesisFundForTest(launcherProxy, verseId, 0);
+        polend.setTotalLeveragedInterest(verseId, 10 ether - 1);
+        polend.setTotalLeveragedDebt(verseId, 40 ether);
+        vm.warp(block.timestamp + 1 days + 1);
+
+        IMemeverseLauncher.Stage stage = launcher.changeStage(verseId);
+
+        assertEq(uint256(stage), uint256(IMemeverseLauncher.Stage.Refund), "leveraged sub-threshold refunds");
+    }
+
     function testChangeStage_WhenGenesisDeploymentReentersGenesisOrPreorder_SeesLockedStage() external {
         uint256 verseId = 30;
         _setGenesisVerse(verseId, true, uint128(block.timestamp + 1 days));

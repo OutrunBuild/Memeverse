@@ -137,7 +137,7 @@ contract MintPOLHandler is Test {
         uint256 uAssetRequired = bound(uAssetRequiredSeed, 1, uAssetDesired);
         uint256 memecoinRequired = bound(memecoinRequiredSeed, 1, memecoinDesired);
 
-        router.setQuoteAmountsForLiquidity(
+        router.setExactQuoteAmountsForLiquidity(
             address(uAsset), address(memecoin), amountOut, uAssetRequired, memecoinRequired
         );
         router.setAddLiquidityResult(address(uAsset), address(memecoin), amountOut, uAssetRequired, memecoinRequired);
@@ -451,6 +451,47 @@ contract MemeverseLauncherMintPOLInvariantTest is StdInvariant, Test, MemeverseL
 
         handler = new MintPOLHandler(launcher, router, uAsset, memecoin, actors);
         targetContract(address(handler));
+    }
+
+    /// @notice Canary: the auto mint path must actually execute in this fixture. The handler swallows
+    ///         reverts with try/catch, so if every mint attempt failed, the invariants below would pass
+    ///         on the untouched setUp balances and the suite would be vacuously green.
+    function test_mintAutoExecutes() external {
+        router.setAddLiquidityResult(address(uAsset), address(memecoin), 5 ether, 6 ether, 8 ether);
+
+        vm.prank(ALICE);
+        (uint256 amountInUAsset, uint256 amountInMemecoin, uint256 amountOut) =
+            launcher.mintPOLToken(VERSE_ID, 10 ether, 12 ether, 0, 0, 0, block.timestamp);
+
+        assertEq(amountInUAsset, 6 ether, "uAsset used");
+        assertEq(amountInMemecoin, 8 ether, "memecoin used");
+        assertEq(amountOut, 5 ether, "pol out");
+        assertEq(uAsset.balanceOf(ALICE), INITIAL_USER_BALANCE - 6 ether, "alice uAsset after refund");
+        assertEq(memecoin.balanceOf(ALICE), INITIAL_USER_BALANCE - 8 ether, "alice memecoin after refund");
+        assertEq(liquidProof.balanceOf(ALICE), 5 ether, "alice pol minted");
+        assertEq(memecoinLp.balanceOf(address(launcher)), 5 ether, "launcher lp backing");
+    }
+
+    /// @notice Canary for the exact-liquidity mint path: proves the exact-path quote seeding this handler
+    ///         relies on is actually consumed by a successful mint, so its try/catch cannot hide a dead path.
+    ///         The exact path passes the quoted amounts as the router-side budgets, so seeding the padded
+    ///         quote instead (as this handler once did) leaves the exact quote at zero and every attempt
+    ///         reverts inside the mock — silently swallowed by try/catch.
+    function test_mintExactExecutes() external {
+        router.setExactQuoteAmountsForLiquidity(address(uAsset), address(memecoin), 5 ether, 6 ether, 8 ether);
+        router.setAddLiquidityResult(address(uAsset), address(memecoin), 5 ether, 6 ether, 8 ether);
+
+        vm.prank(ALICE);
+        (uint256 amountInUAsset, uint256 amountInMemecoin, uint256 amountOut) =
+            launcher.mintPOLToken(VERSE_ID, 10 ether, 12 ether, 0, 0, 5 ether, block.timestamp);
+
+        assertEq(amountInUAsset, 6 ether, "uAsset used");
+        assertEq(amountInMemecoin, 8 ether, "memecoin used");
+        assertEq(amountOut, 5 ether, "pol out");
+        assertEq(uAsset.balanceOf(ALICE), INITIAL_USER_BALANCE - 6 ether, "alice uAsset after refund");
+        assertEq(memecoin.balanceOf(ALICE), INITIAL_USER_BALANCE - 8 ether, "alice memecoin after refund");
+        assertEq(liquidProof.balanceOf(ALICE), 5 ether, "alice pol minted");
+        assertEq(memecoinLp.balanceOf(address(launcher)), 5 ether, "launcher lp backing");
     }
 
     /// @notice Test helper for invariant_mintPOL_ConservesUAssetAndMemecoinAcrossUsersLauncherAndRouter.

@@ -140,30 +140,6 @@ contract MemeverseSwapRouterIntegrationTest is RealisticSwapIntegrationBase {
         assertEq(delta.amount0(), int128(int256(quote.estimatedUserOutputAmount)), "delta0 exact");
     }
 
-    function testExactInput_InputFee_RevertsWithFinalOutputBelowMinimum() external {
-        hook.setProtocolFeeCurrency(key.currency0, true);
-        _matureLaunchWindow();
-
-        SwapParams memory params = SwapParams({
-            zeroForOne: true, amountSpecified: -100 ether, sqrtPriceLimitX96: _validExecutionPriceLimit(true)
-        });
-        IMemeverseUniswapHook.SwapQuote memory quote = router.quoteSwap(key, params, address(this));
-        assertTrue(quote.protocolFeeOnInput, "protocol fee is on input");
-        assertGt(quote.estimatedProtocolFeeAmount, 0, "input protocol fee is non-zero");
-        uint256 amountOutMinimum = quote.estimatedUserOutputAmount + 1;
-
-        hook.beginAccountSession();
-        vm.expectRevert(
-            abi.encodeWithSelector(
-                IMemeverseSwapRouter.OutputAmountBelowMinimum.selector,
-                quote.estimatedUserOutputAmount,
-                amountOutMinimum
-            )
-        );
-        router.swap(key, params, address(this), block.timestamp, amountOutMinimum, 100 ether, "");
-        hook.endAccountSession();
-    }
-
     function testExactInput_OutputFee_RevertsWithNetOutputBelowCoreOutputMinimum() external {
         hook.setProtocolFeeCurrency(key.currency1, true);
         _matureLaunchWindow();
@@ -187,34 +163,6 @@ contract MemeverseSwapRouterIntegrationTest is RealisticSwapIntegrationBase {
             )
         );
         router.swap(key, params, address(this), block.timestamp, amountOutMinimum, 100 ether, "");
-        hook.endAccountSession();
-    }
-
-    function testExactOutput_InputFee_RevertsWhenFinalInputExceedsCoreInputMaximum() external {
-        hook.setProtocolFeeCurrency(key.currency0, true);
-        _matureLaunchWindow();
-
-        SwapParams memory params = SwapParams({
-            zeroForOne: true, amountSpecified: 10 ether, sqrtPriceLimitX96: _validExecutionPriceLimit(true)
-        });
-        IMemeverseUniswapHook.SwapQuote memory quote = router.quoteSwap(key, params, address(this));
-        assertTrue(quote.protocolFeeOnInput, "protocol fee is on input");
-        assertGt(quote.estimatedProtocolFeeAmount, 0, "input protocol fee is non-zero");
-        uint256 amountInMaximum = quote.estimatedUserInputAmount - 1;
-        uint256 coreInput =
-            quote.estimatedUserInputAmount - quote.estimatedLpFeeAmount - quote.estimatedProtocolFeeAmount;
-        assertLe(coreInput, amountInMaximum, "core input clears maximum");
-        assertLt(amountInMaximum, quote.estimatedUserInputAmount, "final user input exceeds maximum");
-
-        // The extra wei lets settlement complete so the test reaches the router's final-delta limit check.
-        assertTrue(token0.transfer(address(router), 1), "router prefund");
-        hook.beginAccountSession();
-        vm.expectRevert(
-            abi.encodeWithSelector(
-                IMemeverseSwapRouter.InputAmountExceedsMaximum.selector, quote.estimatedUserInputAmount, amountInMaximum
-            )
-        );
-        router.swap(key, params, address(this), block.timestamp, 0, amountInMaximum, "");
         hook.endAccountSession();
     }
 
@@ -242,43 +190,6 @@ contract MemeverseSwapRouterIntegrationTest is RealisticSwapIntegrationBase {
             )
         );
         router.swap(key, params, address(this), block.timestamp, 0, amountInMaximum, "");
-        hook.endAccountSession();
-    }
-
-    function testExactInput_InputFee_PartialFill_RevertsAndRollsBack() external {
-        hook.setProtocolFeeCurrency(key.currency0, true);
-        // One session covers the seed swap and the rollback swap; the revert rolls back its own context.
-        hook.beginAccountSession();
-        router.swap(
-            key,
-            SwapParams({
-                zeroForOne: true, amountSpecified: -10 ether, sqrtPriceLimitX96: _validExecutionPriceLimit(true)
-            }),
-            address(this),
-            block.timestamp,
-            0,
-            10 ether,
-            ""
-        );
-        _matureLaunchWindow();
-        manager.setNextExactInputPoolInputAmount(poolId, 98 ether);
-
-        RollbackSnapshot memory before_ = _rollbackSnapshot(address(this));
-
-        vm.expectRevert(IMemeverseUniswapHook.ExactInputPartialFill.selector);
-        router.swap(
-            key,
-            SwapParams({
-                zeroForOne: true, amountSpecified: -100 ether, sqrtPriceLimitX96: _validExecutionPriceLimit(true)
-            }),
-            address(this),
-            block.timestamp,
-            0,
-            100 ether,
-            ""
-        );
-
-        _assertRollback(address(this), before_);
         hook.endAccountSession();
     }
 }

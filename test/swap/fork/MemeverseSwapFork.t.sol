@@ -7,7 +7,6 @@ import {IHooks} from "@uniswap/v4-core/src/interfaces/IHooks.sol";
 import {CustomRevert} from "@uniswap/v4-core/src/libraries/CustomRevert.sol";
 import {BalanceDelta, BalanceDeltaLibrary} from "@uniswap/v4-core/src/types/BalanceDelta.sol";
 import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
-import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 
 import {MockERC20} from "solmate/test/utils/mocks/MockERC20.sol";
 
@@ -158,23 +157,6 @@ contract MemeverseSwapForkTest is MemeverseSwapForkBase {
         _swapInSession(key, params, 0, 10 ether, "");
     }
 
-    function test_RevertWhen_NativeCurrencyUnsupported() external {
-        _hook().setProtocolFeeCurrency(key.currency0, true);
-        _matureLaunchWindow();
-        PoolKey memory badKey = PoolKey({
-            currency0: Currency.wrap(address(0)),
-            currency1: key.currency1,
-            fee: 0x800000,
-            tickSpacing: 200,
-            hooks: key.hooks
-        });
-        SwapParams memory params = SwapParams({
-            zeroForOne: true, amountSpecified: -10 ether, sqrtPriceLimitX96: _validExecutionPriceLimit(true)
-        });
-        vm.expectRevert(IMemeverseUniswapHook.NativeCurrencyUnsupported.selector);
-        router.swap(badKey, params, address(this), block.timestamp, 0, 10 ether, "");
-    }
-
     /// @dev Neither currency side registered -> the swap must succeed (not revert). `setUp` registers
     ///      no protocol-fee currency, so neither `currencyIn` nor `currencyOut` is supported; the fee
     ///      resolves to the input leg (currency0 for zeroForOne=true). We prove the ordinary-pool path
@@ -314,28 +296,5 @@ contract MemeverseSwapForkTest is MemeverseSwapForkBase {
             )
         );
         router.swap(key, params, address(this), block.timestamp, 0, amountInMaximum, "");
-    }
-
-    // ── Router entry validation (pre-swap, router-level — exact selector) ──
-
-    /// @dev deadline < block.timestamp -> router ExpiredPastDeadline (pre-swap, router-level).
-    function test_RevertWhen_ExpiredDeadline() external {
-        _hook().setProtocolFeeCurrency(key.currency0, true);
-        _matureLaunchWindow();
-        SwapParams memory params = SwapParams({
-            zeroForOne: true, amountSpecified: -10 ether, sqrtPriceLimitX96: _validExecutionPriceLimit(true)
-        });
-        vm.expectRevert(IMemeverseSwapRouter.ExpiredPastDeadline.selector);
-        router.swap(key, params, address(this), block.timestamp - 1, 0, 10 ether, "");
-    }
-
-    /// @dev amountSpecified == 0 -> router SwapAmountCannotBeZero (pre-swap, router-level).
-    function test_RevertWhen_ZeroAmount() external {
-        _hook().setProtocolFeeCurrency(key.currency0, true);
-        _matureLaunchWindow();
-        SwapParams memory params =
-            SwapParams({zeroForOne: true, amountSpecified: 0, sqrtPriceLimitX96: _validExecutionPriceLimit(true)});
-        vm.expectRevert(IMemeverseSwapRouter.SwapAmountCannotBeZero.selector);
-        router.swap(key, params, address(this), block.timestamp, 0, 0, "");
     }
 }

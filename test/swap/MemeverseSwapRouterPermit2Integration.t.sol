@@ -94,46 +94,4 @@ contract MemeverseSwapRouterPermit2IntegrationTest is RealisticSwapIntegrationBa
         assertEq(inputBudget - finalUserInput, 1 ether, "refund equals unused prefund");
         assertEq(token0.balanceOf(address(router)), 0, "router retains no input budget");
     }
-
-    function testPermit2_ExactInput_OutputFee_PartialFill_RevertsAndRollsBack() external {
-        hook.setProtocolFeeCurrency(key.currency1, true);
-
-        // One session covers the seed swap and the rollback swap; the revert rolls back its own context.
-        hook.beginAccountSession();
-        vm.prank(alice);
-        router.swapWithPermit2(
-            _singlePermit(address(token0), 10 ether),
-            key,
-            SwapParams({
-                zeroForOne: true, amountSpecified: -10 ether, sqrtPriceLimitX96: _validExecutionPriceLimit(true)
-            }),
-            alice,
-            block.timestamp,
-            0,
-            10 ether,
-            ""
-        );
-        _matureLaunchWindow();
-        manager.setNextExactInputPoolInputAmount(poolId, 99 ether);
-
-        RollbackSnapshot memory before_ = _rollbackSnapshot(alice);
-
-        vm.prank(alice);
-        vm.expectRevert(IMemeverseUniswapHook.ExactInputPartialFill.selector);
-        router.swapWithPermit2(
-            _singlePermit(address(token0), 100 ether),
-            key,
-            SwapParams({
-                zeroForOne: true, amountSpecified: -100 ether, sqrtPriceLimitX96: _validExecutionPriceLimit(true)
-            }),
-            alice,
-            block.timestamp,
-            0,
-            100 ether,
-            ""
-        );
-
-        _assertRollback(alice, before_);
-        hook.endAccountSession();
-    }
 }

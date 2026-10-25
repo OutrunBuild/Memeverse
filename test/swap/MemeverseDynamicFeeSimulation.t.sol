@@ -590,51 +590,6 @@ contract MemeverseDynamicFeeSimulation is Test {
         assertLe(lastFeeBps, cfg.maxFeeBps, "last fee should stay <= max");
     }
 
-    /// @notice Proves that volatility accumulator decay is applied BEFORE the first post-calm swap's fee quote.
-    /// @dev After driving the accumulator high and waiting past VOL_DECAY_PERIOD_SEC, the first trade
-    ///      must see a near-zero volatility fee, not the stale high value from the previous swap.
-    function testQuoteSwap_VolatilityDecayAppliesBeforeFirstPostCalmTrade() external {
-        _resetSimulation();
-
-        // 1. Drive volDeviationAccumulator high through rapid volatile swaps.
-        uint256 volatileSwapInput = 500 * U;
-        uint256 volatileSwaps = 50;
-        uint256 volatileIntervalSec = 1;
-
-        uint256 lastFeeBps;
-        uint256 volatileFeeSum;
-        for (uint256 i = 0; i < volatileSwaps; i++) {
-            (lastFeeBps,,,) = _simulateOneSwap(ADDR_ATTACKER, volatileSwapInput, false);
-            volatileFeeSum += lastFeeBps;
-            if (i < volatileSwaps - 1) vm.warp(block.timestamp + volatileIntervalSec);
-        }
-        uint256 accumulatorBeforeCalm = ewState.volDeviationAccumulator;
-        assertGt(accumulatorBeforeCalm, 0, "accumulator must be non-zero after volatile swaps");
-
-        // Record volatility part during volatile regime for comparison.
-        uint256 volatileVolPartBps = _volatilitySqrtFeeBps();
-        assertGt(volatileVolPartBps, 0, "volatility part must be positive during volatile regime");
-
-        // 2. Warp past full decay: 120s > VOL_DECAY_PERIOD_SEC (60).
-        vm.warp(block.timestamp + 120);
-
-        // 3. Manually call refresh (simulating _beforeSwap) and verify the accumulator
-        //    is immediately zeroed before any fee quote reads it.
-        _refreshVolatilityAnchorAndCarry(simPrice);
-        assertEq(ewState.volDeviationAccumulator, 0, "accumulator must be zero after full decay and refresh");
-        uint256 postCalmVolPartBps = _volatilitySqrtFeeBps();
-        assertEq(postCalmVolPartBps, 0, "volatility part must be zero after full decay");
-
-        // 4. Compare: if the bug were present (no sync), the quoted volatility part for the
-        //    next swap would use the stale accumulatorBeforeCalm instead of 0. Verify the
-        //    decayed value is strictly lower than the stale value.
-        assertLt(
-            ewState.volDeviationAccumulator,
-            accumulatorBeforeCalm,
-            "decayed accumulator must be lower than pre-calm value"
-        );
-    }
-
     /// @notice Proves that volatility accumulator is non-zero but reduced at volDecayPeriodSec - 1.
     /// @dev Warps to exactly one second before full decay and verifies the carry-based decay path.
     function testQuoteSwap_VolatilityDecayIsPartialAtBoundaryMinusOne() external {

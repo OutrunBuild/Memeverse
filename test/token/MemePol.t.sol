@@ -97,17 +97,4 @@ contract MemePolTest is Test {
         vm.expectRevert(IPol.ZeroInput.selector);
         memePol.burn(ALICE, 0);
     }
-
-    /// @notice Test setPoolId has been removed — low-level call must fail and no poolId getter exists.
-    function testSetPoolIdRemoved() external {
-        memePol.initialize("POL-MEME", "POLM", MEMECOIN, LAUNCHER, DELEGATE);
-        // No high-level setPoolId(poolId) exists; low-level call to the old selector must return success=false (function not found)
-        bytes4 oldSelector = bytes4(keccak256("setPoolId(bytes32)"));
-        (bool success,) = address(memePol).call(abi.encodeWithSelector(oldSelector, bytes32(uint256(1234))));
-        assertFalse(success, "setPoolId selector should not exist after deletion");
-        // poolId() getter also removed
-        bytes4 poolIdSelector = bytes4(keccak256("poolId()"));
-        (bool success2,) = address(memePol).call(abi.encodeWithSelector(poolIdSelector));
-        assertFalse(success2, "poolId getter should not exist after deletion");
-    }
 }

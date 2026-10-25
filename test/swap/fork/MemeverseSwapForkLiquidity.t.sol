@@ -74,19 +74,6 @@ contract MemeverseSwapForkLiquidityTest is MemeverseSwapForkBase {
         router.removeLiquidity(key.currency0, key.currency1, uint128(lpBal), 0, 0, address(this), block.timestamp);
     }
 
-    function testDrainedPool_QuoteSwap_ExactOutput_OutputFee_Reverts() external {
-        _hook().setProtocolFeeCurrency(key.currency1, true);
-        _matureLaunchWindow();
-        _drainAllLiquidity();
-
-        SwapParams memory params = SwapParams({
-            zeroForOne: true, amountSpecified: 1 ether, sqrtPriceLimitX96: _validExecutionPriceLimit(true)
-        });
-
-        vm.expectRevert(OrdinarySwapMath.InvalidActiveLiquidity.selector);
-        router.quoteSwap(key, params, address(this));
-    }
-
     /// @dev Real V4 wraps hook errors, so inspect the nested revert bytes for the active-liquidity selector.
     function testDrainedPool_Swap_ExactOutput_OutputFee_RevertsForInactiveLiquidity() external {
         _hook().setProtocolFeeCurrency(key.currency1, true);

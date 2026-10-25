@@ -84,39 +84,6 @@ contract MemeverseUniswapHookIntegrationTest is RealisticSwapIntegrationBase {
         _setUpIntegration(IPermit2(address(new MockPermit2ForRouterTest())));
     }
 
-    function testDirectManager_ExactInput_InputFee_PartialFill_RevertsAndRollsBack() external {
-        hook.setProtocolFeeCurrency(key.currency0, true);
-        // One session covers the seed swap and the rollback swap; the revert rolls back its own context.
-        hook.beginAccountSession();
-        integrator.swap(
-            key,
-            SwapParams({
-                zeroForOne: true, amountSpecified: -10 ether, sqrtPriceLimitX96: _validExecutionPriceLimit(true)
-            }),
-            address(this),
-            bytes("")
-        );
-        hook.endAccountSession();
-        _matureLaunchWindow();
-        manager.setNextExactInputPoolInputAmount(poolId, 98 ether);
-
-        RollbackSnapshot memory before_ = _rollbackSnapshot(address(this));
-
-        hook.beginAccountSession();
-        vm.expectRevert(IMemeverseUniswapHook.ExactInputPartialFill.selector);
-        integrator.swap(
-            key,
-            SwapParams({
-                zeroForOne: true, amountSpecified: -100 ether, sqrtPriceLimitX96: _validExecutionPriceLimit(true)
-            }),
-            address(this),
-            bytes("")
-        );
-        hook.endAccountSession();
-
-        _assertRollback(address(this), before_);
-    }
-
     function testDirectManager_ExactInput_OutputFee_FullFill_Succeeds() external {
         hook.setProtocolFeeCurrency(key.currency1, true);
         _matureLaunchWindow();

@@ -528,7 +528,10 @@ env = run_gate_step["env"]
 
 assert env["HARNESS_EVENT_NAME"] == "${{ github.event_name }}"
 assert env["RUN_RECORD_PATH"] == "${{ runner.temp }}/memeverse-gate-ci.json"
-assert run_gate_step["run"] == "bash script/harness/ci-gate-entrypoint.sh"
+# The step may prepend operational wrapper lines (memory sampling, CPU cap);
+# the gate entrypoint must remain the command that actually runs last.
+run_lines = [line.strip() for line in run_gate_step["run"].splitlines() if line.strip()]
+assert run_lines[-1].endswith("bash script/harness/ci-gate-entrypoint.sh")
 PY
 }
 

@@ -15,7 +15,15 @@ on:
 jobs:
   check:
     name: Gate CI
-    runs-on: ubuntu-latest
+    # Standard runner: covered by the org's included Actions minutes (no
+    # per-minute billing at spending limit $0). Pinned to ubuntu-24.04 for a
+    # stable image while the ubuntu-latest label rolls to 26.04.
+    runs-on: ubuntu-24.04
+    # The gate:ci step below runs CPU-capped to bound its memory peak, which
+    # slows the parallel compile/test phases by ~1.3x: a push run needs
+    # ~45-50 min and the nightly coverage run ~60-80 min. The bound only
+    # guards against a hang burning included minutes for hours.
+    timeout-minutes: 150
     permissions:
       contents: read
     env:
@@ -114,7 +122,20 @@ jobs:
         env:
           HARNESS_EVENT_NAME: ${{ github.event_name }}
           RUN_RECORD_PATH: ${{ runner.temp }}/memeverse-gate-ci.json
-        run: bash script/harness/ci-gate-entrypoint.sh
+        # The background sampler streams one free(1) line into the step log
+        # every 15s so the runner's memory curve is recoverable even when the
+        # job is killed mid-run (log lines already flushed survive the kill).
+        # taskset caps the visible CPUs to 3, which caps how many solc / test
+        # executor processes forge runs in parallel: the 16 GB standard runner
+        # has been killed mid-run exactly during the parallel via-ir compile
+        # and full-suite test phases, so peak memory — not wall time — is the
+        # suspected ceiling. 3-way parallelism keeps the projected peak
+        # (~12-13 GB) under the ceiling while limiting the slowdown.
+        run: |
+          ( while sleep 15; do
+              free -m | awk 'NR==2 {printf "[mem-sample] used=%sMiB available=%sMiB\n", $3, $7}'
+            done ) &
+          taskset -c 0-2 bash script/harness/ci-gate-entrypoint.sh
 
       - name: Run dual Initializable inheritance check
         # AST inheritance-closure assertion over forge build-info: a src/ contract

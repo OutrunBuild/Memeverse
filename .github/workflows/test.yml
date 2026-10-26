@@ -134,23 +134,14 @@ jobs:
         env:
           HARNESS_EVENT_NAME: ${{ github.event_name }}
           RUN_RECORD_PATH: ${{ runner.temp }}/memeverse-gate-ci.json
-        # The background sampler streams one free(1) line into the step log
-        # every 15s so the runner's memory curve is recoverable even when the
-        # job is killed mid-run (log lines already flushed survive the kill).
-        # The background sampler streams one free(1) line into the step log
-        # every 15s so the runner's memory curve is recoverable even when the
-        # job is killed mid-run (log lines already flushed survive the kill).
-        # Measured on this runner class: ~7.9 GiB total RAM. forge sizes its
-        # parallel solc / test-executor pool from the visible CPU count; at
-        # 3-way parallelism the via-ir compile drove available memory to
-        # ~200 MiB and the runner was stopped by its watchdog. taskset caps
-        # the visible CPUs to 2 to keep the projected peak (~6 GiB) clear of
-        # the ceiling; the swap step below absorbs any residual overshoot.
-        run: |
-          ( while sleep 15; do
-              free -m | awk 'NR==2 {printf "[mem-sample] used=%sMiB available=%sMiB\n", $3, $7}'
-            done ) &
-          taskset -c 0-1 bash script/harness/ci-gate-entrypoint.sh
+        # This runner class has ~7.9 GiB RAM (measured). forge sizes its
+        # parallel solc / test-executor pool from the visible CPU count, and
+        # at 3+ way parallelism the via-ir compile phase exhausts memory and
+        # the runner is killed by its watchdog. taskset caps the visible CPUs
+        # to 2, keeping the peak (~6 GiB) clear of the ceiling; the swap step
+        # above absorbs residual overshoot. CI-only — local development is
+        # unaffected.
+        run: taskset -c 0-1 bash script/harness/ci-gate-entrypoint.sh
 
       - name: Run dual Initializable inheritance check
         # AST inheritance-closure assertion over forge build-info: a src/ contract

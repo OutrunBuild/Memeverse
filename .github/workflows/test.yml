@@ -20,9 +20,9 @@ jobs:
     # stable image while the ubuntu-latest label rolls to 26.04.
     runs-on: ubuntu-24.04
     # The gate:ci step below runs CPU-capped to bound its memory peak, which
-    # slows the parallel compile/test phases by ~1.3x: a push run needs
-    # ~45-50 min and the nightly coverage run ~60-80 min. The bound only
-    # guards against a hang burning included minutes for hours.
+    # roughly doubles the parallel compile/test phases vs 4 cores: a push run
+    # needs ~65-75 min and the nightly coverage run ~90-110 min. The bound
+    # only guards against a hang burning included minutes for hours.
     timeout-minutes: 150
     permissions:
       contents: read
@@ -118,6 +118,18 @@ jobs:
       - name: Show Forge version
         run: forge --version
 
+      - name: Add swap
+        # This runner class has ~7.9 GiB RAM and no swap, so any memory
+        # overshoot kills the box outright instead of paging. Swap turns a
+        # hard runner death into slowdown; it lives on the ephemeral runner
+        # disk and costs nothing but disk space for the job's lifetime.
+        run: |
+          sudo fallocate -l 8G /mnt/swapfile
+          sudo chmod 600 /mnt/swapfile
+          sudo mkswap /mnt/swapfile
+          sudo swapon /mnt/swapfile
+          free -h
+
       - name: Run gate:ci
         env:
           HARNESS_EVENT_NAME: ${{ github.event_name }}
@@ -125,17 +137,20 @@ jobs:
         # The background sampler streams one free(1) line into the step log
         # every 15s so the runner's memory curve is recoverable even when the
         # job is killed mid-run (log lines already flushed survive the kill).
-        # taskset caps the visible CPUs to 3, which caps how many solc / test
-        # executor processes forge runs in parallel: the 16 GB standard runner
-        # has been killed mid-run exactly during the parallel via-ir compile
-        # and full-suite test phases, so peak memory — not wall time — is the
-        # suspected ceiling. 3-way parallelism keeps the projected peak
-        # (~12-13 GB) under the ceiling while limiting the slowdown.
+        # The background sampler streams one free(1) line into the step log
+        # every 15s so the runner's memory curve is recoverable even when the
+        # job is killed mid-run (log lines already flushed survive the kill).
+        # Measured on this runner class: ~7.9 GiB total RAM. forge sizes its
+        # parallel solc / test-executor pool from the visible CPU count; at
+        # 3-way parallelism the via-ir compile drove available memory to
+        # ~200 MiB and the runner was stopped by its watchdog. taskset caps
+        # the visible CPUs to 2 to keep the projected peak (~6 GiB) clear of
+        # the ceiling; the swap step below absorbs any residual overshoot.
         run: |
           ( while sleep 15; do
               free -m | awk 'NR==2 {printf "[mem-sample] used=%sMiB available=%sMiB\n", $3, $7}'
             done ) &
-          taskset -c 0-2 bash script/harness/ci-gate-entrypoint.sh
+          taskset -c 0-1 bash script/harness/ci-gate-entrypoint.sh
 
       - name: Run dual Initializable inheritance check
         # AST inheritance-closure assertion over forge build-info: a src/ contract

@@ -7,13 +7,17 @@ import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 import {PoolId} from "@uniswap/v4-core/src/types/PoolId.sol";
 import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
 import {StateLibrary} from "@uniswap/v4-core/src/libraries/StateLibrary.sol";
+import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
 import {SafeCallback} from "@uniswap/v4-periphery/src/base/SafeCallback.sol";
 import {IPermit2} from "permit2/src/interfaces/IPermit2.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
+import {ReentrancyGuardTransient} from "@openzeppelin/contracts/utils/ReentrancyGuardTransient.sol";
 
 import {OutrunSafeERC20} from "../common/token/OutrunSafeERC20.sol";
 import {IMemeverseUniswapHookLens} from "./interfaces/IMemeverseUniswapHookLens.sol";
 import {IMemeverseUniswapHook} from "./interfaces/IMemeverseUniswapHook.sol";
+import {IPsmReserve} from "./interfaces/IPsmReserve.sol";
 import {IMemeverseSwapRouter} from "./interfaces/IMemeverseSwapRouter.sol";
 import {LiquidityQuote} from "./libraries/LiquidityQuote.sol";
 import {LiquidityAmounts} from "./libraries/LiquidityAmounts.sol";
@@ -31,7 +35,7 @@ import {SqrtPriceMath} from "@uniswap/v4-core/src/libraries/SqrtPriceMath.sol";
 /// callable as a Core API for custom routers and integrators, but this router is the intended canonical entrypoint
 /// for end-user and on-chain SDK integrations, covering quote, swap, LP, fee claim, and hook-backed pool bootstrap
 /// flows.
-contract MemeverseSwapRouter is SafeCallback, IMemeverseSwapRouter {
+contract MemeverseSwapRouter is SafeCallback, ReentrancyGuardTransient, IMemeverseSwapRouter {
     using OutrunSafeERC20 for IERC20;
     using CurrencySettler for Currency;
     using StateLibrary for IPoolManager;
@@ -283,6 +287,82 @@ contract MemeverseSwapRouter is SafeCallback, IMemeverseSwapRouter {
     }
 
     /// @inheritdoc IMemeverseSwapRouter
+    /// @dev The transient reentrancy lock spans the whole two-leg flow: after the swap leg the router itself
+    ///      holds the uAsset output and then calls the external PSM, whose redeem and reserve-token payout are
+    ///      untrusted call surfaces that could otherwise re-enter this entry mid-flight.
+    function swapExactInToReserve(
+        PoolKey calldata key,
+        uint256 amountIn,
+        uint256 minUAssetOut,
+        address psm,
+        address reserveToken,
+        uint256 minReserveOut,
+        address recipient,
+        uint256 deadline,
+        bytes calldata hookData
+    ) external override nonReentrant returns (uint256 reserveOut) {
+        SwapGuardMath.revertIfNativeCurrencyUnsupported(key.currency0, key.currency1);
+
+        // Validation before any fund movement: argument guards and the PSM binding all run ahead of the pull.
+        if (psm == address(0)) revert InvalidPsm(psm);
+        if (recipient == address(0)) revert InvalidRecipient(recipient);
+        if (amountIn == 0) revert SwapAmountCannotBeZero();
+
+        // Derive direction from the PSM binding: the pool side equal to the PSM's uAsset is the output leg
+        // (memecoin flows in on the other side). The mismatch fires exactly when `psm.uAsset()` matches
+        // neither pool side.
+        address psmUAsset = IPsmReserve(psm).uAsset();
+        bool zeroForOne = Currency.unwrap(key.currency1) == psmUAsset;
+        Currency outputCurrency = zeroForOne ? key.currency1 : key.currency0;
+        Currency inputCurrency = zeroForOne ? key.currency0 : key.currency1;
+        if (Currency.unwrap(outputCurrency) != psmUAsset) {
+            revert PsmUAssetMismatch(Currency.unwrap(outputCurrency), psmUAsset);
+        }
+        address psmReserveToken = IPsmReserve(psm).reserveToken();
+        if (psmReserveToken != reserveToken) revert PsmReserveMismatch(reserveToken, psmReserveToken);
+
+        // Full tick-range execution bound (the v4 tick safety limit), not a slippage intent; slippage is
+        // carried only by `minUAssetOut` and `minReserveOut`.
+        uint160 sqrtPriceLimitX96 = zeroForOne ? TickMath.MIN_SQRT_PRICE + 1 : TickMath.MAX_SQRT_PRICE - 1;
+
+        _pullCurrency(inputCurrency, msg.sender, amountIn);
+
+        uint256 balanceBefore = IERC20(psmUAsset).balanceOf(address(this));
+        _swap(
+            key,
+            SwapParams({
+                zeroForOne: zeroForOne,
+                amountSpecified: -SafeCast.toInt256(amountIn),
+                sqrtPriceLimitX96: sqrtPriceLimitX96
+            }),
+            // The router takes the swap output so the PSM leg redeems exactly this-transaction's result.
+            address(this),
+            deadline,
+            minUAssetOut,
+            0,
+            hookData,
+            msg.sender,
+            inputCurrency,
+            amountIn
+        );
+
+        // Redeemable uAsset is measured as the balance delta, never derived from BalanceDelta: the router may
+        // hold pre-existing uAsset dust, and only output produced by this call may reach the PSM. The second
+        // floor re-checks against what the router actually received (fee-on-transfer/dust the delta math
+        // cannot see); the first floor already ran inside `_swap`.
+        uint256 uAssetOut = IERC20(psmUAsset).balanceOf(address(this)) - balanceBefore;
+        if (uAssetOut < minUAssetOut) revert OutputAmountBelowMinimum(uAssetOut, minUAssetOut);
+
+        // Exact allowance to an external contract, consumed by the redeem below — never a standing approval.
+        SafeERC20.forceApprove(IERC20(psmUAsset), psm, uAssetOut);
+        reserveOut = IPsmReserve(psm).redeem(recipient, uAssetOut);
+        if (reserveOut < minReserveOut) revert ReserveOutBelowMinimum(reserveOut, minReserveOut);
+        // Zero the residual allowance once the floor passes: a PSM that under-pulls would otherwise leave a
+        // standing allowance from the router to a caller-chosen external contract.
+        SafeERC20.forceApprove(IERC20(psmUAsset), psm, 0);
+    }
+
+    /// @inheritdoc IMemeverseSwapRouter
     /// @dev Pulls the caller's desired budgets, validates min amounts, and refunds any unused input budget
     ///      back to the caller.
     function addLiquidity(
@@ -470,7 +550,7 @@ contract MemeverseSwapRouter is SafeCallback, IMemeverseSwapRouter {
 
     function _swap(
         PoolKey calldata key,
-        SwapParams calldata params,
+        SwapParams memory params,
         address recipient,
         uint256 deadline,
         uint256 amountOutMinimum,

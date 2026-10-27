@@ -43,6 +43,26 @@ interface IMemeverseSwapRouter {
 
     error OutputAmountBelowMinimum(uint256 actualOutputAmount, uint256 amountOutMinimum);
 
+    /// @notice Reverts when the Peg Stability Module bound to a reserve redemption is the zero address.
+    /// @param psm The zero-address PSM that was rejected.
+    error InvalidPsm(address psm);
+
+    /// @notice Reverts when the PSM's uAsset matches neither pool side of the swap key, so no swap
+    ///         direction can deliver the asset the PSM redeems.
+    /// @param expected The derived pool output side (the uAsset leg the swap would deliver).
+    /// @param actual The uAsset reported by the PSM.
+    error PsmUAssetMismatch(address expected, address actual);
+
+    /// @notice Reverts when the PSM's reserve token differs from the caller-supplied one.
+    /// @param expected The reserve token the caller expects the PSM to pay out.
+    /// @param actual The reserve token reported by the PSM.
+    error PsmReserveMismatch(address expected, address actual);
+
+    /// @notice Reverts when the PSM redemption pays out less reserve token than the caller's floor.
+    /// @param actual The reserve amount returned by the PSM redemption.
+    /// @param minimum The minimum reserve amount the caller is willing to accept.
+    error ReserveOutBelowMinimum(uint256 actual, uint256 minimum);
+
     /// @notice Reverts when bootstrap uses identical token addresses.
     error InvalidTokenPair();
 
@@ -214,6 +234,40 @@ interface IMemeverseSwapRouter {
         uint256 amountInMaximum,
         bytes calldata hookData
     ) external returns (BalanceDelta delta);
+
+    /// @notice Swap an exact memecoin input into the pool's uAsset side, then redeem that uAsset through an
+    ///         external Peg Stability Module into its reserve token for `recipient`, in one transaction.
+    /// @dev The swap leg is exact-in: the full `amountIn` is pulled and consumed. The swap direction is derived
+    ///      from the pool key and `psm.uAsset()` — the pool side equal to the PSM's uAsset is the output leg
+    ///      and the memecoin flows in on the other side. The router itself receives the uAsset output and
+    ///      redeems exactly this-transaction's balance delta, so pre-existing router-held uAsset dust is never
+    ///      sent to the PSM. Slippage is carried only by the two floors; the swap's price limit is pinned to
+    ///      the v4 full tick-range bound.
+    /// @custom:security The PSM is an external contract: the router approves it for exactly the redeemed amount
+    ///      (never a standing approval) and reverts unless `psm.reserveToken()` equals `reserveToken`.
+    ///      `minReserveOut` is enforced on the PSM's returned amountOut, so the floor's guarantee is only as
+    ///      trustworthy as the caller-selected PSM; PSM address selection is the integrator's trust decision.
+    /// @param key Pool key of the memecoin/uAsset pool wired to the router's hook.
+    /// @param amountIn Exact memecoin amount pulled from `msg.sender` and swapped.
+    /// @param minUAssetOut Minimum uAsset the swap leg must deliver for the call to proceed to redemption.
+    /// @param psm External Peg Stability Module that redeems the uAsset into the reserve token.
+    /// @param reserveToken Reserve token the caller expects the PSM to pay out.
+    /// @param minReserveOut Minimum reserve tokens `recipient` must receive.
+    /// @param recipient Recipient of the PSM reserve-token payout.
+    /// @param deadline Timestamp by which the call must execute.
+    /// @param hookData Opaque hook data forwarded to `poolManager.swap`.
+    /// @return reserveOut Amount of reserve tokens the PSM delivered to `recipient`.
+    function swapExactInToReserve(
+        PoolKey calldata key,
+        uint256 amountIn,
+        uint256 minUAssetOut,
+        address psm,
+        address reserveToken,
+        uint256 minReserveOut,
+        address recipient,
+        uint256 deadline,
+        bytes calldata hookData
+    ) external returns (uint256 reserveOut);
 
     /// @notice Add liquidity via the hook core while the router finalizes exact spend, enforces minimums, and refunds leftovers.
     /// @dev The router pulls desired budgets, resolves actual full-range spend at the current price, and forwards only what the hook needs.

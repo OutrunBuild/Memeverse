@@ -100,6 +100,44 @@ sequenceDiagram
 - **claimRebate 在 hook 可调**：`MemeverseUniswapHookUpgradeable::claimRebate(currency, recipient)`（Router 直接实现）；hook 持有的 token 余额偿付能力见 [docs/spec/invariants.md](../invariants.md) INV-20。
 - **preorder settlement 路径不携带 referrer，不参与返佣**：`executePreorderSettlement` 走 `Launcher -> Hook -> SettlementFacet`（Router entry `delegatecall`，见 §3），`hookData = bytes("")`，普通 swap 的返佣路径（beforeSwap 主路径 `_computeRebate` + 合并 take，及 beforeSwap 边界 / afterSwap 的 `_collectProtocolFee`）均不触发，protocol 收全额固定 fee 不切 rebate。
 
+### 1.3 PSM 储备卖出资金流（swapExactInToReserve）
+
+`MemeverseSwapRouter.sol::swapExactInToReserve` 在一笔交易内完成 memecoin → uAsset 的内部 exact-input swap 与外部 PSM 赎回（uAsset → 储备 token）。入口语义、参数、方向推导与错误规则以 [swap-integration.md §3.4](swap-integration.md) 为准，本节只给资金流。
+
+```mermaid
+sequenceDiagram
+    participant U as Caller(msg.sender)
+    participant R as Router(MemeverseSwapRouter)
+    participant PM as PoolManager
+    participant H as Hook
+    participant P as PSM(外部合约)
+    participant RC as Recipient
+
+    U->>R: swapExactInToReserve(key, amountIn, minUAssetOut, psm, reserveToken, minReserveOut, recipient, deadline, hookData)
+    R->>R: 前置校验：psm/recipient 非零、amountIn 非零
+    R->>P: uAsset() / reserveToken() view 读（方向推导 + 储备币一致性校验）
+    P-->>R: 返回 uAsset / reserveToken
+    R->>U: _pullCurrency transferFrom 精确拉取 amountIn memecoin
+    R->>R: swap 腿入口强制 deadline（beforeDeadline）与 hook 绑定（InvalidHook）：先拉后退，原子回滚，与普通 swap 路径一致
+    R->>PM: 内部 _swap exact-input（memecoin→uAsset，sqrtPriceLimit 钉方向边界，recipient = Router）
+    PM->>H: beforeSwap / afterSwap（普通动态费）
+    R->>R: 以 Router uAsset balanceOf 前后差值度量 uAssetOut
+    R->>R: uAssetOut >= minUAssetOut，否则回退
+    R->>P: forceApprove(psm, uAssetOut)（按笔精确额度）
+    R->>P: IPsmReserve(psm).redeem(recipient, uAssetOut)
+    P->>RC: 交付 reserveOut 储备 token
+    R->>P: forceApprove(psm, 0)（redeem 成功后撤销残留额度）
+    R->>R: reserveOut >= minReserveOut，否则回退
+    R-->>U: return reserveOut
+```
+
+说明：
+
+- 该入口仅 exact-in，滑点保护只由 `minUAssetOut` 与 `minReserveOut` 两道下限承担。
+- **原子回滚**：swap 腿或赎回腿任一失败——含 PSM 侧 stock cap 耗尽、PSM 储备不足、PSM 暂停、尘埃量级 `uAssetOut` 被 PSM 以 ZeroInput 拒绝——整笔交易原子回滚，caller 的 memecoin 余额不变。
+- **入口级重入锁**：仅该入口带重入保护（Router 在 swap 腿后持有 uAsset，随后调用外部 PSM / 储备 token）；其余既有入口语义保持不变。
+- session 契约与 hookData 语义与普通 swap 完全一致：session 契约见 [swap-integration.md §1.1](swap-integration.md)，hookData（前 20 字节 packed referrer）见 [swap-integration.md §3.1](swap-integration.md)，此处不重述。
+
 ---
 
 ## 2. 启动期费率窗口

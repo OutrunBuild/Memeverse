@@ -175,6 +175,7 @@ function quoteSwap(PoolKey calldata key, SwapParams calldata params, address tra
 - `quoteExactAmountsForLiquidity(...)`
 - `swap(...)`
 - `swapWithPermit2(...)`
+- `swapExactInToReserve(...)`（单笔 exact-in 卖出至 PSM 储备 token 的组合入口，见 §3.4）
 - `addLiquidity(...)`
 - `addLiquidityDetailed(...)`：同 `addLiquidity(...)` 路径，额外返回实际结算的两侧 token spend `(amount0Used, amount1Used)`（caller 参数序，受 `amount*Desired` 上限约束）；通用公开入口中唯一返回 minted liquidity 与 actual spend 的加流动性入口，Launcher POL token 铸造路径调用此入口（见 `MemeverseLiquidityImpl.sol::_mintPOLTokenWithAutoLiquidity` / `::_mintPOLTokenWithExactLiquidity`）
 - `addLiquidityWithPermit2(...)`
@@ -218,6 +219,55 @@ Permit2 入口是并行路径，不替代现有 approve 路径。集成时应注
 - `removeLiquidity(...)` / `removeLiquidityWithPermit2(...)` 的最终 `recipient` 不能为 `address(0)`；共享 Router payout helper 会 fail-close（recipient 非零 V7 见 [docs/spec/invariants.md](../invariants.md) INV-07）
 - Permit2 只处理 ERC20；swap 栈不接受 native 资产，也不接受 `msg.value`（native 拒绝见 [docs/spec/swap/uniswap-v4.md](uniswap-v4.md) §3；Permit2 入口语义见 [docs/spec/swap/permit2.md](permit2.md)）
 - 签名里的 `spender` 必须是 Router 地址，`transferDetails.to` 必须是 Router
+
+---
+
+### 3.4 PSM 储备卖出入口 `swapExactInToReserve(...)`
+
+`swapExactInToReserve(...)` 是 Router 的单笔交易组合卖出入口：先在池内做 memecoin → uAsset 的内部 exact-input swap，再把 uAsset 经外部 PSM（OutStake Peg Stability Module，外部合约，非仓内合约）赎回为其储备 token（如 USDC，以 `psm.reserveToken()` 为准）并交付 `recipient`。接口声明于 `src/swap/interfaces/IMemeverseSwapRouter.sol`，实现于 `src/swap/MemeverseSwapRouter.sol`。
+
+```solidity
+function swapExactInToReserve(
+    PoolKey calldata key,
+    uint256 amountIn,
+    uint256 minUAssetOut,
+    address psm,
+    address reserveToken,
+    uint256 minReserveOut,
+    address recipient,
+    uint256 deadline,
+    bytes calldata hookData
+) external returns (uint256 reserveOut);
+```
+
+参数含义：
+
+- `key`：池子 key（`currency0` / `currency1` 的 ERC20-only 与 native 拒绝规则见 [docs/spec/swap/uniswap-v4.md](uniswap-v4.md) §3）
+- `amountIn`：exact-in 卖出的 memecoin 数量
+- `minUAssetOut`：swap 腿（memecoin→uAsset）的最小输出下限
+- `psm`：外部 PSM 合约地址
+- `reserveToken`：caller 声明的 PSM 储备 token
+- `minReserveOut`：赎回腿（uAsset→储备 token）的最小输出下限
+- `recipient`：最终接收储备 token 的地址
+- `deadline`：过期时间
+- `hookData`：语义与普通 swap 完全一致（前 20 字节 packed referrer，规则见 §3.1 `hookData` 条目，不在此重述）
+
+返回值含义：
+
+- `reserveOut`：赎回腿实际交付 `recipient` 的储备 token 数量
+
+行为规则：
+
+- **前置校验先于资金拉取**：`psm` 为零地址回退 `InvalidPsm(psm)`（新增自定义错误）；`recipient` 为零地址回退既有 `InvalidRecipient(recipient)`；`amountIn` 为 0 回退既有 `SwapAmountCannotBeZero`；PSM 绑定校验（`psm.uAsset()` / `psm.reserveToken()`，错误语义见方向推导条）同样在拉款前完成。`deadline` 与 hook 绑定（`InvalidHook`）则在 swap 腿入口强制——先拉后退、同一原子回滚面，时序与既有 `swap(...)` / `swapWithPermit2(...)` 一致。
+- **仅 exact-in（硬产品规则）**：该入口只提供精确输入卖出，不存在也不提供任何 exact-out 变体。滑点保护只由 `minUAssetOut` 与 `minReserveOut` 两道下限承担；内部 `_swap` 的 `sqrtPriceLimitX96` 固定钉在该方向的边界（`TickMath.MIN_SQRT_PRICE + 1` / `TickMath.MAX_SQRT_PRICE - 1`，沿仓内内部 swap 约定），不作为用户可调的滑点参数。
+- **方向推导**：PSM 的 `uAsset()` 必须等于池两侧币种之一——该侧即 swap 输出腿（uAsset），另一侧即 memecoin 输入腿；`zeroForOne` 由该推导得出（输入腿 = `zeroForOne ? key.currency0 : key.currency1`，输出腿取另一侧）。若 `psm.uAsset()` 与池两侧均不匹配，回退 `PsmUAssetMismatch(expected, actual)`（新增自定义错误；expected = 推导得到的池输出侧地址，actual = `psm.uAsset()` 返回值）。若 `psm.reserveToken()` 与 `reserveToken` 参数不一致，回退 `PsmReserveMismatch(expected, actual)`（新增自定义错误；expected = caller 传入的 `reserveToken`，actual = `psm.reserveToken()` 返回值）。
+- **资金流与双重下限**：`MemeverseSwapRouter.sol::_pullCurrency` 从 msg.sender 精确拉取 `amountIn` → 内部 `_swap`（memecoin→uAsset，recipient = Router 自身）→ 以 swap 前后 Router 的 uAsset `balanceOf` 差值度量 `uAssetOut`（隔离 Router 既有 uAsset 尘埃余额；刻意不从 `BalanceDelta` 推导）→ 第一道下限 `uAssetOut >= minUAssetOut`，不足回退既有 `OutputAmountBelowMinimum` → `forceApprove(psm, uAssetOut)`（按笔精确额度）→ `IPsmReserve(psm).redeem(recipient, uAssetOut)` → redeem 成功后 `forceApprove(psm, 0)` 撤销任何残留 PSM 额度——按笔精确授权，调用结束后不留下常驻额度 → 第二道下限 `reserveOut >= minReserveOut` 针对 PSM redeem 的返回值 `amountOut` 校验，不足回退 `ReserveOutBelowMinimum(actual, minimum)`（新增自定义错误）→ 返回 `reserveOut`；该下限的可信度上限即 caller 所选 PSM 本身，选择 `psm` 地址是集成方自己的信任决策。与 §3.1 的预拉-退款语义不同：本入口 exact-in 输入全额消耗，无退款分支；caller 的 ERC20 allowance 只需覆盖 `amountIn`。资金流图见 [swap-flow.md §1.3](swap-flow.md)。
+- **原子失败面**：swap 腿或赎回腿任一失败都使整笔交易原子回滚——含 PSM 侧 stock cap 耗尽、PSM 储备不足、PSM 暂停、尘埃量级的 `uAssetOut` 被 PSM 以 ZeroInput 拒绝——用户的 memecoin 余额不变。
+- **入口级重入锁**：仅该入口带重入保护（Router 在 swap 腿后持有 uAsset，随后调用外部 PSM 与储备 token）；其余既有入口的语义保持不变。
+- **无事件**：Router 不 emit 任何业务事件，该入口也不新增事件。
+- **session 契约**：与普通 swap 完全一致（`beginAccountSession -> Router 入口 -> endAccountSession` 同一原子 frame；无 active session 时 Hook 拒绝），契约本体见 §1.1，不在此重述。
+- **PSM 外部边界**：Router 只依赖最小外部接口 `IPsmReserve`（`uAsset()` / `reserveToken()` / `redeem(address to, uint256 amountIn) external returns (uint256 amountOut)`，`src/swap/interfaces/IPsmReserve.sol`）；不导入、不镜像 OutStake 的完整 `IPSM` 接口。
+- swap 腿即一次普通动态 swap，费率、收费与启动保护语义以 [docs/spec/swap/uniswap-v4.md](uniswap-v4.md) §3 / §4 为 canonical，不在此重述。
 
 ---
 

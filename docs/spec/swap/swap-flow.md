@@ -126,8 +126,8 @@ sequenceDiagram
     R->>P: forceApprove(psm, uAssetOut)（按笔精确额度）
     R->>P: IPsmReserve(psm).redeem(recipient, uAssetOut)
     P->>RC: 交付 reserveOut 储备 token
-    R->>P: forceApprove(psm, 0)（redeem 成功后撤销残留额度）
     R->>R: reserveOut >= minReserveOut，否则回退
+    R->>P: forceApprove(psm, 0)（下限通过后撤销残留额度）
     R-->>U: return reserveOut
 ```
 

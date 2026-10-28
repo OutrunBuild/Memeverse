@@ -82,9 +82,14 @@ if [ "${VERIFY:-0}" = "1" ] && [ "$batch" != "predict" ]; then verify_flags=(--v
 # Freeze the exact compile + broadcast for post-hoc verification (see VERIFY-ROOT-CAUSE-
 # RESOLVED.md): the build-info forge just wrote contains the exact solc input (tier included);
 # without a snapshot, later source edits make the material unreconstructible (PM case).
-# Retention: only the LATEST deployment generation's snapshots are kept on disk (never in git).
+# Retention: a snapshot is only ever ADDED. The earlier "keep only the newest nonce" prune was
+# removed — a single-batch redeploy under a new nonce (see DEPLOYMENT.md §1 "局部换代") wiped the
+# whole previous generation's evidence, while gen-verify-rows.sh still needs those compile
+# snapshots to rebuild rows for the contracts that were not redeployed. Snapshots are gitignored
+# and small (one build-info slice + one broadcast per chain per batch), so keeping generations
+# costs a few hundred KB and keeps every generation auditable and verifiable.
 snapshot () { # snapshot <chain-alias> <batch> <tier>
-    local id snap bi bd base n
+    local id snap bi bd base
     case "$1" in
         bsc_testnet) id=97 ;; sepolia) id=11155111 ;;
         base_sepolia) id=84532 ;; arbitrum_sepolia) id=421614 ;; *) return 0 ;;
@@ -92,11 +97,22 @@ snapshot () { # snapshot <chain-alias> <batch> <tier>
     base="$repo_root/deployments"
     snap="$base/nonce-${DEPLOYMENT_NONCE:-1}/$1/$2"
     mkdir -p "$snap"
-    # 按本批档位过滤：编译跳过（缓存命中）时 forge 不写新 build-info，ls -t 会捞到
-    # 别的档位（或默认档）的过期文件（nonce-4 真跑教训：t100000 批冻结了 t200 预热构建）
+    # Filter build-info by THIS batch's actual solc setting. The tier name and the optimizer runs
+    # are different numbers: [profile.t100000] is optimizer_runs = 200, so comparing against the
+    # tier label ("100000") matched nothing and every snapshot silently shipped without
+    # compile.json.gz. Resolve the profile's runs from foundry.toml instead.
+    tier_runs=$(python3 -c '
+import re, sys
+txt = open(sys.argv[1]).read()
+m = re.search(r"\[profile\." + sys.argv[2] + r"\]\s*\n\s*optimizer_runs\s*=\s*(\d+)", txt)
+print(m.group(1) if m else "")
+' "$repo_root/foundry.toml" "t$3")
+    [ -n "$tier_runs" ] || tier_runs=$3
+    # Among matching build-infos keep the newest: a cache hit means forge wrote nothing new, and
+    # ls -t would otherwise pick another tier's stale artifact.
     bi=$(for f in "$repo_root/out/build-info/"*.json; do
              [ -f "$f" ] || continue
-             if [ "$(jq -r '.input.settings.optimizer.runs // 0' "$f" 2>/dev/null)" = "$3" ]; then
+             if [ "$(jq -r '.input.settings.optimizer.runs // 0' "$f" 2>/dev/null)" = "$tier_runs" ]; then
                  echo "$f"; fi
          done | xargs -r ls -t 2>/dev/null | head -1)
     if [ -n "$bi" ]; then
@@ -112,10 +128,7 @@ snapshot () { # snapshot <chain-alias> <batch> <tier>
         if [ -n "$bi" ]; then echo "compile=compile.json.gz"; fi
         if [ -n "$bd" ]; then echo "broadcast=broadcast.json.gz"; fi
     } > "$snap/MANIFEST"
-    for n in "$base"/nonce-*; do
-        if [ -d "$n" ] && [ "$n" != "$base/nonce-${DEPLOYMENT_NONCE:-1}" ]; then rm -rf "$n"; fi
-    done
-    echo "  [snapshot] deployments/nonce-${DEPLOYMENT_NONCE:-1}/$1/$2 frozen (older nonces pruned)"
+    echo "  [snapshot] deployments/nonce-${DEPLOYMENT_NONCE:-1}/$1/$2 frozen"
 }
 
 cd "$repo_root"

@@ -62,6 +62,7 @@
   - `test/swap/MemeverseUniswapHookIntegration.t.sol`：Lens/bridge/执行跨方向、请求类型和协议费币腿的一致性，以及不足 price limit 的一致拒绝。
   - `test/swap/MemeverseQuoteReadOnly.t.sol`、`test/swap/MemeverseTransientState.t.sol`：报价只读与 encoded fee/pre-price/core-target transient context。
   - swap 行为回归基线：`test/swap/MemeverseUniswapHookIntegration.t.sol`、`test/swap/MemeverseSwapRouter.t.sol`、`test/swap/MemeverseSwapRouterPermit2.t.sol` 与 `test/swap/fork/MemeverseSwapFork*.t.sol`。
+  - 储备腿实网探针：`test/swap/fork/PsmReserveFork.t.sol`（卖出：`MemeverseSwapRouter.sol::swapExactInToReserve` 对已部署 BSC 栈的真实 verse 执行）与 `test/swap/fork/PsmReserveBuyFork.t.sol`（买入：PSM `mint` + exact-in `swap` 的批次组合）。两者 fork BSC Testnet 真实状态，跳过条件为 `BSC_TESTNET_RPC` 未设。
 - 仍保留 residual testing gap：
   - `src/common/**` 中少量仍未被 targeted rule 单独建模的基础层子集（如 `OutrunOAppPreCrimeSimulatorInit`、`TokenHelper`）
   - 证据：`.harness/policy.json`

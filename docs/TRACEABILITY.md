@@ -9,9 +9,6 @@
 - Claude agents: .claude/agents/*
 - Codex agents: .codex/agents/*
 - ZCode agents: .zcode/agents/* (workspace-scoped, version-controlled)
-- Pi agents: .pi/agents/* (project-scoped, version-controlled)
-- Pi permission system: .pi/extensions/pi-permission-system/config.json (project-scoped, version-controlled)
-- Pi Claude-rules loader: .pi/extensions/claude-rules.ts (project-scoped, version-controlled)
 - ZCode hooks: ~/.zcode/cli/config.json (user-scope, machine-local, NOT version-controlled)
 - Enforcement entrypoint: script/harness/gate.sh
 - Scope-rule generator: script/harness/sync-agent-docs.sh (regenerates `.claude/rules/solidity-*.md` from the nested `src/AGENTS.md`, `script/AGENTS.md`, `test/AGENTS.md`; `--check` verifies no drift)

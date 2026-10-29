@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0
+// SPDX-License-Identifier: BUSL-1.1
 /* solhint-disable one-contract-per-file */
 pragma solidity ^0.8.35;
 

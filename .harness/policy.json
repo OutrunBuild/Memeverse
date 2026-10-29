@@ -83,6 +83,7 @@
       "^lib/solidity-bytes-utils$",
       "^lib/solmate$",
       "^lib/v4-periphery$",
+      "^LICENSE.*$",
       "^npm-shrinkwrap\\.json$",
       "^package-lock\\.json$",
       "^package\\.json$",

@@ -452,7 +452,7 @@ YTFlashSwapYTForPOL(
 8. 买入只拉取 `actualPOLIn`，绝不先拉取完整 `maxPOLIn`。
 9. 买入的 Splitter POL 临时 allowance 恰好为本次数量，成功后为零。
 10. 预存 dust 不能被消费；PT/POL/YT 成功后精确回到各自 baseline。
-11. dynamic/launch fee、65/35 分配、protocol fee 币腿、referral 和动态状态更新均与对应普通 swap 相同且只发生一次；非零 referrer 使用 `abi.encodePacked(referrer)`，`abi.encode(referrer)` 为反例，并与普通 swap 的 rebate/事件等价。
+11. 池费率与动态状态更新语义均与对应普通 swap 一致（静态费率模式池即零动态状态读写，`[目标规范]`）且费率只收取一次；65/35 分配、protocol fee 币腿与 referral 亦与对应普通 swap 相同；非零 referrer 使用 `abi.encodePacked(referrer)`，`abi.encode(referrer)` 为反例，并与普通 swap 的 rebate/事件等价。
 12. capacity、`sqrtPriceLimitX96`、partial fill、恶意 callback、token/Splitter 重入和任一中途失败都保持原子性。
 13. gas benchmark 确认成功路径只有一次 PT/POL swap、一次 split 或 merge，且不含 Router 内的报价循环。
 

@@ -1364,6 +1364,15 @@
       "key": "timestamp|src/swap/DynamicFeeFacet.sol|DynamicFeeFacet._revertIfQuoteAmountsAreNotRepresentable(OrdinarySwapMath.CurveResult,OrdinarySwapMath.FinalSettlement) uses timestamp for comparisons"
     },
     {
+      "id": "f88078301b19a0dc830fea850231382d05d3e4fa5b29c247d6a081e267b8705b",
+      "check": "timestamp",
+      "impact": "Low",
+      "confidence": "Medium",
+      "location": "src/swap/DynamicFeeFacet.sol#L198-L204",
+      "summary": "DynamicFeeFacet._staticFeeBps(PoolId) uses timestamp for comparisons",
+      "key": "timestamp|src/swap/DynamicFeeFacet.sol|DynamicFeeFacet._staticFeeBps(PoolId) uses timestamp for comparisons"
+    },
+    {
       "id": "4629368605b3dc8875cf541995043cb62936a3d8af21cb3deedb2c4a10377969",
       "check": "timestamp",
       "impact": "Low",
@@ -1733,13 +1742,13 @@
       "key": "unused-return|src/swap/MemeverseSwapRouter.sol|MemeverseSwapRouter._quoteExactLiquidityAmounts(Currency,Currency,uint128) ignores return value by (sqrtPriceX96,None,None,None) = poolManager.getSlot0(poolId)"
     },
     {
-      "id": "f56b7d726db694b686dff3627eda9d9c169e8c825b955c7cb087835656074c17",
+      "id": "b339b54793ef930168e22224868cafdd53eb1512aa7fcd3595d7cba9c3d7fa35",
       "check": "unused-return",
       "impact": "Medium",
       "confidence": "Medium",
-      "location": "src/swap/MemeverseSwapRouter.sol#L395-L436",
-      "summary": "MemeverseSwapRouter.createPoolAndAddLiquidity(address,address,uint256,uint256,uint160,address,uint256) ignores return value by poolManager.initialize(preparedKey,startPrice)",
-      "key": "unused-return|src/swap/MemeverseSwapRouter.sol|MemeverseSwapRouter.createPoolAndAddLiquidity(address,address,uint256,uint256,uint160,address,uint256) ignores return value by poolManager.initialize(preparedKey,startPrice)"
+      "location": "src/swap/MemeverseSwapRouter.sol#L484-L526",
+      "summary": "MemeverseSwapRouter.createPoolAndAddLiquidity(address,address,uint256,uint256,uint160,address,uint256,bool) ignores return value by poolManager.initialize(preparedKey,startPrice)",
+      "key": "unused-return|src/swap/MemeverseSwapRouter.sol|MemeverseSwapRouter.createPoolAndAddLiquidity(address,address,uint256,uint256,uint160,address,uint256,bool) ignores return value by poolManager.initialize(preparedKey,startPrice)"
     },
     {
       "id": "f7bc161ceded30f4a4ab7a85340f55f7ae36bad965f69e626b886d9050831b0f",

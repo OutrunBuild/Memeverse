@@ -15,10 +15,11 @@
 - **aggregate genesis funds**：成功部署资金口径，等于 `totalNormalFunds + totalLeveragedDebt`，不包含 preorder，并受 `type(uint128).max` 上限约束。
 - **leveragedDebtFactor**：POLendUpgradeable 杠杆债务系数；上限为 `uint128.max * 1e18`，这是技术有效上限，不是经济最优值。
 - **preorder settlement**：preorder 结算专用 swap 通道，走显式 `Launcher -> Hook.executePreorderSettlement(...)` 路径，固定 1% 总费。
-- **launch fee window**：池初始化后的费用衰减窗口（默认从 5000 bps 衰减到 100 bps）。
+- **launch fee window**：池初始化后的费用衰减窗口（默认从 5000 bps 衰减到 100 bps）。窗口内费率语义按池费率模式分流：动态费率模式池以 launch fee 作动态费下限；静态费率模式池把 launch fee 作为唯一费率（仍取 `max(launchFeeBps(t), FEE_BASE_BPS)`），窗口结束后恒 `max(FEE_BASE_BPS, 当前 defaultLaunchFeeConfig.minFeeBps)`（`[目标规范]`）。
+- **pool fee mode（池费率模式）`[目标规范]`**：每池 swap 费率的计算模式，由建池参数 `disableDynamicFee` 在建池交易内经 `MemeverseSwapRouter.sol::createPoolAndAddLiquidity` -> `MemeverseUniswapHookUpgradeable.sol::authorizePoolInitialization` 一次定型，落盘 `poolDynamicFeeDisabled[poolId]`、随 `PoolInitialized` 事件回显，无 setter、建池后不可变。动态模式（主池 `memecoin/uAsset`）：`max(FEE_BASE_BPS + adverse + volatility + short, launchFeeBps)`；静态模式（三个辅助池）：`max(FEE_BASE_BPS, launchFeeBps(t))`，动态分量与动态状态读写全部关闭。费率数值仍随 `defaultLaunchFeeConfig` 实时变化——不可变的是模式，不是数值。
 - **LP token**：Hook 为每个池发行的流动性份额代币。
 - **main pool LP / POL**：`memecoin/uAsset` 主池 LP token，也是 POL。
-- **auxiliary LP**：三个辅助池 `POL/uAsset`、`PT/uAsset`、`PT/POL` 的 LP token；普通创世参与者在 `Unlocked` 后按份额领取。
+- **auxiliary LP**：三个辅助池 `POL/uAsset`、`PT/uAsset`、`PT/POL` 的 LP token；普通创世参与者在 `Unlocked` 后按份额领取。三个辅助池经建池参数 `disableDynamicFee=true` 定型为静态费率模式：swap 费率恒为 `max(launchFeeBps(t), FEE_BASE_BPS)`，全部动态分量关闭（`[目标规范]`，mode 参数尚未落地）。
 - **executorRewardRate**：主池 `uAsset` 费中给执行者的比例（基数 10000）。
 - **Governor**：DAO 治理与 treasury 合约，接收 uAsset 国库收入。
 - **Yield Vault**：memecoin 收益池，接收并累计 memecoin 收益。

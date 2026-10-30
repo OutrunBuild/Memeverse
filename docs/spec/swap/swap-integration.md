@@ -104,7 +104,7 @@ fee claim 需要单独区分两类能力：
 
 当前启动期保护语义是：
 
-- 普通路径：`launch fee window` 费率衰减
+- 普通路径：`launch fee window` 费率衰减；费率计算按建池时定型的池费率模式分流——动态费率模式池（主池）为动态费叠加 launch floor，静态费率模式池（三个辅助池，建池参数 `disableDynamicFee=true`）费率恒为 `max(launchFeeBps(t), FEE_BASE_BPS)`，动态分量关闭（`[目标规范]`，mode 参数尚未落地）
 - 特殊路径：`MemeverseLauncherUpgradeable -> MemeverseUniswapHookUpgradeable.executePreorderSettlement(...)` 固定费率（数值定义见 [docs/spec/verse/accounting.md §7.4](../verse/accounting.md)）
 
 ---
@@ -187,6 +187,8 @@ add 流程输入侧同构 `[代码已证]`：`addLiquidity(...)` 系列在加流
 启动期 bootstrap 单独入口：
 
 - `createPoolAndAddLiquidity(...)`（launcher-only bootstrap）
+
+`createPoolAndAddLiquidity(..., bool disableDynamicFee)` 的末位参数在建池交易内定型每池费率模式：`true` = 静态费率池（swap 费率恒为 `max(FEE_BASE_BPS, launchFeeBps(t))`，全部动态分量关闭），`false` = 动态费率池。模式经 `MemeverseUniswapHookUpgradeable.sol::authorizePoolInitialization` 携带、`SwapFacet.sol::beforeInitializeLogic` 落盘，无 setter、建池后不可变；`PoolInitialized` 事件以 `dynamicFeeDisabled` 参数回显。launcher bootstrap 为主池 `memecoin/uAsset` 传 `false`、为三个辅助池传 `true`。普通集成方不调用该入口（launcher-only），无需感知该参数。`[目标规范]`（mode 参数尚未落地）
 
 其中 `previewClaimableFees(...)` 是只读 preview-only helper，用于查询当前可领取 fee 估算值，不执行任何结算。
 
@@ -347,7 +349,7 @@ Hook 仍保留（LP 与池操作低层入口）：
 
 但应注意：
 
-- 当前 Hook Core 只面向动态费池
+- 当前 Hook Core 面向 `DYNAMIC_FEE_FLAG` 池（池 key 层全部携带 dynamic-fee flag）；费率模式是 hook 内的每池事实——主池为动态费率模式，三个辅助池为静态费率模式（`[目标规范]`，见 §2.4）
 - 普通集成方优先走 Router，而不是自己拼 `PoolManager.swap`
 
 ---

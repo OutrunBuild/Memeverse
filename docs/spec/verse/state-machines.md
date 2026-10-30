@@ -103,8 +103,8 @@ bootstrap auxiliary pool creation 的 auxiliary underspend 处置（actual spend
 
 | 状态 | 判定依据 | 行为 | 规则状态 |
 | --- | --- | --- | --- |
-| `LaunchFeeWindowActive` | `block.timestamp - poolLaunchTimestamp < decayDurationSeconds` | 动态费结果受 launch fee floor 约束（默认 5000 bps 向 100 bps 衰减） | 当前规则（代码已证） |
-| `LaunchFeeWindowMatured` | 超过衰减窗口 | 保留动态费/最小费逻辑 | 当前规则（代码已证） |
+| `LaunchFeeWindowActive` | `block.timestamp - poolLaunchTimestamp < decayDurationSeconds` | 动态模式池：动态费结果受 launch fee floor 约束（默认 5000 bps 向 100 bps 衰减）；静态模式池：launch fee 即唯一费率（`fee = max(launchFeeBps(t), FEE_BASE_BPS)`） | 当前规则（代码已证；静态模式句为 `[目标规范]`） |
+| `LaunchFeeWindowMatured` | 超过衰减窗口 | 动态模式池：保留动态费/最小费逻辑；静态模式池：恒 `max(FEE_BASE_BPS, 当前 defaultLaunchFeeConfig.minFeeBps)`（默认配置下即 100 bps） | 当前规则（代码已证；静态模式句为 `[目标规范]`） |
 | `PreorderSettlementPath` | Launcher 显式调用 `hook.executePreorderSettlement(...)` | 固定总费（数值见 [config-matrix.md §3](config-matrix.md)；记账见 [accounting.md §7.4](accounting.md)），仅已绑定 launcher 可触发；不依赖 `hookData` marker | 当前规则（代码已证） |
 
 ### 4.2 结论

@@ -85,6 +85,7 @@
 ### INV-08 Router/Hook 只操作动态费池且固定 tickSpacing
 
 - 约束：Router 构造的池 key 固定 `LPFeeLibrary.DYNAMIC_FEE_FLAG` 与 `tickSpacing=200`；Hook 初始化也要求同样约束。`[代码已证]`
+- 注（池 key 与每池费率模式正交）：所有池的 PoolKey 仍固定 `DYNAMIC_FEE_FLAG`——key 层「动态费」只表示费率由 hook 在 `beforeSwap` 决定，不预设动态分量是否启用；建池参数 `disableDynamicFee` 定型的静态费率模式只是把 hook 返回的费率固定为 `max(FEE_BASE_BPS, launchFeeBps(t))`，不改变本条的池 key 约束。静态费率模式见 INV-29。`[目标规范]`
 - 价值：防止同一对资产被错误路由到非预期费率池。
 - 主要锚点：`src/swap/libraries/MemeversePoolKeyLib.sol::hookPoolKey`，`src/swap/SwapFacet.sol::beforeInitializeLogic`
 
@@ -224,6 +225,7 @@ settlementUAsset >= previewPTToUAsset(PT.totalSupply())
 
 ### INV-22 普通动态 Swap 一次选费、四路径结算、报价与容量 `[代码已证]`
 
+- 约束（模式适用范围）：本条的动态费选择、EWVWAP 豁免与动态分量约束只适用于动态费率模式池（建池未禁用动态费的池，如主池 `memecoin/uAsset`）；静态费率模式池的费率选择、三入口静态门与动态状态零读写由 INV-29 约束。四路径结算、币种归属、实际/最终 delta 与容量等其余约束对两种模式同样适用。`[目标规范]`
 - 约束（唯一实现归属）：普通动态 Swap 的 exact-input/exact-output × 输入/输出侧 protocol fee 四条路径必须只由 `OrdinarySwapMath` 实现。`SwapFeeMath` 只保留方向、实际 `BalanceDelta` 与共用上下文；固定费才使用 `FeeMath.feeOnAmount`。普通动态路径不得调用 `feeOnAmount`、递归选费或多轮迭代。
 - 约束（一次选费）：`totalFeeBps` 只由原始用户请求（exact-input 的 gross input 或 exact-output 的 net output）和执行前完整上下文选择一次。协议费币腿、变换后的核心目标、任一费用金额、fee-induced flow 与原始 `sqrtPriceLimitX96` 都不是本笔费率输入。
 - 约束（四路径与币种）：输入侧协议费路径按已取整输入侧总费拆分 LP/protocol；输出侧协议费路径以实际核心毛输出结算 protocol fee，输出侧 protocol fee 按 totalFeeBps/lpFeeBps 生存率之比从核心毛输出扣除。LP fee 始终是输入币；protocol fee 可为输入币或输出币。不同币种 amount 不得相加为总费用、返佣或任何会计守恒式。
@@ -241,6 +243,7 @@ settlementUAsset >= previewPTToUAsset(PT.totalSupply())
 - 约束（principal 作为执行 trader）：普通动态费的既有 `DynamicFeeFacet[trader][poolId]` 算法必须将执行 trader 替换为 Hook active session context 的 principal。`tx.origin` 不得作为 fallback，Router、`hookData` 与 PoolManager callback caller 也不得补充或覆盖该 principal。
 - 约束（地址批次隔离）：同一 `handleOps` 内，合约账户 `A` 与 `V` 各自完成 `beginAccountSession() -> Router -> endAccountSession()` 后，动态费 address-batch state 必须分别归入 `[A][pool]` 与 `[V][pool]`；任一账户的历史、计数或费率结果不得污染另一账户。
 - 约束（原子生命周期）：`beginAccountSession() -> 单一经济账户 Router -> endAccountSession()` 必须在同一不可捕获、全成全败的执行 frame 内完成；失败路径整笔 revert，transient storage 随之回滚，不得留下可被后续 callback 使用的 context。`end` 的语义是主动让出 session：显式 `end` 清除 Hook transient session context，使同一外层交易内的下一个 `beginAccountSession()` 能通过 `activePrincipal == address(0)` 校验（多账户串行场景，如 ERC-4337 bundler 一笔 `handleOps([A, V])`，A 必须显式 `end` 才能让 V 的 `begin` 成功）。省略 `end` 的唯一后果是：本笔外层交易后续的 `beginAccountSession()` 会因 `activePrincipal` 仍非零而回退 `AccountSessionAlreadyActive`；若无后续 `begin`，交易结束时 EIP-1153 transient storage 自动清零 `activePrincipal`，状态干净，显式 `end` 冗余。EVM 不提供交易后回调，Hook 无法、且无需在单账户省略 `end` 的交易上拒绝（无资金损失、无跨交易权限残留）。
+- 约束（模式适用范围）：principal 作为动态费 per-trader 键的约束只作用于动态费率模式池；静态费率模式池不计算任何 per-trader 动态费状态（费率选择见 INV-29），但 session/principal 生命周期与 Hook 校验本身不变。`[目标规范]`
 
 ### INV-24 YT Flash Swap 结算不变量 `[代码已证]`
 
@@ -257,7 +260,7 @@ settlementUAsset >= previewPTToUAsset(PT.totalSupply())
 - 约束（unlock context hash 一次性消费与重入保护）：`unlock` 前以 transient storage 写入无动态 `hookData` 的 context hash（context 仅含 action、payer、recipient、verse/tokens、amount/limit/price limit、referrer 等执行字段，不含 `RouterBalances`）。callback 只接受 PoolManager，验证原始 data hash 后立即清零，再 decode 或外调，保证 one-shot 一次性消费。用户入口具有重入保护；外部 callback、token 操作与 Splitter 操作都不能重入另一笔用户交易。
 - 约束（构造期 PoolManager 对角不变量）：构造成功前，Router 在零地址检查之后、读取 `hook_.poolManager()` 并进行 manager 对角比较之前，必须按 `manager_`、`hook_`、`splitter_` 顺序确认三个 immutable executable dependency 均有 deployed code；`manager_`、`hook_`、`splitter_` 分别无 code 时回滚命名错误 `PoolManagerCodeNotReady`、`HookCodeNotReady`、`SplitterCodeNotReady`。随后 Router 构造器必须校验 immutable `manager_` 与 Hook 的 immutable `poolManager`（经 `SafeCallback`/`ImmutableState`）相同，不满足回滚命名错误 `RouterPoolManagerMismatch`。`SafeCallback(manager_)` 在构造器 body 前已绑定 manager immutable，因此上述 body 内检查不是发生在该绑定之前，而是确保部署成功前完成 code-ready 校验、读取 getter 与对角比较。否则 Router 会在自身 manager 上 `unlock`→`swap`，该 manager 回调 `key.hooks = address(hook)`，而 Hook 的 `onlyPoolManager` 只接受自身 manager，使两条 YT Flash Swap 入口永久回滚（`NotPoolManager` 或先 `PoolNotInitialized`），且 manager immutable 不可恢复。镜像代码库对 facet/upgrade/lens 同对角的处理。
 - 价值：保证 YT Flash Swap 不引入第二个 AMM、不重复收费、不消费 Router 自有余额，且所有失败路径（capacity 不足、价格限制、partial fill、恶意 callback、token/Splitter 重入、int128/uint256 边界、过期 deadline、principal/dependency 失配、非法成本/债务、minPOLOut/maxPOLIn 违反、baseline/allowance 未恢复）都原子回滚，用户不会因失败交易被保留预拉资产。
-- 去重关系：本条与 INV-22（普通动态 Swap 一次选费/四路径）共享「真实 BalanceDelta 是唯一结算依据」「一次选费」语义——YT Flash Swap 的底层 PT/POL 腿就是一次普通动态 swap，INV-22 的费率/容量/价格限制规则完全适用，本条只在其之上叠加 split/merge flash 结算与 baseline/allowance/principal/dependency 的额外约束，不重复普通 swap 规则。与 INV-23（Smart EOA transient session）共享 active session principal 语义——本条要求 Router 入口前 principal==msg.sender，不改变 session 生命周期。
+- 去重关系：本条与 INV-22（普通动态 Swap 一次选费/四路径）共享「真实 BalanceDelta 是唯一结算依据」「一次选费」语义——YT Flash Swap 的底层 PT/POL 腿就是一次普通 swap（当前为动态费率池；INV-29 落地后该池为静态费率模式），INV-22 的费率/容量/价格限制规则按池费率模式适用，本条只在其之上叠加 split/merge flash 结算与 baseline/allowance/principal/dependency 的额外约束，不重复普通 swap 规则。与 INV-23（Smart EOA transient session）共享 active session principal 语义——本条要求 Router 入口前 principal==msg.sender，不改变 session 生命周期。
 - 主要锚点：`src/swap/MemeverseYTFlashSwapRouter.sol::swapPOLForExactYT`、`::swapExactYTForPOL`、`::unlockCallback`、`::_executeBuy`、`::_executeSell`（买入 split/PT settle/baseline 与卖出 merge/POL settle/baseline），`src/swap/interfaces/IMemeverseYTFlashSwapRouter.sol`（两入口、`YTFlashSwapPOLForYT`/`YTFlashSwapYTForPOL` 事件、错误集合），`src/swap/MemeverseUniswapHookUpgradeable.sol::activeAccountSessionPrincipal`（只读 transient getter），`src/swap/interfaces/IMemeverseUniswapHook.sol::activeAccountSessionPrincipal`，`src/polend/POLSplitterUpgradeable.sol::split`、`::merge`（既有生命周期/PT-backing 唯一真源）。
 
 ### INV-25 OFT compose 兜底结算单一解析与记账一致性 `[代码已证]`
@@ -290,6 +293,18 @@ settlementUAsset >= previewPTToUAsset(PT.totalSupply())
 - 约束：在 Locked 期间主池 k 只增不减（launcher 赎回 Unlocked-only，第三方仅能移除自有仓位，v4 捐赠只增不减）且 swap 费用方向只降低卖方回灌净额的前提下，主池 memecoin 库存恒不超过 bootstrap 水平，并蕴含主池 uAsset 库存不低于 bootstrap 水平——托管 memecoin 回卖至多使库存回到 bootstrap 边界（等式而非击穿）。PT backing ratio 记录的恰是 bootstrap 时刻每 LP 的实际执行 uAsset 额（INV-19），因此 `POLSplitterUpgradeable.sol::settle` 的 PT 覆盖率检查（`settlementUAsset < _ptReservedUAsset` 即 revert `InvalidClaim`）不可能被单纯的市场交易推破，缺口只在整数舍入量级，由 INV-13 settlement dust reserve 有界覆盖。同一供给上限也把结算路径的主池 unwrap 前腿（`POLRedeemLib.sol::redeemAndMeasure` 固定 0,0，经 `_redeemCore` 执行；用户侧 unwrap 由 caller 自带 min，废弃 3 参路径在 `unwrap==true` 时 revert `SlippageProtectionRequired`（LP 转移不受影响））的三明治暴露钉在 bootstrap 锚点之内，与 INV-07A 对辅助池三池的裁决互补。`[代码已证]`
 - 价值：把「主池 uAsset 库存存在结构性下限」的供给侧论证收口为单一事实源，防止把 settle 覆盖率检查误读为可被市场价格单向触发的活性缺陷（可卖出弹药对应的 uAsset 已在池内或需付费买入），并界定主池 unwrap 零滑点取舍的真实暴露面。
 - 主要锚点：`src/token/Memecoin.sol::mint`、`src/verse/MemeverseLiquidityImpl.sol::_createMainBootstrapPool`、`src/verse/MemeverseLiquidityImpl.sol::_settlePreorder`、`src/verse/MemeverseSettlementImpl.sol::claimUnlockedPreorderMemecoin`、`src/polend/POLRedeemLib.sol::redeemAndMeasure`、`src/polend/POLSplitterUpgradeable.sol::settle`、`src/polend/POLSplitterUpgradeable.sol::recordPTBackingRatio`
+
+### INV-29 池费率模式建池定型与静态池费率不变量 `[目标规范]`
+
+约束三个辅助池（`POL/uAsset`、`PT/uAsset`、`PT/POL`）的静态费率模式与每池费率模式的定型不可变性。当前实现尚未落地本条（建池 mode 参数与三入口静态门为规格先行），落地后随代码与测试升级为 `[代码已证]`。
+
+- 约束（mode 建池定型且不可变）：`createPoolAndAddLiquidity(..., bool disableDynamicFee)`（launcher-only）末位参数经 `MemeverseUniswapHookUpgradeable::authorizePoolInitialization` 携带一次性授权，由 `SwapFacet.sol::beforeInitializeLogic` 在建池交易内原子落盘 `poolDynamicFeeDisabled[poolId]`，并随 `PoolInitialized` 事件 `dynamicFeeDisabled` 参数回显；无 setter，mode 自建池起不可变。PoolKey 仍固定 `DYNAMIC_FEE_FLAG`（与 INV-08 正交）。可经 hook 只读 view `MemeverseUniswapHookUpgradeable::poolDynamicFeeDisabled(poolId)` 直读。
+- 约束（bootstrap 模式分配）：Launcher bootstrap 建立的四个池中，主池 `memecoin/uAsset` 以 `disableDynamicFee=false` 创建（动态费率模式），三个辅助池 `POL/uAsset`、`PT/uAsset`、`PT/POL` 以 `true` 创建（静态费率模式）。
+- 约束（静态池费率等式）：静态费率模式池任一 swap（含 quote/preview）费率恒等于 `max(DynamicFeeMath.quoteLaunchFeeBps(defaultLaunchFeeConfig, poolLaunchTimestamp[poolId]), FEE_BASE_BPS)`；launch 衰减窗口结束后即 `max(FEE_BASE_BPS, 当前 defaultLaunchFeeConfig.minFeeBps)`——`minFeeBps` 是 owner 实时可改的全局配置、对已建池实时生效（含已度过窗口的池），默认配置下即 100 bps。不可变的是费率模式，不是费率数值。全部动态分量（adverse per-address、volatility per-pool、short per-pool，含 adverse 的 per-address batch 放大）关闭。
+- 约束（三入口同门短路）：`DynamicFeeFacet.sol::prepareSwapFee`、`::quote`、`::updateAfterSwap` 三个入口对静态费率模式池共享同一静态门：`prepareSwapFee` 与 `quote` 返回同一静态费率（preview == 执行，三个动态分量为 0），并跳过 volatility anchor 刷新与 per-address batch 读取；`updateAfterSwap` 对静态池零状态写入（`dynamicFeeState` / `addressBatchState` 保持原值）。
+- 价值：辅助池移除操纵惩罚后仍保有 launch 衰减期下限与确定性费率；preview 与执行恒收敛；mode 不可变消除运行期费率模式漂移面。
+- 去重关系：与 INV-22 按池费率模式互补——INV-22 的动态费选择约束限定动态费率模式池，本条约束静态费率模式池；INV-22 的四路径结算、币种归属、delta 与容量约束对两种模式同样适用。与 INV-08 正交（池 key 层 flag 不变）。与 INV-23 互补（静态池无 per-trader 动态费状态）。静态池的 65/35 LP/protocol 分账与返佣仍遵循 INV-20。
+- 主要锚点：`src/swap/interfaces/IMemeverseHookStorage.sol::poolDynamicFeeDisabled`、`::PoolInitializationAuth`，`src/swap/MemeverseSwapRouter.sol::createPoolAndAddLiquidity`，`src/swap/MemeverseUniswapHookUpgradeable.sol::authorizePoolInitialization`、`::poolDynamicFeeDisabled`，`src/swap/SwapFacet.sol::beforeInitializeLogic`，`src/swap/DynamicFeeFacet.sol::prepareSwapFee`、`::quote`、`::updateAfterSwap`，`src/swap/libraries/DynamicFeeMath.sol::quoteLaunchFeeBps`、`::FEE_BASE_BPS`，`src/verse/MemeverseLiquidityImpl.sol::deployBootstrapLiquidity`
 
 ## 3. 确定性边界
 

@@ -13,7 +13,7 @@
 
 ## 1. 总体交易执行流
 
-Router 调用 PoolManager、PoolManager 回调 Hook 的入口顺序，以及图中普通动态 Swap 的一次选费与最终用户 delta 结算，均为当前实现事实。`[代码已证]`
+Router 调用 PoolManager、PoolManager 回调 Hook 的入口顺序，以及图中普通动态 Swap 的一次选费与最终用户 delta 结算，均为当前实现事实。`[代码已证]` 图中选费入口的静态模式分支（见 §1.1 池费率模式门）为 `[目标规范]`：每池费率模式尚未落地，落地后生效。
 
 ### 1.0 Smart EOA transient session 交易流 `[代码已证]`
 
@@ -46,8 +46,11 @@ flowchart TD
     B2 -- 是 --> BY[revert InvalidRecipient]
     B2 -- 否 --> D[调用 PoolManager.swap]
     D --> E[Hook.beforeSwap]
-    E --> F[按原始用户请求一次选择动态费]
-    F --> G[PoolManager 完成 swap]
+    E --> F{"poolDynamicFeeDisabled[poolId] 为 true?"}
+    F -- "true（静态费率模式池）" --> F1["静态费率 = max(FEE_BASE_BPS, launchFeeBps(t))，跳过全部动态分量与动态状态读写"]
+    F -- "false（动态费率模式池）" --> F2[按原始用户请求一次选择动态费]
+    F1 --> G[PoolManager 完成 swap]
+    F2 --> G[PoolManager 完成 swap]
     G --> H[Hook.afterSwap]
     H --> I[Router 做 minOut / maxIn 校验]
     I --> K[返回 BalanceDelta]
@@ -64,6 +67,8 @@ flowchart TD
 > **非规范流程摘要。** 精确的一次选费、四路径、raw `sqrtPriceLimitX96`、全范围容量、核心/最终用户 delta 与拒绝规则均以 [uniswap-v4.md §3.1–§3.2](uniswap-v4.md) 为唯一 canonical；本节与其发生任何不一致时，以该 canonical 为准。
 
 对流程读者而言，`beforeSwap` 在普通动态路径开始时准备本笔 swap 的费用与核心执行上下文；PoolManager 完成核心 swap 后将实际核心 delta 交给 `afterSwap` 进行后续结算；Hook 调整后的最终用户 delta 返回 Router，由 Router 完成用户侧预算检查并返回结果。固定 fee 与 preorder settlement 不复用此普通动态流程。
+
+**池费率模式门 `[目标规范]`**：`beforeSwap` 的选费入口（`DynamicFeeFacet.sol::prepareSwapFee`）首先读取建池时落盘的每池费率模式 `poolDynamicFeeDisabled[poolId]`。动态费率模式池（主池 `memecoin/uAsset`）按上图一次动态选费；静态费率模式池（三个辅助池 `POL/uAsset`、`PT/uAsset`、`PT/POL`）在入口短路，直接返回静态费率 `max(FEE_BASE_BPS, launchFeeBps(t))`，跳过全部动态分量（adverse per-address、volatility、short）与动态状态读写（volatility anchor 刷新、`addressBatchState` 累积、`updateAfterSwap` 写入）；`DynamicFeeFacet.sol::quote` 与执行同门收敛，保证 preview == 执行。模式由建池参数 `disableDynamicFee`（`MemeverseSwapRouter.sol::createPoolAndAddLiquidity`，launcher-only）一次定型：建池交易内经 `MemeverseUniswapHookUpgradeable.sol::authorizePoolInitialization` 携带授权、`SwapFacet.sol::beforeInitializeLogic` 落盘，无 setter、建池后不可变。
 
 ### 1.2 返佣资金流（Referral Rebate）
 
@@ -146,15 +151,16 @@ sequenceDiagram
 flowchart TD
     A[PoolInitialized] --> B[记录 poolLaunchTimestamp]
     B --> C{当前时间是否仍在 decayDurationSeconds 内?}
-    C -- 是 --> D[使用 launch fee floor 约束]
-    C -- 否 --> E[回到正常动态费 / 最小费逻辑]
+    C -- 是 --> D[动态模式池：launch fee floor 约束动态费结果<br/>静态模式池：launch fee 即唯一费率]
+    C -- 否 --> E[动态模式池：回到正常动态费 / 最小费逻辑<br/>静态模式池：恒 max(FEE_BASE_BPS, 当前 minFeeBps)]
 ```
 
 说明：
 
 - 新池初始化后会记录 `poolLaunchTimestamp`。
 - 在衰减窗口内，fee 从 `startFeeBps` 逐步下降到 `minFeeBps`。
-- 窗口结束后，回到常规动态费与最小费逻辑。
+- 动态费率模式池（主池）窗口结束后回到常规动态费与最小费逻辑。
+- 静态费率模式池（三个辅助池，建池参数 `disableDynamicFee=true` 定型）把窗口内的 launch fee 作为唯一费率：`fee = max(launchFeeBps(t), FEE_BASE_BPS)`；窗口结束后恒为 `max(FEE_BASE_BPS, 当前 defaultLaunchFeeConfig.minFeeBps)`（默认配置下即 100 bps），全部动态分量关闭。`[目标规范]`（mode 参数尚未落地）
 
 ---
 

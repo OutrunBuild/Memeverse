@@ -115,4 +115,14 @@ contract DynamicFeeFacetMinRouter layout at erc7201("outrun.storage.MemeverseUni
     function seedDefaultLaunchFeeConfig(IDynamicFeeFacet.LaunchFeeConfig memory config) external {
         _memeverseUniswapHookStorage.defaultLaunchFeeConfig = config;
     }
+
+    /// @notice Seeds the per-pool launch timestamp read by the launch-decay fee floor.
+    function seedPoolLaunchTimestamp(PoolId poolId, uint40 ts) external {
+        _memeverseUniswapHookStorage.poolLaunchTimestamp[poolId] = ts;
+    }
+
+    /// @notice Seeds the per-pool static-fee-mode flag (`baseFeeOnly` pools bypass every dynamic component).
+    function seedPoolDynamicFeeDisabled(PoolId poolId, bool disabled) external {
+        _memeverseUniswapHookStorage.poolDynamicFeeDisabled[poolId] = disabled;
+    }
 }

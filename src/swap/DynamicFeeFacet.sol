@@ -3,6 +3,7 @@ pragma solidity ^0.8.35;
 
 import {FullMath} from "@uniswap/v4-core/src/libraries/FullMath.sol";
 import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
+import {PoolId} from "@uniswap/v4-core/src/types/PoolId.sol";
 import {ImmutableState} from "@uniswap/v4-periphery/src/base/ImmutableState.sol";
 
 import {FacetGuard} from "./FacetGuard.sol";
@@ -51,6 +52,11 @@ contract DynamicFeeFacet layout at erc7201("outrun.storage.MemeverseUniswapHook"
         onlyViaRouter
         returns (uint256 feeBps)
     {
+        // Static-mode pool: the fee is the launch-decay floor over the base fee. Every dynamic component
+        // AND every dynamic-state access (including the volatility anchor refresh below) is bypassed.
+        if (_memeverseUniswapHookStorage.poolDynamicFeeDisabled[params.poolId]) {
+            return _staticFeeBps(params.poolId);
+        }
         DynamicFeeState storage stored = _memeverseUniswapHookStorage.dynamicFeeState[params.poolId];
         DynamicFeeMath.refreshVolatilityAnchorAndCarry(stored, params.preSqrtPriceX96);
         (DynamicFeeMath.DynamicFeeQuote memory fee,) = _selectDynamicFee(stored, params);
@@ -64,6 +70,9 @@ contract DynamicFeeFacet layout at erc7201("outrun.storage.MemeverseUniswapHook"
     ///      coupling.
     function updateAfterSwap(UpdateAfterSwapParams calldata params) external override onlyViaRouter {
         if (params.preSqrtPriceX96 == 0) return;
+        // Static-mode pools never accrue realized dynamic-fee state (batch, short impact, EWVWAP,
+        // volatility), so the whole realized-state write path is skipped for their whole lifetime.
+        if (_memeverseUniswapHookStorage.poolDynamicFeeDisabled[params.poolId]) return;
 
         uint256 pifPpm = FeeMath.priceMovePpmCapped(params.preSqrtPriceX96, params.postSqrtPriceX96);
         DynamicFeeState storage state = _memeverseUniswapHookStorage.dynamicFeeState[params.poolId];
@@ -125,14 +134,20 @@ contract DynamicFeeFacet layout at erc7201("outrun.storage.MemeverseUniswapHook"
         onlyViaRouter
         returns (PreparedSwapFee memory result)
     {
-        DynamicFeeState memory state = _memeverseUniswapHookStorage.dynamicFeeState[params.poolId];
-        // Refresh volatility anchor/carry via the shared plan so preview matches execution exactly.
-        if (state.volAnchorSqrtPriceX96 == 0) state.volAnchorSqrtPriceX96 = params.preSqrtPriceX96;
-        (bool shouldRefresh, uint24 refreshedCarry) =
-            DynamicFeeMath.volatilityRefreshPlan(state.volLastMoveTs, state.volDeviationAccumulator);
-        if (shouldRefresh) {
-            (state.volAnchorSqrtPriceX96, state.volCarryAccumulator, state.volDeviationAccumulator) =
-                DynamicFeeMath.volatilityRefreshApply(params.preSqrtPriceX96, refreshedCarry);
+        // Static-mode pools skip the dynamic-fee state copy, the volatility refresh, and dynamic fee
+        // selection entirely — only the launch-decay floor feeds the fee word below.
+        bool baseFeeOnly = _memeverseUniswapHookStorage.poolDynamicFeeDisabled[params.poolId];
+        DynamicFeeState memory state;
+        if (!baseFeeOnly) {
+            state = _memeverseUniswapHookStorage.dynamicFeeState[params.poolId];
+            // Refresh volatility anchor/carry via the shared plan so preview matches execution exactly.
+            if (state.volAnchorSqrtPriceX96 == 0) state.volAnchorSqrtPriceX96 = params.preSqrtPriceX96;
+            (bool shouldRefresh, uint24 refreshedCarry) =
+                DynamicFeeMath.volatilityRefreshPlan(state.volLastMoveTs, state.volDeviationAccumulator);
+            if (shouldRefresh) {
+                (state.volAnchorSqrtPriceX96, state.volCarryAccumulator, state.volDeviationAccumulator) =
+                    DynamicFeeMath.volatilityRefreshApply(params.preSqrtPriceX96, refreshedCarry);
+            }
         }
 
         OrdinarySwapMath.CapacityResult memory capacity;
@@ -142,8 +157,16 @@ contract DynamicFeeFacet layout at erc7201("outrun.storage.MemeverseUniswapHook"
             );
         }
 
-        (DynamicFeeMath.DynamicFeeQuote memory selectedFee, OrdinarySwapMath.CurveResult memory originalCurve) =
-            _selectDynamicFee(state, params);
+        DynamicFeeMath.DynamicFeeQuote memory selectedFee;
+        OrdinarySwapMath.CurveResult memory originalCurve;
+        if (baseFeeOnly) {
+            selectedFee.feeBps = _staticFeeBps(params.poolId);
+            originalCurve = OrdinarySwapMath.calculateOriginalRequestCurve(
+                params.liquidity, params.preSqrtPriceX96, params.zeroForOne, params.amountSpecified
+            );
+        } else {
+            (selectedFee, originalCurve) = _selectDynamicFee(state, params);
+        }
         _copySelectedFee(result, selectedFee);
         if (params.amountSpecified == 0) return result;
 
@@ -167,6 +190,17 @@ contract DynamicFeeFacet layout at erc7201("outrun.storage.MemeverseUniswapHook"
         result.estimatedInputAmount = finalSettlement.userInput;
         result.estimatedOutputAmount = finalSettlement.userNetOutput;
         result.estimatedGrossOutputAmount = finalCurve.coreGrossOutput;
+    }
+
+    /// @dev Static-mode fee: the launch-decay floor over the base fee; every dynamic component is bypassed.
+    ///      Shared by `prepareSwapFee` and `quote` so the preview and the executed swap select the
+    ///      identical fee word for a static-mode pool.
+    function _staticFeeBps(PoolId poolId) internal view returns (uint256 feeBps) {
+        uint256 launchFeeBps = DynamicFeeMath.quoteLaunchFeeBps(
+            _memeverseUniswapHookStorage.defaultLaunchFeeConfig,
+            _memeverseUniswapHookStorage.poolLaunchTimestamp[poolId]
+        );
+        feeBps = launchFeeBps > DynamicFeeMath.FEE_BASE_BPS ? launchFeeBps : DynamicFeeMath.FEE_BASE_BPS;
     }
 
     /// @dev Computes the original request curve once, then selects the fee from that unmodified curve.

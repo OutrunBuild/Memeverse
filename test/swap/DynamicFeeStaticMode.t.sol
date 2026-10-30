@@ -73,11 +73,13 @@ contract DynamicFeeStaticModeTest is Test {
 
     /// @notice Preview == execution: `quote.feeBps` equals `prepareSwapFee`, the three dynamic components
     ///         stay zero, and the amount geometry still runs on the static fee word.
-    /// @dev Seeding realized state (`volDeviationAccumulator = 1000`) makes the zero-component asserts
-    ///      gate-discriminating: on an ungated path the seeded accumulator would surface a non-zero
-    ///      volatility part, so zeros here prove the static gate fired instead of merely locking values.
+    /// @dev Seeds realized state with a fresh volatility timestamp plus `volDeviationAccumulator = 1000`,
+    ///      which makes the zero-component asserts gate-discriminating: an ungated dynamic path would
+    ///      skip the anchor refresh (fresh ts is inside the 10s filter period, so the seeded accumulator
+    ///      is not reset) and surface a non-zero volatility part (~1 bps). Zeros here therefore prove
+    ///      the static gate fired instead of merely locking values.
     function testQuoteStaticPoolMatchesPrepare() external {
-        minRouter.seedDynamicFeeState(POOL_ID, _seededState());
+        minRouter.seedDynamicFeeState(POOL_ID, _freshQuoteSeedState());
         IDynamicFeeFacet.PreparedSwapFee memory q = minRouter.quote(_adverseParams(TRADER));
         assertEq(q.feeBps, minRouter.prepareSwapFee(_adverseParams(TRADER)), "quote/prepare converge");
         assertEq(q.adverseImpactPartBps, 0, "adverse part zero");
@@ -126,6 +128,17 @@ contract DynamicFeeStaticModeTest is Test {
             protocolFeeOnInput: true,
             sqrtPriceLimitX96: TickMath.MIN_SQRT_PRICE + 1
         });
+    }
+
+    /// @dev Quote-specific seed: identical to `_seededState` except `volLastMoveTs` is fresh (inside the
+    ///      10s volatility filter period), so an ungated quote path skips the anchor refresh and the
+    ///      seeded `volDeviationAccumulator = 1000` survives into fee selection as a non-zero volatility
+    ///      part. The shared `_seededState` timestamp is intentionally stale (past the 60s decay window)
+    ///      for the state-preservation tests, but a stale seed would be refreshed to a zero accumulator
+    ///      before selection and destroy the discrimination.
+    function _freshQuoteSeedState() internal view returns (IDynamicFeeFacet.DynamicFeeState memory state) {
+        state = _seededState();
+        state.volLastMoveTs = uint40(block.timestamp);
     }
 
     /// @dev Non-zero realized state with a stale anchor (`SQRT_PRICE_UP` != `params.preSqrtPriceX96`) and

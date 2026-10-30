@@ -237,8 +237,9 @@ contract MemeverseLauncherSwapIntegrationTest is Test, MemeverseLauncherTestHelp
     ///         pool keeps the dynamic fee mode.
     /// @dev `_lockVerseWithLiquidity` creates every pool through the launcher's own bootstrap router
     ///      calls, so the per-pool flags trace exactly to the launcher's fee-mode arguments. Past the
-    ///      launch-decay window the static PT/POL pool must quote the base-fee floor of 100 bps, which
-    ///      exercises the static-fee mode end to end on the fee word execution would select.
+    ///      launch-decay window the static PT/POL pool must quote the static-fee floor
+    ///      `max(minFeeBps, base fee)` derived from the hook's live launch-fee config, which exercises
+    ///      the static-fee mode end to end on the fee word execution would select.
     function testBootstrapMarksAuxiliaryPoolsStaticFee_MainPoolStaysDynamic() external {
         IMemeverseLauncher.Memeverse memory verse = _lockVerseWithLiquidity();
 
@@ -259,13 +260,15 @@ contract MemeverseLauncherSwapIntegrationTest is Test, MemeverseLauncherTestHelp
             "PT/POL pool is static-fee"
         );
 
-        // Post-decay the static-fee floor is max(minFeeBps, base fee) = 100 bps under the default config.
-        (,, uint32 decayDurationSeconds) = hook.defaultLaunchFeeConfig();
+        // Post-decay the static-fee floor is max(minFeeBps, base fee); derive the expectation from the
+        // hook's live config instead of hardcoding the default values.
+        (, uint24 minFeeBps, uint32 decayDurationSeconds) = hook.defaultLaunchFeeConfig();
         vm.warp(block.timestamp + decayDurationSeconds + 1);
+        uint256 expectedPostDecayFeeBps = minFeeBps > 100 ? minFeeBps : 100;
         assertEq(
             _quoteSwapFeeBps(router.getHookPoolKey(address(pt), verse.pol).toId()),
-            100,
-            "PT/POL static pool quotes the 100 bps base fee post-decay"
+            expectedPostDecayFeeBps,
+            "PT/POL static pool quotes the post-decay static-fee floor"
         );
     }
 

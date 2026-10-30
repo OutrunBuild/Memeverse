@@ -88,7 +88,7 @@
 
 | 事件 | 触发模块 | 触发时机 | 用途 |
 | --- | --- | --- | --- |
-| `PoolInitialized(PoolId indexed poolId, address indexed liquidityToken, Currency indexed currency0, Currency currency1, bool dynamicFeeDisabled)` | `MemeverseUniswapHookUpgradeable` | 池初始化 | poolId 与 LP token 建档；末位 `dynamicFeeDisabled` 回显建池时一次定型的每池费率模式（`true` = 静态费率池：费率恒为 `max(FEE_BASE_BPS, launchFeeBps(t))`，动态分量关闭；`false` = 动态费率池），可与 hook 只读 view `MemeverseUniswapHookUpgradeable::poolDynamicFeeDisabled(poolId)` 互校。参数追加为 `[目标规范]`（当前实现尚未带该参数；`PoolInitializationAuthorized` 事件保持不变） |
+| `PoolInitialized(PoolId indexed poolId, address indexed liquidityToken, Currency indexed currency0, Currency currency1, bool dynamicFeeDisabled)` | `MemeverseUniswapHookUpgradeable` | 池初始化 | poolId 与 LP token 建档；末位 `dynamicFeeDisabled` 回显建池时一次定型的每池费率模式（`true` = 静态费率池：费率恒为 `max(FEE_BASE_BPS, launchFeeBps(t))`，动态分量关闭；`false` = 动态费率池），可与 hook 只读 view `MemeverseUniswapHookUpgradeable::poolDynamicFeeDisabled(poolId)` 互校。`dynamicFeeDisabled` 参数已随实现落地（`PoolInitializationAuthorized` 事件保持不变） |
 | `LiquidityAdded(PoolId indexed poolId, address indexed provider, address indexed to, uint128 liquidity, uint256 amount0, uint256 amount1)` | `MemeverseUniswapHookUpgradeable` | Core 加减池 | LP 头寸变动 |
 | `LiquidityRemoved(PoolId indexed poolId, address indexed provider, uint128 liquidity, uint256 amount0, uint256 amount1)` | `MemeverseUniswapHookUpgradeable` | Core 加减池 | LP 头寸变动 |
 | `LPFeeCollected(PoolId indexed poolId, Currency indexed currency, uint256 amount, uint256 feePerShare)` | `MemeverseUniswapHookUpgradeable` | fee 归集时 | LP 每份额费用累计跟踪。可按 pool/currency 直接 filter |

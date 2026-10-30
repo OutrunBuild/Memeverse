@@ -151,7 +151,7 @@ Preorder settlement 的当前实现不使用 transient state 路由。`Settlemen
 
 1. **`beforeSwap` 阶段**：
    - 从 `PoolManager.getSlot0` 获取 `preSqrtPriceX96`。
-   - 经 SwapFacet internal delegatecall `DynamicFeeFacet::prepareSwapFee` 计算动态费率（与 §1.3 一致；内部处理波动率锚定刷新）。执行热路径只返回 `feeBps`；`SwapFacet` 用该值调用 `OrdinarySwapMath` 得到四路径的核心目标。完整 11-word `PreparedSwapFee` 仅保留给 `DynamicFeeFacet::quote` / Lens 路径。`PrepareSwapFeeParams` 仅携带结算输入；`DynamicFeeFacet` 从共享 ERC7201 storage 读取 `defaultLaunchFeeConfig` 与 `poolLaunchTimestamp[poolId]`，`SwapFacet` / `quoteSwapFeeWithContext` 调用方不传 launch 配置。
+   - 经 SwapFacet internal delegatecall `DynamicFeeFacet::prepareSwapFee` 计算动态费率（与 §1.3 一致；动态费率模式池内部处理波动率锚定刷新；静态费率模式池在入口短路返回 `max(FEE_BASE_BPS, launchFeeBps(t))`，跳过锚定刷新与全部动态状态读写）。执行热路径只返回 `feeBps`；`SwapFacet` 用该值调用 `OrdinarySwapMath` 得到四路径的核心目标。完整 11-word `PreparedSwapFee` 仅保留给 `DynamicFeeFacet::quote` / Lens 路径。`PrepareSwapFeeParams` 仅携带结算输入；`DynamicFeeFacet` 从共享 ERC7201 storage 读取 `defaultLaunchFeeConfig` 与 `poolLaunchTimestamp[poolId]`，`SwapFacet` / `quoteSwapFeeWithContext` 调用方不传 launch 配置。
    - 调用 `MemeverseTransientState.pushSwapContext(poolId, principal, encodedFeeBps, preSqrtPriceX96, coreTarget)`，将编码费率/协议费币腿、事前价格、变换后的核心目标与 active session principal 推入 transient 栈。
    - 对 exact-input 方向立即收取 input 侧费用（LP fee 和 protocol fee）。
 
@@ -159,7 +159,7 @@ Preorder settlement 的当前实现不使用 transient state 路由。`Settlemen
 
 3. **`afterSwap` 阶段**：
    - 通过 `MemeverseTransientState.consumeCurrentSwapContext(poolId)` 弹出 transient 栈，获取四字段 `SwapContext`（编码费率/协议费币腿、`preSqrtPriceX96`、`coreTarget`、`principal`）。仅当 principal 非零时视为命中——此时仅减少 depth（不清字段，由下次 push 覆盖与 transient 交易结束清除保证无残留）；zero context（principal 为零或 depth 为 0）回退 `AccountSessionContextMissing`。重新推导的目标必须与储存值一致。
-   - 经 SwapFacet internal delegatecall `DynamicFeeFacet.updateAfterSwap(...)`（与 §1.3 一致），传入 preSqrtPriceX96 与 post-swap 价格对比，更新 EWVWAP 和冲击状态。
+   - 经 SwapFacet internal delegatecall `DynamicFeeFacet.updateAfterSwap(...)`（与 §1.3 一致），传入 preSqrtPriceX96 与 post-swap 价格对比，更新 EWVWAP 和冲击状态（静态费率模式池零状态写入）。
    - 将 feeBps 拆分为 LP fee bps 和 protocol fee bps。
    - 对 exact-output 方向，基于实际成交金额收取 input 侧 LP fee 和 protocol fee；对 exact-input + output 侧 protocol fee 的场景，从实际 output 中扣除 protocol fee。
    - 当前实现中，Preorder settlement 的 hook self-call 不进入上述 `beforeSwap` / `afterSwap` 流程；其 callback 类型由 unlock payload 显式选择，费用与动态状态更新由 `SettlementFacet` 自己完成。非 self-call 的重入 swap 仍完整执行本流程。`[代码已证]`

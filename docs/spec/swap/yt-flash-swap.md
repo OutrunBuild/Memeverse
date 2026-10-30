@@ -2,7 +2,7 @@
 
 本文档是 YT Flash Swap 的 canonical spec（产品真相层）。它在产品规则层面定义：新增独立 Router 复用既有 PT/POL Uniswap v4 池，在不建立第二个 AMM 的前提下把 POL 与 YT 互换。普通 PT/POL swap 的唯一 canonical 是 [uniswap-v4.md §3.1–§3.2](uniswap-v4.md)，本文不重述其费率/容量/价格限制规则。
 
-标签约定：`[代码已证]` = 当前代码可直接验证；`[目标规范]` = 已批准的目标行为，当前代码尚未落地。本文主体已由 `src/swap/MemeverseYTFlashSwapRouter.sol`、接口、Hook `activeAccountSessionPrincipal()` getter 与单元/集成/invariant 测试落地，统一标 `[代码已证]`；PT/POL 池静态费率模式相关条目标 `[目标规范]`。
+标签约定：`[代码已证]` = 当前代码可直接验证；`[目标规范]` = 已批准的目标行为，当前代码尚未落地。本文主体已由 `src/swap/MemeverseYTFlashSwapRouter.sol`、接口、Hook `activeAccountSessionPrincipal()` getter 与单元/集成/invariant 测试落地，统一标 `[代码已证]`；PT/POL 池静态费率模式相关条目亦已随建池 mode 落盘与三入口静态门实现落地，同为 `[代码已证]`。
 
 ## 1. 目标与边界
 
@@ -92,7 +92,7 @@ swapExactYTForPOL(verseId, exactYTIn, minPOLOut, sqrtPriceLimitX96, recipient, d
 R_s(y) = \text{在状态 }s\text{ 中，普通 exact-input }y\ \mathrm{PT}\rightarrow\mathrm{POL}\text{ 的最终净 POL 输出}
 \]
 
-该值已经包含同普通 PT/POL swap 一致的费率、protocol fee 币腿、referral、容量和价格限制。PT/POL 池为静态费率模式（建池参数 `disableDynamicFee=true` 定型）：费率恒为 `max(launchFeeBps(t), FEE_BASE_BPS)`，全部动态分量关闭（`[目标规范]`，mode 参数尚未落地）。
+该值已经包含同普通 PT/POL swap 一致的费率、protocol fee 币腿、referral、容量和价格限制。PT/POL 池为静态费率模式（建池参数 `disableDynamicFee=true` 定型）：费率恒为 `max(launchFeeBps(t), FEE_BASE_BPS)`，全部动态分量关闭（`[代码已证]`）。
 
 买入一单位批量 \(y\) YT 的实际 POL 成本为：
 
@@ -114,7 +114,7 @@ C_s(y) = y - R_s(y)
 Q_s(y) = \text{在状态 }s\text{ 中，普通 exact-output }\mathrm{POL}\rightarrow y\ \mathrm{PT}\text{ 的最终净 POL 输入}
 \]
 
-该值包含同普通 PT/POL swap 一致的费率（PT/POL 池为静态费率模式：`max(launchFeeBps(t), FEE_BASE_BPS)`，`[目标规范]`）、protocol fee 币腿、referral、容量和价格限制。卖出的净 POL 输出为：
+该值包含同普通 PT/POL swap 一致的费率（PT/POL 池为静态费率模式：`max(launchFeeBps(t), FEE_BASE_BPS)`，`[代码已证]`）、protocol fee 币腿、referral、容量和价格限制。卖出的净 POL 输出为：
 
 \[
 O_s(y) = y - Q_s(y)
@@ -351,14 +351,14 @@ canonical POL、PT、YT 均为 18-decimal ERC20，所有数值均使用 raw unit
 
 每笔 YT Flash Swap 只执行一次真实的普通 PT/POL swap。因此它天然复用普通 swap 的完整规则：
 
-- 池费率（PT/POL 池为静态费率模式：`max(launchFeeBps(t), FEE_BASE_BPS)`，全部动态分量关闭，`[目标规范]`）；
+- 池费率（PT/POL 池为静态费率模式：`max(launchFeeBps(t), FEE_BASE_BPS)`，全部动态分量关闭，`[代码已证]`）；
 - 65% LP / 35% protocol fee 分配；
 - protocol fee 的币种腿；
 - referral；
 - capacity；
 - `sqrtPriceLimitX96`；
 - account session、lifecycle lock 与 Hook 的现有校验；
-- 动态状态更新语义与对应普通 swap 一致（静态费率模式池无任何动态状态读写，`[目标规范]`）。
+- 动态状态更新语义与对应普通 swap 一致（静态费率模式池无任何动态状态读写，`[代码已证]`）。
 
 两条入口的 referrer 编码只有一种：
 
@@ -452,7 +452,7 @@ YTFlashSwapYTForPOL(
 8. 买入只拉取 `actualPOLIn`，绝不先拉取完整 `maxPOLIn`。
 9. 买入的 Splitter POL 临时 allowance 恰好为本次数量，成功后为零。
 10. 预存 dust 不能被消费；PT/POL/YT 成功后精确回到各自 baseline。
-11. 池费率与动态状态更新语义均与对应普通 swap 一致（静态费率模式池即零动态状态读写，`[目标规范]`）且费率只收取一次；65/35 分配、protocol fee 币腿与 referral 亦与对应普通 swap 相同；非零 referrer 使用 `abi.encodePacked(referrer)`，`abi.encode(referrer)` 为反例，并与普通 swap 的 rebate/事件等价。
+11. 池费率与动态状态更新语义均与对应普通 swap 一致（静态费率模式池即零动态状态读写，`[代码已证]`）且费率只收取一次；65/35 分配、protocol fee 币腿与 referral 亦与对应普通 swap 相同；非零 referrer 使用 `abi.encodePacked(referrer)`，`abi.encode(referrer)` 为反例，并与普通 swap 的 rebate/事件等价。
 12. capacity、`sqrtPriceLimitX96`、partial fill、恶意 callback、token/Splitter 重入和任一中途失败都保持原子性。
 13. gas benchmark 确认成功路径只有一次 PT/POL swap、一次 split 或 merge，且不含 Router 内的报价循环。
 

@@ -57,7 +57,7 @@
 3. launcher 调用 `POLSplitterUpgradeable.initializeVerse`
 4. launcher 在主池建池后把主池实际 `uAsset` / POL raw 写入 `POLSplitterUpgradeable.recordPTBackingRatio(...)`
 5. launcher 调用 `POLSplitterUpgradeable.split(...)` 产出 PT/YT，并把杠杆侧初始 YT 转给 `POLendUpgradeable`
-6. launcher 按 POLendUpgradeable 四池模型创建 `memecoin/uAsset` 主池与 `POL/uAsset`、`PT/uAsset`、`PT/POL` 三个辅助池，必要时通过 `hook.executePreorderSettlement(...)` 完成 preorder 结算；建池调用 `createPoolAndAddLiquidity(..., bool disableDynamicFee)` 逐池定型费率模式——主池传 `false`（动态费率），三个辅助池传 `true`（静态费率：费率恒为 `max(FEE_BASE_BPS, launchFeeBps(t))`，动态分量关闭），模式经 `MemeverseUniswapHookUpgradeable.sol::authorizePoolInitialization` 授权、`SwapFacet.sol::beforeInitializeLogic` 建池交易内落盘，不可变、无 setter（`[目标规范]`，mode 参数尚未落地）
+6. launcher 按 POLendUpgradeable 四池模型创建 `memecoin/uAsset` 主池与 `POL/uAsset`、`PT/uAsset`、`PT/POL` 三个辅助池，必要时通过 `hook.executePreorderSettlement(...)` 完成 preorder 结算；建池调用 `createPoolAndAddLiquidity(..., bool disableDynamicFee)` 逐池定型费率模式——主池传 `false`（动态费率），三个辅助池传 `true`（静态费率：费率恒为 `max(FEE_BASE_BPS, launchFeeBps(t))`，动态分量关闭），模式经 `MemeverseUniswapHookUpgradeable.sol::authorizePoolInitialization` 授权、`SwapFacet.sol::beforeInitializeLogic` 建池交易内落盘，不可变、无 setter（`[代码已证]`）
 7. 若治理链是本链：
  - deployer 部署并初始化 `yieldVault/governor/incentivizer`
  - governor 与 incentivizer 经 `Create2 + ERC1967Proxy` 同 salt 不同 init code 部署、同交易内 governor 先 `initialize`（带 incentivizer 地址）后 incentivizer `initialize`（带 governor 地址）解开互引循环；同 salt 无碰撞前提、`_unsafeAllowUninitialized` 语义与互引序详见 [upgradeability.md §4](../upgradeability.md)

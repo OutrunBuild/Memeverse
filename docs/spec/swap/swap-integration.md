@@ -104,7 +104,7 @@ fee claim 需要单独区分两类能力：
 
 当前启动期保护语义是：
 
-- 普通路径：`launch fee window` 费率衰减；费率计算按建池时定型的池费率模式分流——动态费率模式池（主池）为动态费叠加 launch floor，静态费率模式池（三个辅助池，建池参数 `disableDynamicFee=true`）费率恒为 `max(launchFeeBps(t), FEE_BASE_BPS)`，动态分量关闭（`[目标规范]`，mode 参数尚未落地）
+- 普通路径：`launch fee window` 费率衰减；费率计算按建池时定型的池费率模式分流——动态费率模式池（主池）为动态费叠加 launch floor，静态费率模式池（三个辅助池，建池参数 `disableDynamicFee=true`）费率恒为 `max(launchFeeBps(t), FEE_BASE_BPS)`，动态分量关闭（`[代码已证]`）
 - 特殊路径：`MemeverseLauncherUpgradeable -> MemeverseUniswapHookUpgradeable.executePreorderSettlement(...)` 固定费率（数值定义见 [docs/spec/verse/accounting.md §7.4](../verse/accounting.md)）
 
 ---
@@ -161,7 +161,7 @@ function quoteSwap(PoolKey calldata key, SwapParams calldata params, address tra
 
 上述公开入口、Lens 的 `STATICCALL` bridge 与 ABI 结构是当前实现事实。`[代码已证]`
 
-**`trader` 参数契约** `[代码已证]`：`quoteSwap` 的 `trader` 是无 session 的只读 preview 输入——合约侧不对其做认证，也不提供执行 principal（与 §1.1 一致）。但**为使报价费率与实际执行一致，`trader` 必须等于即将执行该 swap 的 session principal**。原因：动态费率的地址批累积 `addressBatchState[trader][poolId]`（`MemeverseUniswapHookStorage` 命名空间）由 `DynamicFeeFacet.sol::quote` → `DynamicFeeMath.sol::selectDynamicFee` 读入 `effectivePifPpm`，经 Michaelis-Menten 饱和 + dff 缩放进最终 `feeBps`，以 `trader` 为 key；执行路径以 `activePrincipal()` 为 key（见 `SwapFacet.sol::beforeSwapLogic`）。若 `trader != 执行 principal`（例如用一个全新地址报价、另一地址执行 swap），报价不含执行者的批累积，**返回费率会低于实际执行费率**，据此设的 `amountOutMinimum` / `amountInMaximum` 滑点保护可能不足。`feeBps` 与 amount 估算仅在与执行同一 principal 时保证一致。本段约束仅适用于动态费率模式池（主池 `memecoin/uAsset`）；静态费率模式池（三个辅助池，建池 `disableDynamicFee=true` 定型）的费率与 `trader` 无关，principal 一致性对费率无影响（`[目标规范]`，mode 参数尚未落地）。
+**`trader` 参数契约** `[代码已证]`：`quoteSwap` 的 `trader` 是无 session 的只读 preview 输入——合约侧不对其做认证，也不提供执行 principal（与 §1.1 一致）。但**为使报价费率与实际执行一致，`trader` 必须等于即将执行该 swap 的 session principal**。原因：动态费率的地址批累积 `addressBatchState[trader][poolId]`（`MemeverseUniswapHookStorage` 命名空间）由 `DynamicFeeFacet.sol::quote` → `DynamicFeeMath.sol::selectDynamicFee` 读入 `effectivePifPpm`，经 Michaelis-Menten 饱和 + dff 缩放进最终 `feeBps`，以 `trader` 为 key；执行路径以 `activePrincipal()` 为 key（见 `SwapFacet.sol::beforeSwapLogic`）。若 `trader != 执行 principal`（例如用一个全新地址报价、另一地址执行 swap），报价不含执行者的批累积，**返回费率会低于实际执行费率**，据此设的 `amountOutMinimum` / `amountInMaximum` 滑点保护可能不足。`feeBps` 与 amount 估算仅在与执行同一 principal 时保证一致。本段约束仅适用于动态费率模式池（主池 `memecoin/uAsset`）；静态费率模式池（三个辅助池，建池 `disableDynamicFee=true` 定型）的费率与 `trader` 无关，principal 一致性对费率无影响（`[代码已证]`）。
 
 以下仅为面向集成方的非规范报价 API 导览：通常直接调用 `quoteSwap(...)` 获取报价；需要通过 Lens 接入时使用其 `STATICCALL` bridge。非零报价精确的一次选费、四路径、raw limit、容量、可执行性、报价一致性、只读和零金额边界，均以 [uniswap-v4.md §3.1–§3.2](uniswap-v4.md) 为唯一 canonical。
 
@@ -188,7 +188,7 @@ add 流程输入侧同构 `[代码已证]`：`addLiquidity(...)` 系列在加流
 
 - `createPoolAndAddLiquidity(...)`（launcher-only bootstrap）
 
-`createPoolAndAddLiquidity(..., bool disableDynamicFee)` 的末位参数在建池交易内定型每池费率模式：`true` = 静态费率池（swap 费率恒为 `max(FEE_BASE_BPS, launchFeeBps(t))`，全部动态分量关闭），`false` = 动态费率池。模式经 `MemeverseUniswapHookUpgradeable.sol::authorizePoolInitialization` 携带、`SwapFacet.sol::beforeInitializeLogic` 落盘，无 setter、建池后不可变；`PoolInitialized` 事件以 `dynamicFeeDisabled` 参数回显。launcher bootstrap 为主池 `memecoin/uAsset` 传 `false`、为三个辅助池传 `true`。普通集成方不调用该入口（launcher-only），无需感知该参数。`[目标规范]`（mode 参数尚未落地）
+`createPoolAndAddLiquidity(..., bool disableDynamicFee)` 的末位参数在建池交易内定型每池费率模式：`true` = 静态费率池（swap 费率恒为 `max(FEE_BASE_BPS, launchFeeBps(t))`，全部动态分量关闭），`false` = 动态费率池。模式经 `MemeverseUniswapHookUpgradeable.sol::authorizePoolInitialization` 携带、`SwapFacet.sol::beforeInitializeLogic` 落盘，无 setter、建池后不可变；`PoolInitialized` 事件以 `dynamicFeeDisabled` 参数回显。launcher bootstrap 为主池 `memecoin/uAsset` 传 `false`、为三个辅助池传 `true`。普通集成方不调用该入口（launcher-only），无需感知该参数。`[代码已证]`
 
 其中 `previewClaimableFees(...)` 是只读 preview-only helper，用于查询当前可领取 fee 估算值，不执行任何结算。
 
@@ -349,7 +349,7 @@ Hook 仍保留（LP 与池操作低层入口）：
 
 但应注意：
 
-- 当前 Hook Core 面向 `DYNAMIC_FEE_FLAG` 池（池 key 层全部携带 dynamic-fee flag）；费率模式是 hook 内的每池事实——主池为动态费率模式，三个辅助池为静态费率模式（`[目标规范]`，见 §2.4）
+- 当前 Hook Core 面向 `DYNAMIC_FEE_FLAG` 池（池 key 层全部携带 dynamic-fee flag）；费率模式是 hook 内的每池事实——主池为动态费率模式，三个辅助池为静态费率模式（`[代码已证]`，见 §2.4）
 - 普通集成方优先走 Router，而不是自己拼 `PoolManager.swap`
 
 ---

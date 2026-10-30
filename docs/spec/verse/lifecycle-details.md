@@ -103,7 +103,7 @@ POL raw、PT raw、YT raw 与主池 LP raw 保持 1:1 raw-unit identity；PT 兑
 
 - 按治理链位置决定是否部署或预测 `yieldVault / governor / incentivizer`
 - 按 POLendUpgradeable 四池模型创建 `memecoin/uAsset` 主池与 `POL/uAsset`、`PT/uAsset`、`PT/POL` 三个辅助池
-- 四池建池经 `createPoolAndAddLiquidity(..., bool disableDynamicFee)` 逐池定型费率模式：主池 `memecoin/uAsset` 传 `false`（动态费率），三个辅助池传 `true`（静态费率：swap 费率恒为 `max(FEE_BASE_BPS, launchFeeBps(t))`，窗口结束后即 `max(FEE_BASE_BPS, 当前 defaultLaunchFeeConfig.minFeeBps)`，动态分量关闭）；模式建池交易内落盘、无 setter、建池后不可变。`[目标规范]`（mode 参数尚未落地）
+- 四池建池经 `createPoolAndAddLiquidity(..., bool disableDynamicFee)` 逐池定型费率模式：主池 `memecoin/uAsset` 传 `false`（动态费率），三个辅助池传 `true`（静态费率：swap 费率恒为 `max(FEE_BASE_BPS, launchFeeBps(t))`，窗口结束后即 `max(FEE_BASE_BPS, 当前 defaultLaunchFeeConfig.minFeeBps)`，动态分量关闭）；模式建池交易内落盘、无 setter、建池后不可变。`[代码已证]`
 - 若存在 preorder，则执行 preorder settlement
 - 上述四池创建采用“Launcher 给出 desired budgets，Router 返回 actual execution”模型。创建是否成功以实际 spend / actual mint 为准，不以 preview/equality 为准。
 - `memecoin/uAsset` 主池只记录实际执行后真正进入主池的资金与实际 mint 出的 `POL`；该结果同时决定 PT backing ratio 的记录口径。

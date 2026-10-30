@@ -184,7 +184,7 @@ accounting.md 只保留对 Launcher 侧记账入口的引用：launcher 把 fee/
 - Launch fee 是在 token launch 阶段（池初始化后的一段时间窗口内）对 swap 施加的额外费率保护。
 - 每个池的 launch 时间戳在 `beforeInitialize` 中记录为 `poolLaunchTimestamp[poolId]`。
 - 动态费率模式池（主池 `memecoin/uAsset`）：Launch fee 与动态费叠加取 max：`effectiveFeeBps = max(dynamicFeeBps, launchFeeBps)`。
-- 静态费率模式池 carve-out（三个辅助池，建池参数 `disableDynamicFee=true` 一次定型，`[目标规范]`）：不计算动态费，`effectiveFeeBps = max(launchFeeBps(t), FEE_BASE_BPS)`；launch 窗口结束后恒为 `max(FEE_BASE_BPS, 当前 defaultLaunchFeeConfig.minFeeBps)`（默认配置下即 100 bps）。
+- 静态费率模式池 carve-out（三个辅助池，建池参数 `disableDynamicFee=true` 一次定型，`[代码已证]`）：不计算动态费，`effectiveFeeBps = max(launchFeeBps(t), FEE_BASE_BPS)`；launch 窗口结束后恒为 `max(FEE_BASE_BPS, 当前 defaultLaunchFeeConfig.minFeeBps)`（默认配置下即 100 bps）。
 - **EWVWAP 豁免**：当池存在 EWVWAP 历史且交易方向回归 EWVWAP（即交易后 spot 距离 EWVWAP 不比交易前更远，含等距）时，跳过全部动态费组件（adverse + volatility + short），动态费侧返回 `baseFeeBps`；effective fee 仍按上文叠加规则取 `max(baseFeeBps, launchFeeBps)`，与非豁免交易共用同一 launch fee floor（无历史时视为 adverse）。launch 窗口内（`launchFeeBps > baseFeeBps` 时）豁免交易实付 `launchFeeBps` 而非 `baseFeeBps`：对不豁免时动态费组合不超过当前 `launchFeeBps` 的交易（典型零售回归单），豁免减费为零；减费幅度为 `max(dynamicFeeBps - launchFeeBps, 0)`，仅当动态费组合超过当前 `launchFeeBps` 时非零。launch fee 衰减至 `minFeeBps`（窗口结束）后，豁免交易实付 `max(baseFeeBps, minFeeBps)`；默认配置 `minFeeBps = baseFeeBps`（§7.2），实付即 `baseFeeBps`，此豁免降低零售用户回归方向费率负担的效果才完整成立。静态费率模式池不受本段豁免条件约束——其费率本身就是该豁免形态的值（每笔 swap 都按 `max(baseFeeBps, launchFeeBps)` 结算，无 `hasHistory` 前提、永久成立、不读写任何动态状态），见上文 carve-out。
 - 动态费率模式池在不满足 EWVWAP 豁免时，动态费率由三部分组成（静态费率模式池不走本条，见上文 carve-out）：
   - **Adverse（per-address）**：基于 per-address 3 秒窗口内的累积 PIF 计算的逆向冲击费。同一地址在 3 秒内连续交易的 PIF 会累积，使拆单攻击面临与大单等同的费率。3 秒窗口从 batch 首笔交易开始计时，到期后重置。普通用户单笔交易不受影响。公式为软饱和曲线：`adverse = dffMax × effectivePif / (effectivePif + pifCap) × effectivePif / 1e6`。

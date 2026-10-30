@@ -1111,7 +1111,7 @@ contract MemeverseYTFlashSwapRouterIntegrationTest is Test, HookStorageHelper {
         pol.approve(address(hook), type(uint256).max);
         uint160 initSqrt =
             TickMath.getSqrtPriceAtTick(versePool.ptIsCurrency0 ? -PT_CHEAP_TICK_MAGNITUDE : PT_CHEAP_TICK_MAGNITUDE);
-        hook.authorizePoolInitialization(versePool.key, initSqrt);
+        hook.authorizePoolInitialization(versePool.key, initSqrt, false);
         manager.initialize(versePool.key, initSqrt);
         hook.addLiquidityCore(
             IMemeverseUniswapHook.AddLiquidityCoreParams({

@@ -150,7 +150,7 @@ contract MemeverseSwapRouterTest is Test, HookStorageHelper {
         key = _dynamicPoolKey(Currency.wrap(address(token0)), Currency.wrap(address(token1)));
         poolId = key.toId();
         hook.setPoolInitializer(address(this));
-        hook.authorizePoolInitialization(key, SQRT_PRICE_1_1);
+        hook.authorizePoolInitialization(key, SQRT_PRICE_1_1, false);
         manager.initialize(key, SQRT_PRICE_1_1);
         hook.setPoolInitializer(address(router));
         seedActiveLiquiditySharesForTest(address(hook), poolId, address(this), 1e18);
@@ -158,7 +158,7 @@ contract MemeverseSwapRouterTest is Test, HookStorageHelper {
 
     function _initializePoolDirect(PoolKey memory targetKey, uint160 sqrtPriceX96) internal {
         hook.setPoolInitializer(address(this));
-        hook.authorizePoolInitialization(targetKey, sqrtPriceX96);
+        hook.authorizePoolInitialization(targetKey, sqrtPriceX96, false);
         manager.initialize(targetKey, sqrtPriceX96);
         hook.setPoolInitializer(address(router));
     }
@@ -597,9 +597,9 @@ contract MemeverseSwapRouterTest is Test, HookStorageHelper {
         );
 
         guardedHook.setPoolInitializer(address(this));
-        guardedHook.authorizePoolInitialization(blockedKey, SQRT_PRICE_1_1);
+        guardedHook.authorizePoolInitialization(blockedKey, SQRT_PRICE_1_1, false);
         guardedManager.initialize(blockedKey, SQRT_PRICE_1_1);
-        guardedHook.authorizePoolInitialization(openKey, SQRT_PRICE_1_1);
+        guardedHook.authorizePoolInitialization(openKey, SQRT_PRICE_1_1, false);
         guardedManager.initialize(openKey, SQRT_PRICE_1_1);
         guardedHook.setPoolInitializer(address(guardedRouter));
         seedActiveLiquiditySharesForTest(address(guardedHook), blockedKey.toId(), address(this), 1e18);
@@ -670,7 +670,7 @@ contract MemeverseSwapRouterTest is Test, HookStorageHelper {
         DirectProtectedSwapCaller directCaller = new DirectProtectedSwapCaller(guardedManager);
 
         guardedHook.setPoolInitializer(address(this));
-        guardedHook.authorizePoolInitialization(guardedKey, SQRT_PRICE_1_1);
+        guardedHook.authorizePoolInitialization(guardedKey, SQRT_PRICE_1_1, false);
         guardedManager.initialize(guardedKey, SQRT_PRICE_1_1);
         guardedHook.setProtocolFeeCurrency(guardedKey.currency0, true);
         (bool setOk, bytes memory setData) = _setPublicSwapResumeTime(
@@ -1272,7 +1272,7 @@ contract MemeverseSwapRouterTest is Test, HookStorageHelper {
     function testCreatePoolAndAddLiquidityReverts_WhenPairUsesNativeCurrency() external {
         vm.expectRevert(IMemeverseUniswapHook.NativeCurrencyUnsupported.selector);
         router.createPoolAndAddLiquidity(
-            address(0), address(token1), 300 ether, 100 ether, SQRT_PRICE_1_1, address(this), block.timestamp
+            address(0), address(token1), 300 ether, 100 ether, SQRT_PRICE_1_1, address(this), block.timestamp, false
         );
     }
 
@@ -1564,7 +1564,14 @@ contract MemeverseSwapRouterTest is Test, HookStorageHelper {
         tokenB.approve(address(router), type(uint256).max);
 
         (uint128 liquidity, PoolKey memory createdKey, uint256 amountAUsed, uint256 amountBUsed) = router.createPoolAndAddLiquidity(
-            address(tokenA), address(tokenB), 100 ether, 100 ether, SQRT_PRICE_1_1, address(this), block.timestamp
+            address(tokenA),
+            address(tokenB),
+            100 ether,
+            100 ether,
+            SQRT_PRICE_1_1,
+            address(this),
+            block.timestamp,
+            false
         );
 
         (address liquidityToken,,) = hook.poolInfo(createdKey.toId());
@@ -1588,7 +1595,14 @@ contract MemeverseSwapRouterTest is Test, HookStorageHelper {
         vm.prank(alice);
         vm.expectRevert(UNAUTHORIZED_LAUNCHER_SELECTOR);
         router.createPoolAndAddLiquidity(
-            address(tokenA), address(tokenB), 100 ether, 100 ether, SQRT_PRICE_1_1, address(this), block.timestamp
+            address(tokenA),
+            address(tokenB),
+            100 ether,
+            100 ether,
+            SQRT_PRICE_1_1,
+            address(this),
+            block.timestamp,
+            false
         );
     }
 
@@ -1604,7 +1618,7 @@ contract MemeverseSwapRouterTest is Test, HookStorageHelper {
         token6.approve(address(router), type(uint256).max);
 
         (, PoolKey memory createdKey,,) = router.createPoolAndAddLiquidity(
-            address(token18), address(token6), 100 ether, 100 * 1e6, startPrice, address(this), block.timestamp
+            address(token18), address(token6), 100 ether, 100 * 1e6, startPrice, address(this), block.timestamp, false
         );
 
         (uint160 sqrtPriceX96,,,) = manager.getSlot0(createdKey.toId());
@@ -1625,7 +1639,14 @@ contract MemeverseSwapRouterTest is Test, HookStorageHelper {
         _mintAndApproveBootstrapPair(tokenA, amountADesired, tokenB, amountBDesired);
 
         (uint128 liquidity,, uint256 amountAUsed, uint256 amountBUsed) = router.createPoolAndAddLiquidity(
-            address(tokenA), address(tokenB), amountADesired, amountBDesired, startPrice, address(this), block.timestamp
+            address(tokenA),
+            address(tokenB),
+            amountADesired,
+            amountBDesired,
+            startPrice,
+            address(this),
+            block.timestamp,
+            false
         );
 
         assertGt(liquidity, 0, "liquidity");
@@ -1655,7 +1676,8 @@ contract MemeverseSwapRouterTest is Test, HookStorageHelper {
             amountBDesired,
             startPrice,
             address(this),
-            block.timestamp
+            block.timestamp,
+            false
         );
 
         assertGt(liquidity, 0, "liquidity");
@@ -1859,7 +1881,14 @@ contract MemeverseSwapRouterTest is Test, HookStorageHelper {
     function testCreatePoolAndAddLiquidityReverts_WhenTokenPairIsIdentical() external {
         vm.expectRevert(IMemeverseSwapRouter.InvalidTokenPair.selector);
         router.createPoolAndAddLiquidity(
-            address(token0), address(token0), 100 ether, 100 ether, SQRT_PRICE_1_1, address(this), block.timestamp
+            address(token0),
+            address(token0),
+            100 ether,
+            100 ether,
+            SQRT_PRICE_1_1,
+            address(this),
+            block.timestamp,
+            false
         );
     }
 
@@ -1875,7 +1904,14 @@ contract MemeverseSwapRouterTest is Test, HookStorageHelper {
 
         vm.expectRevert(IMemeverseSwapRouter.ExpiredPastDeadline.selector);
         router.createPoolAndAddLiquidity(
-            address(tokenA), address(tokenB), 100 ether, 100 ether, SQRT_PRICE_1_1, address(this), block.timestamp - 1
+            address(tokenA),
+            address(tokenB),
+            100 ether,
+            100 ether,
+            SQRT_PRICE_1_1,
+            address(this),
+            block.timestamp - 1,
+            false
         );
     }
 

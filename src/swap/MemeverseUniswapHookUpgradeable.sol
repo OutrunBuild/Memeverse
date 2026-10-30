@@ -342,6 +342,10 @@ contract MemeverseUniswapHookUpgradeable layout at erc7201("outrun.storage.Memev
         return _memeverseUniswapHookStorage.poolLaunchTimestamp[poolId];
     }
 
+    function poolDynamicFeeDisabled(PoolId poolId) external view override returns (bool) {
+        return _memeverseUniswapHookStorage.poolDynamicFeeDisabled[poolId];
+    }
+
     function publicSwapResumeTime(PoolId poolId) external view override returns (uint40) {
         return _memeverseUniswapHookStorage.publicSwapResumeTime[poolId];
     }
@@ -974,7 +978,7 @@ contract MemeverseUniswapHookUpgradeable layout at erc7201("outrun.storage.Memev
     }
 
     /// @inheritdoc IMemeverseUniswapHook
-    function authorizePoolInitialization(PoolKey calldata key, uint160 startPriceX96)
+    function authorizePoolInitialization(PoolKey calldata key, uint160 startPriceX96, bool disableDynamicFee)
         external
         override
         erc20Pair(key.currency0, key.currency1)
@@ -985,7 +989,7 @@ contract MemeverseUniswapHookUpgradeable layout at erc7201("outrun.storage.Memev
             revert PoolInitializationAlreadyAuthorized();
         }
         _memeverseUniswapHookStorage.poolInitializationAuth[poolId] =
-            PoolInitializationAuth({startPriceX96: startPriceX96, active: true});
+            PoolInitializationAuth({startPriceX96: startPriceX96, active: true, baseFeeOnly: disableDynamicFee});
         emit PoolInitializationAuthorized(poolId, startPriceX96);
     }
 

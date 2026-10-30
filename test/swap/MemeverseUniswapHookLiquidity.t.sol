@@ -93,7 +93,7 @@ contract MemeverseUniswapHookLiquidityTest is Test, HookStorageHelper {
         poolId = key.toId();
 
         hook.setPoolInitializer(address(this));
-        hook.authorizePoolInitialization(key, SQRT_PRICE_1_1);
+        hook.authorizePoolInitialization(key, SQRT_PRICE_1_1, false);
         mockManager.initialize(key, SQRT_PRICE_1_1);
         hook.setPoolInitializer(address(router));
     }
@@ -146,7 +146,7 @@ contract MemeverseUniswapHookLiquidityTest is Test, HookStorageHelper {
 
     function _initializePoolDirect(PoolKey memory targetKey, uint160 sqrtPriceX96) internal {
         hook.setPoolInitializer(address(this));
-        hook.authorizePoolInitialization(targetKey, sqrtPriceX96);
+        hook.authorizePoolInitialization(targetKey, sqrtPriceX96, false);
         mockManager.initialize(targetKey, sqrtPriceX96);
         hook.setPoolInitializer(address(router));
     }
@@ -207,7 +207,7 @@ contract MemeverseUniswapHookLiquidityTest is Test, HookStorageHelper {
         hook.setPoolInitializer(address(this));
         PoolKey memory freshKey =
             _dynamicPoolKey(Currency.wrap(address(new MockERC20("X0", "X0", 18))), Currency.wrap(address(token1)));
-        hook.authorizePoolInitialization(freshKey, SQRT_PRICE_1_1);
+        hook.authorizePoolInitialization(freshKey, SQRT_PRICE_1_1, false);
 
         uint160 wrongPrice = SQRT_PRICE_1_1 + 100;
         vm.expectRevert(IMemeverseUniswapHook.InvalidInitialPrice.selector);
@@ -220,7 +220,7 @@ contract MemeverseUniswapHookLiquidityTest is Test, HookStorageHelper {
         hook.setPoolInitializer(address(this));
         PoolKey memory freshKey =
             _dynamicPoolKey(Currency.wrap(address(new MockERC20("X0", "X0", 18))), Currency.wrap(address(token1)));
-        hook.authorizePoolInitialization(freshKey, SQRT_PRICE_1_1);
+        hook.authorizePoolInitialization(freshKey, SQRT_PRICE_1_1, false);
         mockManager.initialize(freshKey, SQRT_PRICE_1_1);
 
         // After successful init, auth is deleted. Re-initializing the same pool reverts.
@@ -234,10 +234,10 @@ contract MemeverseUniswapHookLiquidityTest is Test, HookStorageHelper {
         hook.setPoolInitializer(address(this));
         PoolKey memory freshKey =
             _dynamicPoolKey(Currency.wrap(address(new MockERC20("X0", "X0", 18))), Currency.wrap(address(token1)));
-        hook.authorizePoolInitialization(freshKey, SQRT_PRICE_1_1);
+        hook.authorizePoolInitialization(freshKey, SQRT_PRICE_1_1, false);
 
         vm.expectRevert(IMemeverseUniswapHook.PoolInitializationAlreadyAuthorized.selector);
-        hook.authorizePoolInitialization(freshKey, SQRT_PRICE_1_1 + 1);
+        hook.authorizePoolInitialization(freshKey, SQRT_PRICE_1_1 + 1, false);
 
         hook.setPoolInitializer(address(router));
     }
@@ -246,7 +246,7 @@ contract MemeverseUniswapHookLiquidityTest is Test, HookStorageHelper {
         hook.setPoolInitializer(address(this));
         PoolKey memory freshKey =
             _dynamicPoolKey(Currency.wrap(address(new MockERC20("X0", "X0", 18))), Currency.wrap(address(token1)));
-        hook.authorizePoolInitialization(freshKey, SQRT_PRICE_1_1);
+        hook.authorizePoolInitialization(freshKey, SQRT_PRICE_1_1, false);
 
         // Init with wrong price reverts. The revert unwinds the entire call so auth remains.
         uint160 wrongPrice = SQRT_PRICE_1_1 + 100;
@@ -1371,7 +1371,7 @@ contract MemeverseUniswapHookLiquidityTest is Test, HookStorageHelper {
 
         // Initialize the evil pool on the hook + mock manager, mirroring setUp's sequence.
         hook.setPoolInitializer(address(this));
-        hook.authorizePoolInitialization(evilKey, SQRT_PRICE_1_1);
+        hook.authorizePoolInitialization(evilKey, SQRT_PRICE_1_1, false);
         mockManager.initialize(evilKey, SQRT_PRICE_1_1);
 
         // Seed active LP shares so the settlement's liquidity guard passes (mock manager liquidity is irrelevant).

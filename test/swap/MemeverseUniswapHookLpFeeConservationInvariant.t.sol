@@ -264,7 +264,7 @@ contract MemeverseUniswapHookLpFeeConservationInvariants is StdInvariant, Test, 
         // 6. Initialize the pool, then seed the initial full-range position minted to actors[0] so the
         //    actor set remains the exhaustive set of LP holders.
         hook.setPoolInitializer(address(this));
-        hook.authorizePoolInitialization(key, 79228162514264337593543950336); // sqrt price 1.0
+        hook.authorizePoolInitialization(key, 79228162514264337593543950336, false); // sqrt price 1.0
         manager.initialize(key, 79228162514264337593543950336);
 
         hook.addLiquidityCore(

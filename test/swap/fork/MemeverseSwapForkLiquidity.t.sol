@@ -108,9 +108,17 @@ contract MemeverseSwapForkLiquidityTest is MemeverseSwapForkBase {
         // so point poolInitializer at the router.
         _hook().setPoolInitializer(address(router));
 
-        // createPoolAndAddLiquidity: 7 POSITIONAL params (tokenA, tokenB, amountADesired, amountBDesired, startPrice, recipient, deadline).
+        // createPoolAndAddLiquidity: 8 POSITIONAL params (tokenA, tokenB, amountADesired, amountBDesired,
+        // startPrice, recipient, deadline, disableDynamicFee).
         router.createPoolAndAddLiquidity(
-            address(newToken), address(otherToken), 100 ether, 100 ether, SQRT_PRICE_1_1, address(this), block.timestamp
+            address(newToken),
+            address(otherToken),
+            100 ether,
+            100 ether,
+            SQRT_PRICE_1_1,
+            address(this),
+            block.timestamp,
+            false
         );
         // No revert == pool created on real V4.
     }
@@ -123,7 +131,14 @@ contract MemeverseSwapForkLiquidityTest is MemeverseSwapForkBase {
         vm.prank(attacker);
         vm.expectRevert(IMemeverseSwapRouter.UnauthorizedLauncher.selector);
         router.createPoolAndAddLiquidity(
-            address(token0), address(token1), 100 ether, 100 ether, SQRT_PRICE_1_1, address(this), block.timestamp
+            address(token0),
+            address(token1),
+            100 ether,
+            100 ether,
+            SQRT_PRICE_1_1,
+            address(this),
+            block.timestamp,
+            false
         );
     }
 

@@ -84,7 +84,7 @@ contract MemeverseAccountSessionTest is Test, HookStorageHelper {
         otherAccount = new AtomicSessionAccount();
 
         hook.setPoolInitializer(address(this));
-        hook.authorizePoolInitialization(key, SQRT_PRICE_1_1);
+        hook.authorizePoolInitialization(key, SQRT_PRICE_1_1, false);
         mockManager.initialize(key, SQRT_PRICE_1_1);
         _addLiquidity();
     }
@@ -406,7 +406,7 @@ contract MemeverseAccountSessionRealV4Test is Test, HookStorageHelper {
 
         // 6. Initialize + seed full-range liquidity, then mature past the launch-fee decay window.
         hook.setPoolInitializer(address(this));
-        hook.authorizePoolInitialization(key, REAL_SQRT_PRICE_1_1);
+        hook.authorizePoolInitialization(key, REAL_SQRT_PRICE_1_1, false);
         manager.initialize(key, REAL_SQRT_PRICE_1_1);
         hook.addLiquidityCore(
             IMemeverseUniswapHook.AddLiquidityCoreParams({

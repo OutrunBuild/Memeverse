@@ -59,7 +59,7 @@ contract MemeverseTransientStateTest is Test, HookStorageHelper {
         transientStateHarness = new TransientStateHarness();
 
         hook.setPoolInitializer(address(this));
-        hook.authorizePoolInitialization(key, SQRT_PRICE_1_1);
+        hook.authorizePoolInitialization(key, SQRT_PRICE_1_1, false);
         mockManager.initialize(key, SQRT_PRICE_1_1);
         _addLiquidity();
     }

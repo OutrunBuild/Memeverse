@@ -212,7 +212,7 @@ contract MemeverseUniswapHookPreorderSettlementInvariantTest is StdInvariant, Te
         token0.mint(address(manager), 1_000_000 ether);
         token1.mint(address(manager), 1_000_000 ether);
         hook.setPoolInitializer(address(this));
-        hook.authorizePoolInitialization(key, SQRT_PRICE_1_1);
+        hook.authorizePoolInitialization(key, SQRT_PRICE_1_1, false);
         manager.initialize(key, SQRT_PRICE_1_1);
         seedActiveLiquiditySharesForTest(address(hook), poolId, address(this), 1e18);
         hook.setProtocolFeeCurrency(key.currency0, true);

@@ -301,9 +301,9 @@ contract SwapFacet layout at erc7201("outrun.storage.MemeverseUniswapHook")
     /// @inheritdoc ISwapFacet
     /// @dev Validates tick spacing, the dynamic-fee flag, the configured pool initializer as `sender`,
     ///      and the one-time price authorization; then clones the LP token implementation and records the
-    ///      pool launch timestamp. Reads/writes the
+    ///      pool launch timestamp and immutable fee mode. Reads/writes the
     ///      shared hook storage (`poolInfo`, `poolLaunchTimestamp`, `poolInitializationAuth`,
-    ///      `lpTokenImplementation`) via delegatecall.
+    ///      `poolDynamicFeeDisabled`, `lpTokenImplementation`) via delegatecall.
     function beforeInitializeLogic(address sender, PoolKey calldata key, uint160 sqrtPriceX96)
         external
         override
@@ -325,6 +325,10 @@ contract SwapFacet layout at erc7201("outrun.storage.MemeverseUniswapHook")
         PoolInitializationAuth memory auth = _memeverseUniswapHookStorage.poolInitializationAuth[poolId];
         if (!auth.active) revert IMemeverseUniswapHook.UnauthorizedPoolInitialization();
         if (auth.startPriceX96 != sqrtPriceX96) revert IMemeverseUniswapHook.InvalidInitialPrice();
+        // Persist the pool's fee mode before consuming the one-time auth; `auth` is a memory copy, so the
+        // flag remains readable after the storage delete below. No setter exists for this mapping entry,
+        // which makes the fee mode immutable for the pool's whole lifetime.
+        _memeverseUniswapHookStorage.poolDynamicFeeDisabled[poolId] = auth.baseFeeOnly;
         delete _memeverseUniswapHookStorage.poolInitializationAuth[poolId];
 
         address liquidityToken = Clones.clone(_memeverseUniswapHookStorage.lpTokenImplementation);
@@ -334,7 +338,9 @@ contract SwapFacet layout at erc7201("outrun.storage.MemeverseUniswapHook")
         _memeverseUniswapHookStorage.poolInfo[poolId].liquidityToken = liquidityToken;
         _memeverseUniswapHookStorage.poolLaunchTimestamp[poolId] = uint40(block.timestamp);
 
-        emit IMemeverseUniswapHook.PoolInitialized(poolId, liquidityToken, key.currency0, key.currency1);
+        emit IMemeverseUniswapHook.PoolInitialized(
+            poolId, liquidityToken, key.currency0, key.currency1, auth.baseFeeOnly
+        );
 
         return IHooks.beforeInitialize.selector;
     }

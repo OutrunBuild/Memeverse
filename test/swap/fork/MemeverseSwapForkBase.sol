@@ -92,7 +92,7 @@ abstract contract MemeverseSwapForkBase is Test, HookStorageHelper {
         poolId = key.toId();
 
         hook.setPoolInitializer(address(this));
-        hook.authorizePoolInitialization(key, SQRT_PRICE_1_1);
+        hook.authorizePoolInitialization(key, SQRT_PRICE_1_1, false);
         manager.initialize(key, SQRT_PRICE_1_1);
         _addLiquidity(address(this));
     }

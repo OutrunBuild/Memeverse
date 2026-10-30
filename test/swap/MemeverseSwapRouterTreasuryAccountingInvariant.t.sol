@@ -148,7 +148,7 @@ contract MemeverseSwapRouterSettlementInvariantTest is StdInvariant, Test, HookS
         token0.mint(address(manager), 1_000_000 ether);
         token1.mint(address(manager), 1_000_000 ether);
         hook.setPoolInitializer(address(this));
-        hook.authorizePoolInitialization(key, SQRT_PRICE_1_1);
+        hook.authorizePoolInitialization(key, SQRT_PRICE_1_1, false);
         manager.initialize(key, SQRT_PRICE_1_1);
         hook.setProtocolFeeCurrency(key.currency0, true);
 
@@ -323,7 +323,7 @@ contract MemeverseSwapRouterPermit2InvariantTest is StdInvariant, Test, HookStor
         });
 
         hook.setPoolInitializer(address(this));
-        hook.authorizePoolInitialization(key, SQRT_PRICE_1_1);
+        hook.authorizePoolInitialization(key, SQRT_PRICE_1_1, false);
         manager.initialize(key, SQRT_PRICE_1_1);
         hook.setProtocolFeeCurrency(key.currency0, true);
 

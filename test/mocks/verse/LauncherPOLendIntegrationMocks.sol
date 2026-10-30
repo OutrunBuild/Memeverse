@@ -204,7 +204,8 @@ contract MockRouterForPOLendIntegration {
         uint256 amountBDesired,
         uint160 startPrice,
         address,
-        uint256 deadline
+        uint256 deadline,
+        bool
     ) external returns (uint128 liquidity, PoolKey memory poolKey, uint256 amountAUsed, uint256 amountBUsed) {
         require(startPrice != 0, "startPrice cannot be zero");
         require(deadline >= block.timestamp, "expired deadline");

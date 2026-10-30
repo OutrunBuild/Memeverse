@@ -57,6 +57,9 @@ interface IMemeverseHookStorage {
     struct PoolInitializationAuth {
         uint160 startPriceX96;
         bool active;
+        /// @notice When true, the authorized pool is created in static base-fee mode with every
+        ///         dynamic-fee component disabled for its whole lifetime.
+        bool baseFeeOnly;
     }
 
     /// @notice Storage layout for the MemeverseUniswapHookUpgradeable ERC-7201 namespace.
@@ -91,5 +94,9 @@ interface IMemeverseHookStorage {
         address swapFacet;
         address dynamicFeeFacet;
         address settlementFacet;
+        // === Pool fee mode ===
+        // Written once by SwapFacet.beforeInitializeLogic from PoolInitializationAuth.baseFeeOnly at pool
+        // creation; no setter exists, so a pool's fee mode is immutable from its first swap.
+        mapping(PoolId => bool) poolDynamicFeeDisabled;
     }
 }

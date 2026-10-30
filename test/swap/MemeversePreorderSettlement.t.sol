@@ -93,7 +93,7 @@ contract MemeversePreorderSettlementTest is Test, HookStorageHelper {
         key = _dynamicPoolKey(Currency.wrap(address(token0)), Currency.wrap(address(token1)));
         poolId = key.toId();
         hook.setPoolInitializer(address(this));
-        hook.authorizePoolInitialization(key, SQRT_PRICE_1_1);
+        hook.authorizePoolInitialization(key, SQRT_PRICE_1_1, false);
         manager.initialize(key, SQRT_PRICE_1_1);
         hook.setPoolInitializer(address(router));
         seedActiveLiquiditySharesForTest(address(hook), poolId, address(this), 1e18);
@@ -266,7 +266,7 @@ contract MemeversePreorderSettlementTest is Test, HookStorageHelper {
             address(pristineHook), Currency.wrap(address(token0)), Currency.wrap(address(token1))
         );
         pristineHook.setPoolInitializer(address(this));
-        pristineHook.authorizePoolInitialization(pristineKey, postSettlementPrice);
+        pristineHook.authorizePoolInitialization(pristineKey, postSettlementPrice, false);
         pristineManager.initialize(pristineKey, postSettlementPrice);
         seedActiveLiquiditySharesForTest(address(pristineHook), pristineKey.toId(), address(this), 1e18);
         pristineHook.setProtocolFeeCurrency(pristineKey.currency0, true);

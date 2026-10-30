@@ -94,6 +94,13 @@ interface IMemeverseUniswapHook is IImmutableState {
     /// @return Recorded launch timestamp.
     function poolLaunchTimestamp(PoolId poolId) external view returns (uint40);
 
+    /// @notice Returns whether a pool was created with dynamic-fee components disabled (static base-fee mode).
+    /// @dev The mode is written once at pool initialization and has no setter; a static pool's fee is
+    ///      max(FEE_BASE_BPS, launchFeeBps(t)) for every swap.
+    /// @param poolId Pool being queried.
+    /// @return disabled True when the pool was created in static base-fee mode.
+    function poolDynamicFeeDisabled(PoolId poolId) external view returns (bool);
+
     /// @notice Exposes the default launch-fee decay schedule.
     /// @dev New pools use this configuration unless a future implementation introduces pool-specific overrides.
     ///      The quote path reads this field directly from the shared ERC-7201 storage (inside `DynamicFeeFacet`,
@@ -217,7 +224,9 @@ interface IMemeverseUniswapHook is IImmutableState {
     /// @dev Callable only by `poolInitializer`; consumed by `beforeInitialize`.
     /// @param key Pool key being initialized.
     /// @param startPriceX96 Expected initial pool price.
-    function authorizePoolInitialization(PoolKey calldata key, uint160 startPriceX96) external;
+    /// @param disableDynamicFee Whether the pool is created with dynamic-fee components disabled
+    ///        (static base-fee mode); the choice is immutable once the pool exists.
+    function authorizePoolInitialization(PoolKey calldata key, uint160 startPriceX96, bool disableDynamicFee) external;
 
     /// @notice Updates the public-swap resume time for a hook-managed pool identified by token pair.
     /// @dev Intended for the configured launcher to snapshot post-unlock protection windows without depending on
@@ -372,8 +381,14 @@ interface IMemeverseUniswapHook is IImmutableState {
 
     event FacetUpdated(bytes32 indexed role, address oldFacet, address newFacet);
 
+    /// @param dynamicFeeDisabled True when the pool was created with dynamic-fee components disabled
+    ///        (static base-fee mode); recorded once at initialization and immutable afterwards.
     event PoolInitialized(
-        PoolId indexed poolId, address indexed liquidityToken, Currency indexed currency0, Currency currency1
+        PoolId indexed poolId,
+        address indexed liquidityToken,
+        Currency indexed currency0,
+        Currency currency1,
+        bool dynamicFeeDisabled
     );
 
     /// @dev `amount` is the portion received by `treasury`. When a swap carries a referrer, the rebate

@@ -71,7 +71,7 @@ contract MemeverseDynamicFeeFacetRevertPropagationTest is Test, HookStorageHelpe
             hooks: IHooks(address(hook))
         });
         hook.setPoolInitializer(address(this));
-        hook.authorizePoolInitialization(key, SQRT_PRICE_1_1);
+        hook.authorizePoolInitialization(key, SQRT_PRICE_1_1, false);
         manager.initialize(key, SQRT_PRICE_1_1);
         hook.setPoolInitializer(address(router));
         seedActiveLiquiditySharesForTest(address(hook), key.toId(), address(this), 1e18);

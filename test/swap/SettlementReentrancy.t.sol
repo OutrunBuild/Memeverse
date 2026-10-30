@@ -65,7 +65,7 @@ contract SettlementReentrancyTest is Test, HookStorageHelper {
 
         // Initialize the main pool so it is swappable as the reentrant/public target.
         hook.setPoolInitializer(address(this));
-        hook.authorizePoolInitialization(key, SQRT_PRICE_1_1);
+        hook.authorizePoolInitialization(key, SQRT_PRICE_1_1, false);
         mockManager.initialize(key, SQRT_PRICE_1_1);
     }
 
@@ -100,7 +100,7 @@ contract SettlementReentrancyTest is Test, HookStorageHelper {
         zeroForOne = evilIsCurrency0;
 
         hook.setPoolInitializer(address(this));
-        hook.authorizePoolInitialization(evilKey, SQRT_PRICE_1_1);
+        hook.authorizePoolInitialization(evilKey, SQRT_PRICE_1_1, false);
         mockManager.initialize(evilKey, SQRT_PRICE_1_1);
         seedActiveLiquiditySharesForTest(address(hook), evilKey.toId(), address(this), 100 ether);
         hook.setProtocolFeeCurrency(Currency.wrap(address(evil)), true);

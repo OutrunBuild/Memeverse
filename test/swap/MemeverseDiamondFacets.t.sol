@@ -227,7 +227,7 @@ contract MemeverseDiamondFacetsTest is Test, HookStorageHelper {
         firstToken.approve(address(hook), type(uint256).max);
         secondToken.approve(address(hook), type(uint256).max);
         hook.setPoolInitializer(address(this));
-        hook.authorizePoolInitialization(key, 79228162514264337593543950336);
+        hook.authorizePoolInitialization(key, 79228162514264337593543950336, false);
         mockManager.initialize(key, 79228162514264337593543950336);
         hook.addLiquidityCore(
             IMemeverseUniswapHook.AddLiquidityCoreParams({

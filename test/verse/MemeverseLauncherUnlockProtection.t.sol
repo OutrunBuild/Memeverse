@@ -144,7 +144,7 @@ contract MemeverseLauncherUnlockProtectionTest is Test, MemeverseLauncherTestHel
         );
         PoolKey memory key = _hookPoolKey(address(guardedHook));
         guardedHook.setPoolInitializer(address(this));
-        guardedHook.authorizePoolInitialization(key, 79_228_162_514_264_337_593_543_950_336);
+        guardedHook.authorizePoolInitialization(key, 79_228_162_514_264_337_593_543_950_336, false);
         guardedManager.initialize(key, 79_228_162_514_264_337_593_543_950_336);
         _initializeHookPool(guardedHook, guardedManager, address(liquidProof), address(uAsset));
         _initializeHookPool(guardedHook, guardedManager, address(pt), address(uAsset));
@@ -296,7 +296,7 @@ contract MemeverseLauncherUnlockProtectionTest is Test, MemeverseLauncherTestHel
         address tokenB
     ) internal {
         PoolKey memory targetKey = _hookPoolKey(address(targetHook), tokenA, tokenB);
-        targetHook.authorizePoolInitialization(targetKey, 79_228_162_514_264_337_593_543_950_336);
+        targetHook.authorizePoolInitialization(targetKey, 79_228_162_514_264_337_593_543_950_336, false);
         targetManager.initialize(targetKey, 79_228_162_514_264_337_593_543_950_336);
     }
 

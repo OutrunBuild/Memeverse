@@ -488,7 +488,8 @@ contract MemeverseSwapRouter is SafeCallback, ReentrancyGuardTransient, IMemever
         uint256 amountBDesired,
         uint160 startPrice,
         address recipient,
-        uint256 deadline
+        uint256 deadline,
+        bool disableDynamicFee
     )
         external
         override
@@ -508,7 +509,7 @@ contract MemeverseSwapRouter is SafeCallback, ReentrancyGuardTransient, IMemever
         _ensureHookApproval(preparedKey.currency0, amount0Desired);
         _pullCurrency(preparedKey.currency1, msg.sender, amount1Desired);
         _ensureHookApproval(preparedKey.currency1, amount1Desired);
-        hook.authorizePoolInitialization(preparedKey, startPrice);
+        hook.authorizePoolInitialization(preparedKey, startPrice, disableDynamicFee);
         poolManager.initialize(preparedKey, startPrice);
         // Bootstrap first liquidity: no lower-bound slippage check (min amounts = 0); only the
         // `used > desired` upper-bound guard in _handleAddLiquiditySettlement stays active.

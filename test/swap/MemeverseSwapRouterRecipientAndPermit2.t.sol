@@ -109,7 +109,7 @@ contract MemeverseSwapRouterRecipientAndPermit2Test is Test, HookStorageHelper {
         poolId = key.toId();
 
         hook.setPoolInitializer(address(this));
-        hook.authorizePoolInitialization(key, SQRT_PRICE_1_1);
+        hook.authorizePoolInitialization(key, SQRT_PRICE_1_1, false);
         manager.initialize(key, SQRT_PRICE_1_1);
         // Real liquidity is required: the swap path rejects a pool with no active v4 liquidity, and the
         // cached-supply seed alone only satisfies the per-share fee accounting.

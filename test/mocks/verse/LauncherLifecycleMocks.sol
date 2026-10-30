@@ -635,10 +635,12 @@ contract MockSwapRouter {
         uint256 amountBDesired,
         uint160 startPrice,
         address recipient,
-        uint256 deadline
+        uint256 deadline,
+        bool disableDynamicFee
     ) external returns (uint128 liquidity, PoolKey memory poolKey, uint256 amountAUsed, uint256 amountBUsed) {
         startPrice;
         deadline;
+        disableDynamicFee;
 
         createPoolAndAddLiquidityCallCount_++;
         poolKey = this.getHookPoolKey(tokenA, tokenB);

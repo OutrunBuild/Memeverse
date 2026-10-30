@@ -398,6 +398,8 @@ interface IMemeverseSwapRouter {
     /// @param startPrice The initial `sqrtPriceX96` passed to the pool manager.
     /// @param recipient Recipient of minted LP shares.
     /// @param deadline The latest timestamp at which the call is valid.
+    /// @param disableDynamicFee Whether the new pool is created with dynamic-fee components disabled
+    ///        (static base-fee mode); the choice is immutable once the pool exists.
     /// @return liquidity The minted LP liquidity.
     /// @return poolKey The initialized pool key.
     /// @return amountAUsed Actual spend for `tokenA`.
@@ -409,6 +411,7 @@ interface IMemeverseSwapRouter {
         uint256 amountBDesired,
         uint160 startPrice,
         address recipient,
-        uint256 deadline
+        uint256 deadline,
+        bool disableDynamicFee
     ) external returns (uint128 liquidity, PoolKey memory poolKey, uint256 amountAUsed, uint256 amountBUsed);
 }

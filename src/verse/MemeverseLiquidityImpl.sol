@@ -174,6 +174,7 @@ contract MemeverseLiquidityImpl layout at erc7201("outrun.storage.MemeverseLaunc
         IMemecoin(memecoin).mint(address(this), mainPoolMemecoinBudget);
 
         uint256 mainPoolMemecoinUsed;
+        // Dynamic-fee mode (disableDynamicFee = false) preserves the existing pool behavior.
         (mainPoolPOLRawAmount, poolKey, mainPoolMemecoinUsed, mainPoolUAssetUsed) = IMemeverseSwapRouter(swapRouter)
             .createPoolAndAddLiquidity(
                 memecoin,
@@ -182,7 +183,8 @@ contract MemeverseLiquidityImpl layout at erc7201("outrun.storage.MemeverseLaunc
                 mainPoolUAssetBudget,
                 mainPoolStartPrice,
                 address(this),
-                block.timestamp
+                block.timestamp,
+                false
             );
 
         burnedMemecoin = mainPoolMemecoinBudget - mainPoolMemecoinUsed;
@@ -392,9 +394,10 @@ contract MemeverseLiquidityImpl layout at erc7201("outrun.storage.MemeverseLaunc
     ) internal returns (uint128 liquidity, PoolKey memory poolKey, uint256 amountAUsed, uint256 amountBUsed) {
         uint160 startPrice =
             InitialPriceCalculator.calculateInitialSqrtPriceX96(tokenA, tokenB, amountADesired, amountBDesired);
+        // Dynamic-fee mode (disableDynamicFee = false) preserves the existing pool behavior.
         return IMemeverseSwapRouter(swapRouter)
             .createPoolAndAddLiquidity(
-                tokenA, tokenB, amountADesired, amountBDesired, startPrice, recipient, block.timestamp
+                tokenA, tokenB, amountADesired, amountBDesired, startPrice, recipient, block.timestamp, false
             );
     }
 

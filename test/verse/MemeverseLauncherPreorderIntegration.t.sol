@@ -220,13 +220,20 @@ contract MemeverseLauncherPreorderIntegrationTest is Test, HookStorageHelper {
         pt.approve(address(router), type(uint256).max);
         uAsset.approve(address(router), type(uint256).max);
         router.createPoolAndAddLiquidity(
-            verseBefore.pol, address(uAsset), 100 ether, 100 ether, uint160(1 << 96), address(this), block.timestamp
+            verseBefore.pol,
+            address(uAsset),
+            100 ether,
+            100 ether,
+            uint160(1 << 96),
+            address(this),
+            block.timestamp,
+            false
         );
         router.createPoolAndAddLiquidity(
-            address(pt), address(uAsset), 50 ether, 50 ether, uint160(1 << 96), address(this), block.timestamp
+            address(pt), address(uAsset), 50 ether, 50 ether, uint160(1 << 96), address(this), block.timestamp, false
         );
         router.createPoolAndAddLiquidity(
-            address(pt), verseBefore.pol, 50 ether, 50 ether, uint160(1 << 96), address(this), block.timestamp
+            address(pt), verseBefore.pol, 50 ether, 50 ether, uint160(1 << 96), address(this), block.timestamp, false
         );
         vm.stopPrank();
         uint256 treasuryUAssetBalanceBefore = uAsset.balanceOf(address(this));

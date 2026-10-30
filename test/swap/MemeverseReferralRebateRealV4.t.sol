@@ -154,7 +154,7 @@ contract MemeverseReferralRebateRealV4PoC is Test, HookStorageHelper {
 
         // 7. Initialize pool on the real PoolManager (hook.beforeInitialize deploys LP token).
         hook.setPoolInitializer(address(this));
-        hook.authorizePoolInitialization(key, SQRT_PRICE_1_1);
+        hook.authorizePoolInitialization(key, SQRT_PRICE_1_1, false);
         manager.initialize(key, SQRT_PRICE_1_1);
 
         // 8. Add full-range liquidity (100 ether of each). Hook unlockCallback settles to real PM.

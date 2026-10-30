@@ -50,7 +50,7 @@ contract SettlementSequentialExecutionTest is Test, HookStorageHelper {
 
         settlementPoolKey = _dynamicPoolKey(address(inputToken), address(outputToken));
         zeroForOne = Currency.unwrap(settlementPoolKey.currency0) == address(inputToken);
-        hook.authorizePoolInitialization(settlementPoolKey, SQRT_PRICE_1_1);
+        hook.authorizePoolInitialization(settlementPoolKey, SQRT_PRICE_1_1, false);
         manager.initialize(settlementPoolKey, SQRT_PRICE_1_1);
         hook.addLiquidityCore(
             IMemeverseUniswapHook.AddLiquidityCoreParams({

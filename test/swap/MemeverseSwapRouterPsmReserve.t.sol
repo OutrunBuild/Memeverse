@@ -91,7 +91,7 @@ contract MemeverseSwapRouterPsmReserveTest is Test, HookStorageHelper {
         key = _dynamicPoolKey(Currency.wrap(address(token0)), Currency.wrap(address(token1)));
         poolId = key.toId();
         hook.setPoolInitializer(address(this));
-        hook.authorizePoolInitialization(key, SQRT_PRICE_1_1);
+        hook.authorizePoolInitialization(key, SQRT_PRICE_1_1, false);
         manager.initialize(key, SQRT_PRICE_1_1);
         hook.setPoolInitializer(address(router));
         seedActiveLiquiditySharesForTest(address(hook), poolId, address(this), 1e18);
@@ -607,7 +607,7 @@ contract MemeverseSwapRouterPsmReserveTest is Test, HookStorageHelper {
     /// @notice Initializes a pool directly under the test contract's initializer role.
     function _initializePoolDirect(PoolKey memory targetKey, uint160 sqrtPriceX96) internal {
         hook.setPoolInitializer(address(this));
-        hook.authorizePoolInitialization(targetKey, sqrtPriceX96);
+        hook.authorizePoolInitialization(targetKey, sqrtPriceX96, false);
         manager.initialize(targetKey, sqrtPriceX96);
         hook.setPoolInitializer(address(router));
     }

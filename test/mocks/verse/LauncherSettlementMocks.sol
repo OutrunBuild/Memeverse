@@ -215,7 +215,8 @@ contract RouterForPOLendSettlementInvariant {
         uint256 amountBDesired,
         uint160,
         address to,
-        uint256
+        uint256,
+        bool
     ) external returns (uint128 liquidity, PoolKey memory poolKey, uint256 amountAUsed, uint256 amountBUsed) {
         (amountAUsed, amountBUsed) = _createSpendForPair(tokenA, tokenB, amountADesired, amountBDesired);
         _pull(tokenA, amountAUsed);

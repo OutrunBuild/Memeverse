@@ -154,7 +154,7 @@ contract SettlementTransferFromSamePoolReentrancyTest is Test, HookStorageHelper
     }
 
     function _initializeAndFundPool(PoolKey memory key) internal {
-        hook.authorizePoolInitialization(key, SQRT_PRICE_1_1);
+        hook.authorizePoolInitialization(key, SQRT_PRICE_1_1, false);
         manager.initialize(key, SQRT_PRICE_1_1);
         hook.addLiquidityCore(
             IMemeverseUniswapHook.AddLiquidityCoreParams({

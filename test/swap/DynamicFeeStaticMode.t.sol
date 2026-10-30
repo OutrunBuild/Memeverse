@@ -73,7 +73,11 @@ contract DynamicFeeStaticModeTest is Test {
 
     /// @notice Preview == execution: `quote.feeBps` equals `prepareSwapFee`, the three dynamic components
     ///         stay zero, and the amount geometry still runs on the static fee word.
+    /// @dev Seeding realized state (`volDeviationAccumulator = 1000`) makes the zero-component asserts
+    ///      gate-discriminating: on an ungated path the seeded accumulator would surface a non-zero
+    ///      volatility part, so zeros here prove the static gate fired instead of merely locking values.
     function testQuoteStaticPoolMatchesPrepare() external {
+        minRouter.seedDynamicFeeState(POOL_ID, _seededState());
         IDynamicFeeFacet.PreparedSwapFee memory q = minRouter.quote(_adverseParams(TRADER));
         assertEq(q.feeBps, minRouter.prepareSwapFee(_adverseParams(TRADER)), "quote/prepare converge");
         assertEq(q.adverseImpactPartBps, 0, "adverse part zero");

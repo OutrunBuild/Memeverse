@@ -1685,6 +1685,57 @@ contract MemeverseSwapRouterTest is Test, HookStorageHelper {
         assertLe(amountBUsed, amountBDesired, "amountB budget");
     }
 
+    /// @notice Creating a pool with disableDynamicFee=true records the static fee mode atomically in the
+    ///         creation transaction; a false control pool stays dynamic.
+    /// @dev Uses two independent token pairs because pool initialization authorization is one-shot per
+    ///      pool, so the static pool and the dynamic control pool must be distinct pools.
+    function testCreatePoolRecordsDynamicFeeDisabledFlag() external {
+        MockERC20 tokenA = new MockERC20("StaticA", "SA", 18);
+        MockERC20 tokenB = new MockERC20("StaticB", "SB", 18);
+        MockERC20 tokenC = new MockERC20("DynamicC", "DC", 18);
+        MockERC20 tokenD = new MockERC20("DynamicD", "DD", 18);
+        uint256 amountADesired = 100 ether;
+        uint256 amountBDesired = 100 ether;
+        uint256 amountCDesired = 100 ether;
+        uint256 amountDDesired = 100 ether;
+        uint160 startPrice = SQRT_PRICE_1_1;
+        _mintAndApproveBootstrapPair(tokenA, amountADesired, tokenB, amountBDesired);
+        _mintAndApproveBootstrapPair(tokenC, amountCDesired, tokenD, amountDDesired);
+
+        PoolKey memory staticKey = router.getHookPoolKey(address(tokenA), address(tokenB));
+        // Data-only expectEmit: poolId and the LP token (a Clones.clone address minted inside the hook)
+        // cannot be known before creation, so topics stay unchecked and only the data side
+        // (currency1, dynamicFeeDisabled) is pinned.
+        vm.expectEmit(false, false, false, true, address(hook));
+        emit IMemeverseUniswapHook.PoolInitialized(
+            PoolId.wrap(bytes32(0)), address(0), Currency.wrap(address(0)), staticKey.currency1, true
+        );
+        (, staticKey,,) = router.createPoolAndAddLiquidity(
+            address(tokenA),
+            address(tokenB),
+            amountADesired,
+            amountBDesired,
+            startPrice,
+            address(this),
+            block.timestamp,
+            true
+        );
+        assertTrue(hook.poolDynamicFeeDisabled(staticKey.toId()), "static pool flag must be recorded");
+
+        PoolKey memory dynamicKey = router.getHookPoolKey(address(tokenC), address(tokenD));
+        (, dynamicKey,,) = router.createPoolAndAddLiquidity(
+            address(tokenC),
+            address(tokenD),
+            amountCDesired,
+            amountDDesired,
+            startPrice,
+            address(this),
+            block.timestamp,
+            false
+        );
+        assertFalse(hook.poolDynamicFeeDisabled(dynamicKey.toId()), "dynamic pool must stay dynamic");
+    }
+
     /// @notice Verifies addLiquidity rejects expired deadlines.
     /// @dev Covers the router deadline guard before any liquidity side effects happen.
     function testAddLiquidityReverts_WhenDeadlineExpired() external {

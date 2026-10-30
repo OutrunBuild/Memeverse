@@ -108,14 +108,8 @@ contract SettlementFacet layout at erc7201("outrun.storage.MemeverseUniswapHook"
         uint256 grossInputAmount = uint256(-int256(params.params.amountSpecified));
         SwapFeeMath.SwapFeeContext memory ctx = _resolveSwapFeeContext(params.key, params.params.zeroForOne);
 
-        // The entry price seeds the pre-swap volatility anchor. PIF (price move) uses the callback's swap-adjacent price below.
-        // Static-fee pools take no dynamic-fee state writes on any path, so the anchor refresh is gated here
-        // as defense in depth (settlement only ever targets the dynamic main pool today).
-        if (!_memeverseUniswapHookStorage.poolDynamicFeeDisabled[poolId]) {
-            DynamicFeeMath.refreshVolatilityAnchorAndCarry(
-                _memeverseUniswapHookStorage.dynamicFeeState[poolId], entrySqrtPriceX96
-            );
-        }
+        // The entry price seeds the pre-swap volatility anchor for the PIF measured in the callback.
+        _refreshVolatilityAnchorUnlessStaticFeePool(poolId, entrySqrtPriceX96);
 
         (uint256 lpFeeBps, uint256 protocolFeeBps) = FeeMath.splitFeeBps(PREORDER_SETTLEMENT_FEE_BPS);
         uint256 lpFeeInputAmount = FeeMath.feeOnAmount(grossInputAmount, lpFeeBps);
@@ -346,6 +340,18 @@ contract SettlementFacet layout at erc7201("outrun.storage.MemeverseUniswapHook"
                     .transferFrom(msg.sender, treasury_, protocolFeeInputAmount)) {
                 revert IMemeverseUniswapHook.ERC20TransferFailed();
             }
+        }
+    }
+
+    /// @dev Seeds the pre-swap volatility anchor with the settlement entry price. PIF (price move) is
+    ///      measured against the callback's swap-adjacent price, so the anchor must reflect this entry
+    ///      read. Static-fee pools take no dynamic-fee state writes on any path, so the refresh is gated
+    ///      here as defense in depth (settlement only ever targets the dynamic main pool today).
+    function _refreshVolatilityAnchorUnlessStaticFeePool(PoolId poolId, uint160 entrySqrtPriceX96) internal {
+        if (!_memeverseUniswapHookStorage.poolDynamicFeeDisabled[poolId]) {
+            DynamicFeeMath.refreshVolatilityAnchorAndCarry(
+                _memeverseUniswapHookStorage.dynamicFeeState[poolId], entrySqrtPriceX96
+            );
         }
     }
 

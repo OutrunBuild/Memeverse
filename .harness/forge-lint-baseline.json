@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generated_at": "2026-10-20T13:12:29Z",
+  "generated_at": "2026-10-30T08:27:18Z",
   "finding_count": 356,
   "notes": "Snapshot of forge-lint findings verified site-by-site as false positives or accepted patterns: encode-packed-collision hits are creationCode||abi.encode initcode assembly (fixed-length tail, injective); missing-events-access-control cannot associate erc7201 namespaced-struct writes with the emit in the same function or public caller; uninitialized-local hits are intentional zero-default idiom; reentrancy-events misfires on namespaced-storage setters with no external call; boolean-cst hits are early-return constant defaults; unused-return hits are deliberate void protocol calls (transfer return-value enforcement lives in OutrunSafeERC20). Any NEW finding beyond this set fails the gate. Regenerate: bash script/harness/forge-lint-baseline.sh regen. Style detectors (unsafe-typecast, block-timestamp) were re-enabled from exclude_lints; their pre-existing hits were snapshotted here so only new occurrences are reported. Regen intentionally re-snapshots: it is an explicit, git-reviewed acceptance decision.",
   "findings": [
@@ -524,7 +524,7 @@
       "key": "reentrancy-events|src/swap/SettlementFacet.sol|1e6425f08c9fa750"
     },
     {
-      "key": "reentrancy-events|src/swap/SwapFacet.sol|2096bc56db060674"
+      "key": "reentrancy-events|src/swap/SwapFacet.sol|7aeb4c978b5f34eb"
     },
     {
       "key": "reentrancy-events|src/swap/SwapFacet.sol|8cea6fd362d5eb26"
@@ -713,6 +713,9 @@
       "key": "reentrancy-no-eth|src/verse/MemeverseLaunchImpl.sol|f02209e2287ae59a"
     },
     {
+      "key": "reentrancy-no-eth|src/verse/MemeverseLiquidityImpl.sol|1a15c89c92414a81"
+    },
+    {
       "key": "reentrancy-no-eth|src/verse/MemeverseLiquidityImpl.sol|3804b519758f05e2"
     },
     {
@@ -722,19 +725,16 @@
       "key": "reentrancy-no-eth|src/verse/MemeverseLiquidityImpl.sol|475b9e749e347f71"
     },
     {
-      "key": "reentrancy-no-eth|src/verse/MemeverseLiquidityImpl.sol|b695775f25ccc2f3"
-    },
-    {
       "key": "reentrancy-no-eth|src/verse/MemeverseLiquidityImpl.sol|d3cdc73f75180b3e"
     },
     {
       "key": "reentrancy-no-eth|src/verse/MemeverseLiquidityImpl.sol|e6348f38b2cda053"
     },
     {
-      "key": "reentrancy-no-eth|src/verse/MemeverseLiquidityImpl.sol|f6a0ea7386875e98"
+      "key": "reentrancy-no-eth|src/verse/MemeverseLiquidityImpl.sol|f8e21e3bdb247536"
     },
     {
-      "key": "reentrancy-no-eth|src/verse/MemeverseLiquidityImpl.sol|f8e21e3bdb247536"
+      "key": "reentrancy-no-eth|src/verse/MemeverseLiquidityImpl.sol|fb9ad749cf2c5fd3"
     },
     {
       "key": "require-revert-in-loop|src/common/omnichain/LzEndpointRegistry.sol|46dbb15a3b133a92"

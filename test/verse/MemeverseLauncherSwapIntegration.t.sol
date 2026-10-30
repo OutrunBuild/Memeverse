@@ -8,7 +8,7 @@ import {ERC1967Proxy} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.s
 import {IPoolManager, SwapParams} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
 import {IUnlockCallback} from "@uniswap/v4-core/src/interfaces/callback/IUnlockCallback.sol";
 import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
-import {PoolIdLibrary} from "@uniswap/v4-core/src/types/PoolId.sol";
+import {PoolId, PoolIdLibrary} from "@uniswap/v4-core/src/types/PoolId.sol";
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
 import {IPermit2} from "permit2/src/interfaces/IPermit2.sol";
@@ -17,6 +17,7 @@ import {MemeverseSwapRouter} from "../../src/swap/MemeverseSwapRouter.sol";
 import {MemeverseUniswapHookLens} from "../../src/swap/MemeverseUniswapHookLens.sol";
 import {MemeverseUniswapHookUpgradeable} from "../../src/swap/MemeverseUniswapHookUpgradeable.sol";
 import {IMemeverseUniswapHook} from "../../src/swap/interfaces/IMemeverseUniswapHook.sol";
+import {IDynamicFeeFacet} from "../../src/swap/interfaces/IDynamicFeeFacet.sol";
 import {IMemeverseLauncher} from "../../src/verse/interfaces/IMemeverseLauncher.sol";
 import {RealisticSwapManagerHarness} from "../swap/helpers/RealisticSwapManagerHarness.sol";
 import {HookStorageHelper} from "../mocks/swap/HookStorageHelper.sol";
@@ -229,6 +230,42 @@ contract MemeverseLauncherSwapIntegrationTest is Test, MemeverseLauncherTestHelp
             launcherMemecoinAfterClaims,
             launcherMemecoinBalance - aliceClaimed - bobClaimed,
             "launcher retained only preexisting dust"
+        );
+    }
+
+    /// @notice The bootstrap marks the three auxiliary pools static-fee while the main memecoin/uAsset
+    ///         pool keeps the dynamic fee mode.
+    /// @dev `_lockVerseWithLiquidity` creates every pool through the launcher's own bootstrap router
+    ///      calls, so the per-pool flags trace exactly to the launcher's fee-mode arguments. Past the
+    ///      launch-decay window the static PT/POL pool must quote the base-fee floor of 100 bps, which
+    ///      exercises the static-fee mode end to end on the fee word execution would select.
+    function testBootstrapMarksAuxiliaryPoolsStaticFee_MainPoolStaysDynamic() external {
+        IMemeverseLauncher.Memeverse memory verse = _lockVerseWithLiquidity();
+
+        assertFalse(
+            hook.poolDynamicFeeDisabled(router.getHookPoolKey(verse.memecoin, verse.uAsset).toId()),
+            "main pool stays dynamic"
+        );
+        assertTrue(
+            hook.poolDynamicFeeDisabled(router.getHookPoolKey(verse.pol, verse.uAsset).toId()),
+            "POL/uAsset pool is static-fee"
+        );
+        assertTrue(
+            hook.poolDynamicFeeDisabled(router.getHookPoolKey(address(pt), verse.uAsset).toId()),
+            "PT/uAsset pool is static-fee"
+        );
+        assertTrue(
+            hook.poolDynamicFeeDisabled(router.getHookPoolKey(address(pt), verse.pol).toId()),
+            "PT/POL pool is static-fee"
+        );
+
+        // Post-decay the static-fee floor is max(minFeeBps, base fee) = 100 bps under the default config.
+        (,, uint32 decayDurationSeconds) = hook.defaultLaunchFeeConfig();
+        vm.warp(block.timestamp + decayDurationSeconds + 1);
+        assertEq(
+            _quoteSwapFeeBps(router.getHookPoolKey(address(pt), verse.pol).toId()),
+            100,
+            "PT/POL static pool quotes the 100 bps base fee post-decay"
         );
     }
 
@@ -480,6 +517,22 @@ contract MemeverseLauncherSwapIntegrationTest is Test, MemeverseLauncherTestHelp
                 recipient: ALICE
             })
         );
+    }
+
+    /// @dev Quotes the swap fee through the hook's read bridge using the zero-amount fee-only preview:
+    ///      capacity/curve geometry and the protection-window gates apply only to non-zero quotes, while
+    ///      the returned fee word is the same one execution would select for the pool's fee mode.
+    function _quoteSwapFeeBps(PoolId poolId) internal returns (uint256 feeBps) {
+        (uint160 sqrtPriceX96,,,) = manager.getSlot0(poolId);
+        IDynamicFeeFacet.PreparedSwapFee memory quoteFee = hook.quoteSwapFeeWithContext(
+            poolId,
+            SwapParams({zeroForOne: true, amountSpecified: 0, sqrtPriceLimitX96: 0}),
+            ALICE,
+            sqrtPriceX96,
+            0,
+            false
+        );
+        return quoteFee.feeBps;
     }
 
     function _lockVerseWithLiquidity() internal returns (IMemeverseLauncher.Memeverse memory verse) {

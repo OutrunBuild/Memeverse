@@ -174,7 +174,8 @@ contract MemeverseLiquidityImpl layout at erc7201("outrun.storage.MemeverseLaunc
         IMemecoin(memecoin).mint(address(this), mainPoolMemecoinBudget);
 
         uint256 mainPoolMemecoinUsed;
-        // Dynamic-fee mode (disableDynamicFee = false) preserves the existing pool behavior.
+        // The main pool keeps the dynamic fee curve (disableDynamicFee = false); only the auxiliary
+        // pools created below opt into the static base-fee mode.
         (mainPoolPOLRawAmount, poolKey, mainPoolMemecoinUsed, mainPoolUAssetUsed) = IMemeverseSwapRouter(swapRouter)
             .createPoolAndAddLiquidity(
                 memecoin,
@@ -202,6 +203,9 @@ contract MemeverseLiquidityImpl layout at erc7201("outrun.storage.MemeverseLaunc
         uint256 mainPoolUAssetUsed,
         uint256 totalLeveragedDebt
     ) internal returns (uint256 polUAssetUsed, uint256 ptUAssetUsed, address yt) {
+        // Fee-mode policy: all three auxiliary pools (POL/uAsset, PT/uAsset, PT/POL) bootstrap with the
+        // dynamic-fee components disabled, so they trade at the static base-fee floor for their whole
+        // lifetime; only the main memecoin/uAsset pool above keeps the dynamic fee curve.
         _safeApprove(pol, swapRouter, plan.polForPolUAsset + plan.polForPtPol);
 
         uint256 polUsedForPolUAsset;
@@ -250,8 +254,9 @@ contract MemeverseLiquidityImpl layout at erc7201("outrun.storage.MemeverseLaunc
         IPOLSplitter(_polSplitter).recordPTBackingRatio(verseId, mainPoolUAssetUsed, mainPoolPOLRawAmount);
         uint256 polUAssetRequired = FullMath.mulDiv(plan.polForPolUAsset, mainPoolUAssetUsed, mainPoolPOLRawAmount);
         uint128 polUAssetLpAmount;
-        (polUAssetLpAmount,, polUsedForPolUAsset, polUAssetUsed) =
-            _createPoolAndAddLiquidity(swapRouter, pol, uAsset, plan.polForPolUAsset, polUAssetRequired, address(this));
+        (polUAssetLpAmount,, polUsedForPolUAsset, polUAssetUsed) = _createPoolAndAddLiquidity(
+            swapRouter, pol, uAsset, plan.polForPolUAsset, polUAssetRequired, address(this), true
+        );
         memeverseLauncherStorage.auxiliaryLiquidities[verseId].polUAssetLpAmount = polUAssetLpAmount;
     }
 
@@ -316,7 +321,7 @@ contract MemeverseLiquidityImpl layout at erc7201("outrun.storage.MemeverseLaunc
         uint256 ptUAssetRequired = FullMath.mulDiv(ptForPtUAsset, mainPoolUAssetUsed, mainPoolPOLRawAmount);
         uint128 ptUAssetLpAmount;
         (ptUAssetLpAmount,, ptUsedForPtUAsset, ptUAssetUsed) =
-            _createPoolAndAddLiquidity(swapRouter, pt, uAsset, ptForPtUAsset, ptUAssetRequired, address(this));
+            _createPoolAndAddLiquidity(swapRouter, pt, uAsset, ptForPtUAsset, ptUAssetRequired, address(this), true);
         memeverseLauncherStorage.auxiliaryLiquidities[verseId].ptUAssetLpAmount = ptUAssetLpAmount;
     }
 
@@ -330,7 +335,7 @@ contract MemeverseLiquidityImpl layout at erc7201("outrun.storage.MemeverseLaunc
     ) internal returns (uint256 ptUsedForPtPol, uint256 polUsedForPtPol) {
         uint128 ptPolLpAmount;
         (ptPolLpAmount,, ptUsedForPtPol, polUsedForPtPol) =
-            _createPoolAndAddLiquidity(swapRouter, pt, pol, ptForPtPol, polForPtPol, address(this));
+            _createPoolAndAddLiquidity(swapRouter, pt, pol, ptForPtPol, polForPtPol, address(this), true);
         memeverseLauncherStorage.auxiliaryLiquidities[verseId].ptPolLpAmount = ptPolLpAmount;
     }
 
@@ -384,20 +389,30 @@ contract MemeverseLiquidityImpl layout at erc7201("outrun.storage.MemeverseLaunc
         }
     }
 
+    /// @dev Shared auxiliary-pool creation path. `disableDynamicFee` is the per-pool fee-mode switch
+    ///      forwarded to the router: bootstrap callers pass `true` so auxiliary pools trade at the
+    ///      static base-fee floor for their whole lifetime (the flag is immutable per pool).
     function _createPoolAndAddLiquidity(
         address swapRouter,
         address tokenA,
         address tokenB,
         uint256 amountADesired,
         uint256 amountBDesired,
-        address recipient
+        address recipient,
+        bool disableDynamicFee
     ) internal returns (uint128 liquidity, PoolKey memory poolKey, uint256 amountAUsed, uint256 amountBUsed) {
         uint160 startPrice =
             InitialPriceCalculator.calculateInitialSqrtPriceX96(tokenA, tokenB, amountADesired, amountBDesired);
-        // Dynamic-fee mode (disableDynamicFee = false) preserves the existing pool behavior.
         return IMemeverseSwapRouter(swapRouter)
             .createPoolAndAddLiquidity(
-                tokenA, tokenB, amountADesired, amountBDesired, startPrice, recipient, block.timestamp, false
+                tokenA,
+                tokenB,
+                amountADesired,
+                amountBDesired,
+                startPrice,
+                recipient,
+                block.timestamp,
+                disableDynamicFee
             );
     }
 

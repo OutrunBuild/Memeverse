@@ -109,9 +109,13 @@ contract SettlementFacet layout at erc7201("outrun.storage.MemeverseUniswapHook"
         SwapFeeMath.SwapFeeContext memory ctx = _resolveSwapFeeContext(params.key, params.params.zeroForOne);
 
         // The entry price seeds the pre-swap volatility anchor. PIF (price move) uses the callback's swap-adjacent price below.
-        DynamicFeeMath.refreshVolatilityAnchorAndCarry(
-            _memeverseUniswapHookStorage.dynamicFeeState[poolId], entrySqrtPriceX96
-        );
+        // Static-fee pools take no dynamic-fee state writes on any path, so the anchor refresh is gated here
+        // as defense in depth (settlement only ever targets the dynamic main pool today).
+        if (!_memeverseUniswapHookStorage.poolDynamicFeeDisabled[poolId]) {
+            DynamicFeeMath.refreshVolatilityAnchorAndCarry(
+                _memeverseUniswapHookStorage.dynamicFeeState[poolId], entrySqrtPriceX96
+            );
+        }
 
         (uint256 lpFeeBps, uint256 protocolFeeBps) = FeeMath.splitFeeBps(PREORDER_SETTLEMENT_FEE_BPS);
         uint256 lpFeeInputAmount = FeeMath.feeOnAmount(grossInputAmount, lpFeeBps);

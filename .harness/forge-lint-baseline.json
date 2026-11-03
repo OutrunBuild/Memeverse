@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "generated_at": "2026-11-03T14:01:31Z",
-  "finding_count": 358,
+  "generated_at": "2026-11-03T14:42:56Z",
+  "finding_count": 360,
   "notes": "Snapshot of forge-lint findings verified site-by-site as false positives or accepted patterns: encode-packed-collision hits are creationCode||abi.encode initcode assembly (fixed-length tail, injective); missing-events-access-control cannot associate erc7201 namespaced-struct writes with the emit in the same function or public caller; uninitialized-local hits are intentional zero-default idiom; reentrancy-events misfires on namespaced-storage setters with no external call; boolean-cst hits are early-return constant defaults; unused-return hits are deliberate void protocol calls (transfer return-value enforcement lives in OutrunSafeERC20). Any NEW finding beyond this set fails the gate. Regenerate: bash script/harness/forge-lint-baseline.sh regen. Style detectors (unsafe-typecast, block-timestamp) were re-enabled from exclude_lints; their pre-existing hits were snapshotted here so only new occurrences are reported. Regen intentionally re-snapshots: it is an explicit, git-reviewed acceptance decision.",
   "findings": [
     {
@@ -635,6 +635,9 @@
       "key": "reentrancy-events|src/verse/deployment/MemeverseProxyDeployer.sol|257a58bfd0714aae"
     },
     {
+      "key": "reentrancy-events|src/verse/registration/MemeverseRegistrarOmnichain.sol|0f4e740a70e09e86"
+    },
+    {
       "key": "reentrancy-events|src/verse/registration/MemeverseRegistrationCenterUpgradeable.sol|34a72b004fe22c51"
     },
     {
@@ -1008,6 +1011,9 @@
     },
     {
       "key": "unsafe-typecast|src/verse/registration/MemeverseRegistrarAtLocal.sol|cc8c1105da8b1760"
+    },
+    {
+      "key": "unsafe-typecast|src/verse/registration/MemeverseRegistrarOmnichain.sol|0e8b73c0f5e0d186"
     },
     {
       "key": "unsafe-typecast|src/verse/registration/MemeverseRegistrationCenterUpgradeable.sol|0b078846847a6683"

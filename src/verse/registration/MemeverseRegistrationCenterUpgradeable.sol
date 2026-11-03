@@ -309,12 +309,11 @@ contract MemeverseRegistrationCenterUpgradeable layout at erc7201("outrun.storag
         );
         require(bytes(param.name).length > 0 && bytes(param.name).length < 32, InvalidLength());
         require(bytes(param.symbol).length > 0 && bytes(param.symbol).length < 32, InvalidLength());
-        require(bytes(param.uri).length > 0, InvalidLength());
-        require(bytes(param.desc).length > 0 && bytes(param.desc).length < 256, InvalidLength());
         // Metadata size caps: the uri and communities strings are abi-encoded into the cross-chain
         // registration message, so unbounded sizes would inflate LayerZero message fees and remote
         // receive gas. Inclusive bounds — uri up to 512 bytes, communities up to 6 entries of 64 bytes.
-        require(bytes(param.uri).length <= 512, InvalidLength());
+        require(bytes(param.uri).length > 0 && bytes(param.uri).length <= 512, InvalidLength());
+        require(bytes(param.desc).length > 0 && bytes(param.desc).length < 256, InvalidLength());
         require(param.communities.length <= 6, InvalidLength());
         // Per-entry cap flagged inside the loop, reverted once outside: an in-loop require is a
         // lint-gated pattern here, and the hoisted revert keeps identical all-entries-<=-64 semantics.

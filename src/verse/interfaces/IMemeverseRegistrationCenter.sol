@@ -127,6 +127,22 @@ interface IMemeverseRegistrationCenter {
 
     event Registration(uint256 indexed uniqueId, RegistrationParam param);
 
+    /**
+     * @notice Emitted when an inbound registration message cannot be decoded and is absorbed instead of
+     *         reverting.
+     * @dev Field contract per failure site: when no sender word is readable (message shorter than 32
+     *      bytes) the payload carries refundee = 0, refundAmount = 0 and empty reason/symbol — the dropped
+     *      value stays on the center. When the sender word is readable but the param segment fails to
+     *      decode, refundee = that sender, refundAmount = the refunded msg.value, reason = the raw decode
+     *      revert data, and symbol stays empty (no param could be read).
+     * @param guid LayerZero guid of the failed inbound message.
+     * @param refundee Address the dropped native value was refunded to (zero when undecodable).
+     * @param refundAmount Native amount actually transferred out as the refund.
+     * @param reason Raw revert data of the failed param decode (empty when the sender word was unreadable).
+     * @param symbol Symbol of the failed registration (empty when no param segment could be decoded).
+     */
+    event RegistrationFailed(bytes32 indexed guid, address refundee, uint256 refundAmount, bytes reason, string symbol);
+
     event RemoveGasDust(address indexed receiver, uint256 dust);
 
     event SetSupportedUAsset(address uAsset, bool isSupported);

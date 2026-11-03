@@ -243,6 +243,19 @@ contract MemeverseRegistrationCenterUpgradeable layout at erc7201("outrun.storag
         _lzSend(dstEid, message, options, fee, refundAddress);
     }
 
+    /// @notice Decodes the param segment of an inbound registration message.
+    /// @dev Inbound wire format is `abi.encode(sender, RegistrationParam)`. The decode is atomic on the
+    ///      FULL message — never a `_message[32:]`/`_message[64:]` slice: under 1-tuple offset semantics
+    ///      any slice misaligns every word and reverts. Only the center itself may call this
+    ///      (`lzSend`-style onlySelf convention) because it exists purely so `_lzReceive`'s try/catch can
+    ///      observe a param-decode failure as a catchable external call.
+    /// @param message Full inbound message (sender word followed by the param segment).
+    /// @return param Decoded registration parameter.
+    function lzDecodeParam(bytes calldata message) external view returns (RegistrationParam memory param) {
+        require(msg.sender == address(this), PermissionDenied());
+        (, param) = abi.decode(message, (address, RegistrationParam));
+    }
+
     function _omnichainSend(uint32[] memory omnichainIds, IMemeverseRegistrar.MemeverseParam memory param) internal {
         bytes memory message = abi.encode(param);
         (uint256 totalFee, uint256[] memory fees, uint32[] memory eids) = quoteSend(omnichainIds, message);
@@ -324,10 +337,17 @@ contract MemeverseRegistrationCenterUpgradeable layout at erc7201("outrun.storag
         param.omnichainIds = MemeverseRegistrationLib.deduplicate(omnichainIds);
     }
 
+    /// @dev Inbound messages are sender-wrapped: `abi.encode(sender, RegistrationParam)`. Decoding is
+    ///      two-stage so a malformed message never reverts the delivery (a revert would push the packet
+    /// back into LayerZero's retry loop): stage 1 recovers the sender by direct byte lookup, stage 2
+    ///      decodes the param segment atomically via the onlySelf helper inside a try/catch. Failure
+    ///      sites emit `RegistrationFailed`: no readable sender word -> empty-contract fields (nothing to
+    ///      refund, the dropped value stays on the center); param-segment failure -> refund msg.value to
+    ///      the stage-1 sender. Execution failures inside `registration` after a successful decode are
+    ///      NOT caught here.
     function _lzReceive(
         Origin calldata _origin,
-        bytes32,
-        /*_guid*/
+        bytes32 _guid,
         bytes calldata _message,
         address,
         /*_executor*/
@@ -339,7 +359,28 @@ contract MemeverseRegistrationCenterUpgradeable layout at erc7201("outrun.storag
     {
         address registrar = registrationCenterStorage.memeverseRegistrar;
         require(_origin.sender == bytes32(uint256(uint160(registrar))), PermissionDenied());
-        registration(abi.decode(_message, (RegistrationParam)));
+
+        // Stage 1 — sender lookup. A sender-wrapped encoding places the source-chain sender in word0's
+        // low 20 bytes (bytes 12..32), so a byte-direct read recovers it WITHOUT relying on ABI decoding:
+        // this granularity must survive even when the param segment behind it is garbage. A message
+        // shorter than one word cannot carry a sender at all — absorb with the empty-contract fields
+        // (zero refundee/amount, empty reason/symbol); the dropped value stays on the center because
+        // there is no address to refund to.
+        if (_message.length < 32) {
+            emit RegistrationFailed(_guid, address(0), 0, "", "");
+            return;
+        }
+        address sender = address(bytes20(_message[12:32]));
+
+        // Stage 2 — atomic param decode of the FULL message behind an external self-call, so a decode
+        // revert lands in the catch instead of bubbling up. The refund carries exactly msg.value (the
+        // executor-dropped native amount) and refundAmount reports the amount actually transferred.
+        try this.lzDecodeParam(_message) returns (RegistrationParam memory param) {
+            registration(param);
+        } catch (bytes memory dReason) {
+            emit RegistrationFailed(_guid, sender, msg.value, dReason, "");
+            _transferOut(NATIVE, sender, msg.value);
+        }
     }
 
     /*/////////////////////////////////////////////////////

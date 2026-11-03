@@ -183,6 +183,9 @@ contract MemeverseRegistrationCenterTest is Test {
     using OptionsBuilder for bytes;
 
     address internal constant OWNER = address(0xABCD);
+    // Source-chain user encoded as the leading word of the sender-wrapped registration message
+    // (`abi.encode(sender, param)`); the hub's decode recovers it from word0's low 20 bytes to route refunds.
+    address internal constant REMOTE_SENDER = address(0xFEED);
     uint32 internal constant REMOTE_CHAIN_ID = 202;
     uint32 internal constant REMOTE_EID = 302;
     uint32 internal constant SOURCE_EID = 401;
@@ -629,11 +632,78 @@ contract MemeverseRegistrationCenterTest is Test {
             Origin({srcEid: SOURCE_EID, sender: bytes32(uint256(uint160(address(registrar)))), nonce: 1});
 
         vm.prank(address(endpoint));
-        center.lzReceive(origin, bytes32("guid"), abi.encode(param), address(0), "");
+        center.lzReceive(origin, bytes32("guid"), abi.encode(REMOTE_SENDER, param), address(0), "");
 
         assertEq(registrar.lastUAsset(), param.uAsset);
         assertEq(registrar.lastName(), param.name);
         assertEq(registrar.lastSymbol(), param.symbol);
+    }
+
+    /// @notice Test lz receive decodes the sender-wrapped message and still emits Registration.
+    /// @dev Inbound wire format is `abi.encode(sender, param)`: word0 carries the source-chain sender,
+    ///      the param segment decodes atomically from the full message, and the happy path must be
+    ///      indistinguishable from the old bare-param format apart from the wrapping.
+    function testLzReceiveDecodesSenderWrappedMessage() external {
+        IMemeverseRegistrationCenter.RegistrationParam memory param = _localOnlyRegistrationParam();
+        Origin memory origin =
+            Origin({srcEid: SOURCE_EID, sender: bytes32(uint256(uint160(address(registrar)))), nonce: 1});
+        uint256 expectedUniqueId = uint256(keccak256(abi.encodePacked(param.symbol, uint192(1), param.uAsset)));
+
+        vm.prank(address(endpoint));
+        vm.expectEmit(true, false, false, true);
+        emit IMemeverseRegistrationCenter.Registration(expectedUniqueId, param);
+        center.lzReceive(origin, bytes32("guid"), abi.encode(REMOTE_SENDER, param), address(0), "");
+
+        assertEq(registrar.lastSymbol(), param.symbol);
+        assertEq(registrar.lastUAsset(), param.uAsset);
+        (, uint64 endTime, uint192 nonce) = center.symbolRegistry(param.symbol);
+        assertEq(endTime, uint64(block.timestamp + param.durationDays * center.DAY()));
+        assertEq(nonce, 1);
+    }
+
+    /// @notice Test a message shorter than the sender word is absorbed as an event-only failure.
+    /// @dev Without a readable 32-byte sender word there is no refund destination, so the dropped native
+    ///      value stays on the center and the failure surfaces only as `RegistrationFailed` with the
+    ///      empty-contract fields: refundee zero, refund zero, empty reason and symbol.
+    function testSenderDecodeFailureAbsorbsEventOnly() external {
+        Origin memory origin =
+            Origin({srcEid: SOURCE_EID, sender: bytes32(uint256(uint160(address(registrar)))), nonce: 1});
+        vm.deal(address(endpoint), 1 ether);
+
+        vm.prank(address(endpoint));
+        vm.expectEmit(true, false, false, true);
+        emit IMemeverseRegistrationCenter.RegistrationFailed(bytes32("guid"), address(0), 0, "", "");
+        center.lzReceive{value: 0.1 ether}(origin, bytes32("guid"), bytes("short"), address(0), "");
+
+        assertEq(address(center).balance, 0.1 ether, "unrefundable dropped value must stay on the center");
+        assertEq(address(endpoint).balance, 0.9 ether);
+        assertEq(registrar.lastSymbol(), "", "no registration may run without a readable sender word");
+    }
+
+    /// @notice Test a garbled param segment refunds the dropped native value to the decoded sender.
+    /// @dev word0 still carries a valid sender (recovered by byte-direct read, independent of ABI
+    ///      decoding) while the remainder cannot decode as a RegistrationParam. The hub must emit
+    ///      `RegistrationFailed` with refundee = sender and refundAmount = the transferred msg.value,
+    ///      send that value back, and never reach `registration`. A raw `abi.decode` input failure
+    ///      reverts with empty returndata, so the recorded reason is empty.
+    function testParamDecodeFailureRefundsSender() external {
+        Origin memory origin =
+            Origin({srcEid: SOURCE_EID, sender: bytes32(uint256(uint160(address(registrar)))), nonce: 1});
+        // word0 = sender; word1 = the 0x40 param offset a real encoding would carry; then a single
+        // 32-byte tail, so decoding a RegistrationParam at that offset overruns on its first field read.
+        bytes memory message =
+            bytes.concat(bytes32(uint256(uint160(REMOTE_SENDER))), bytes32(uint256(0x40)), bytes32(uint256(0x20)));
+        vm.deal(address(endpoint), 1 ether);
+
+        vm.prank(address(endpoint));
+        vm.expectEmit(true, false, false, true);
+        emit IMemeverseRegistrationCenter.RegistrationFailed(bytes32("guid"), REMOTE_SENDER, 0.1 ether, "", "");
+        center.lzReceive{value: 0.1 ether}(origin, bytes32("guid"), message, address(0), "");
+
+        assertEq(REMOTE_SENDER.balance, 0.1 ether, "param-decode failure must refund msg.value to the sender");
+        assertEq(address(center).balance, 0);
+        assertEq(address(endpoint).balance, 0.9 ether);
+        assertEq(registrar.lastSymbol(), "", "no registration may run when the param segment is garbled");
     }
 
     /// @notice Test lz receive rejects unexpected sender and lz send is self only.
@@ -646,7 +716,7 @@ contract MemeverseRegistrationCenterTest is Test {
 
         vm.prank(address(endpoint));
         vm.expectRevert(IMemeverseRegistrationCenter.PermissionDenied.selector);
-        center.lzReceive(badOrigin, bytes32("guid"), abi.encode(param), address(0), "");
+        center.lzReceive(badOrigin, bytes32("guid"), abi.encode(REMOTE_SENDER, param), address(0), "");
 
         vm.expectRevert(IMemeverseRegistrationCenter.PermissionDenied.selector);
         center.lzSend(
@@ -909,7 +979,7 @@ contract MemeverseRegistrationCenterTest is Test {
             Origin({srcEid: SOURCE_EID, sender: bytes32(uint256(uint160(address(registrar)))), nonce: 1});
         vm.prank(address(endpoint));
         vm.expectRevert(IMemeverseRegistrationCenter.PermissionDenied.selector);
-        center.lzReceive(oldOrigin, bytes32("guid"), abi.encode(param), address(0), "");
+        center.lzReceive(oldOrigin, bytes32("guid"), abi.encode(REMOTE_SENDER, param), address(0), "");
 
         // Intermediate fail-closed state, side 2: inbound from the NEW origin dies at the OApp base's
         // peer check — the pointer moved but the peer did not.
@@ -917,7 +987,7 @@ contract MemeverseRegistrationCenterTest is Test {
             Origin({srcEid: SOURCE_EID, sender: bytes32(uint256(uint160(address(newRegistrar)))), nonce: 2});
         vm.prank(address(endpoint));
         vm.expectRevert(abi.encodeWithSelector(IOAppCore.OnlyPeer.selector, SOURCE_EID, newOrigin.sender));
-        center.lzReceive(newOrigin, bytes32("guid"), abi.encode(param), address(0), "");
+        center.lzReceive(newOrigin, bytes32("guid"), abi.encode(REMOTE_SENDER, param), address(0), "");
 
         // Paired setPeer completes the runbook: inbound from the NEW origin now registers (fresh symbol,
         // since the local-path registration above locked the previous one).
@@ -925,7 +995,7 @@ contract MemeverseRegistrationCenterTest is Test {
         center.setPeer(SOURCE_EID, bytes32(uint256(uint160(address(newRegistrar)))));
         param.symbol = "INBOUND";
         vm.prank(address(endpoint));
-        center.lzReceive(newOrigin, bytes32("guid"), abi.encode(param), address(0), "");
+        center.lzReceive(newOrigin, bytes32("guid"), abi.encode(REMOTE_SENDER, param), address(0), "");
 
         assertEq(newRegistrar.lastSymbol(), "INBOUND");
         assertEq(newRegistrar.lastUAsset(), param.uAsset);

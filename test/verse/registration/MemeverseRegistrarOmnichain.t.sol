@@ -2,7 +2,9 @@
 pragma solidity ^0.8.35;
 
 import {Test} from "forge-std/Test.sol";
+import {Vm} from "forge-std/Vm.sol";
 import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
+import {PausableUpgradeable} from "@openzeppelin/contracts-upgradeable/utils/PausableUpgradeable.sol";
 import {
     MessagingFee,
     MessagingParams,
@@ -15,16 +17,38 @@ import {OptionsBuilder} from "@layerzerolabs/oapp-evm/contracts/oapp/libs/Option
 
 import {MemeverseRegistrarOmnichain} from "../../../src/verse/registration/MemeverseRegistrarOmnichain.sol";
 import {NeverRenounceable} from "../../../src/common/access/NeverRenounceable.sol";
+import {ICrossChainSendErrors} from "../../../src/common/types/ICrossChainSendErrors.sol";
 import {IMemeverseRegistrar} from "../../../src/verse/interfaces/IMemeverseRegistrar.sol";
+import {IMemeverseRegistrarAtLocal} from "../../../src/verse/interfaces/IMemeverseRegistrarAtLocal.sol";
 import {IMemeverseRegistrarOmnichain} from "../../../src/verse/interfaces/IMemeverseRegistrarOmnichain.sol";
 import {IMemeverseRegistrationCenter} from "../../../src/verse/interfaces/IMemeverseRegistrationCenter.sol";
+import {IMemeverseLauncher} from "../../../src/verse/interfaces/IMemeverseLauncher.sol";
 
 contract MockOmnichainLauncher {
+    /// @dev Unknown-to-the-protocol custom error used to prove the spoke's default absorption of any
+    ///      selector outside the routing tables.
+    error UnknownMockFailure();
+
     uint256 public lastRegisteredUniqueId;
     address public lastRegisteredUAsset;
     bool public lastRegisteredFlashGenesis;
     uint256 public lastExternalInfoUniqueId;
     string public lastUri;
+    /// @dev Raw revert data armed for `registerMemeverse` (applies only while `registerMemeverseReverts`
+    ///      is true, so a bare empty-payload revert() can be armed without colliding with "not armed").
+    bool public registerMemeverseReverts;
+    bytes public registerMemeverseRevertData;
+
+    /// @notice Arm or disarm a raw revert inside register memeverse.
+    /// @dev Lets tests surface any downstream error selector (launcher pause/config errors, bare
+    ///      revert(), Panic payloads) through the registration call, the way a real launcher bubbles
+    ///      failures back into the spoke's execution call.
+    /// @param revertData Raw revert bytes to surface (may be empty — a bare revert()).
+    /// @param enabled Whether the injection is active.
+    function setRegisterMemeverseRevertData(bytes memory revertData, bool enabled) external {
+        registerMemeverseReverts = enabled;
+        registerMemeverseRevertData = revertData;
+    }
 
     /// @notice Register memeverse.
     /// @param name See implementation.
@@ -45,6 +69,15 @@ contract MockOmnichainLauncher {
         address uAsset,
         bool flashGenesis
     ) external {
+        if (registerMemeverseReverts) {
+            bytes memory revertData = registerMemeverseRevertData;
+            assembly {
+                revert(add(revertData, 32), mload(revertData))
+            }
+        }
+        // Mirrors the real launcher's stale-delivery gate so `RegistrationExpired` has a natural
+        // (non-injected) trigger: a delivery whose fundraising window is already closed must fail.
+        require(endTime > block.timestamp, IMemeverseLauncher.RegistrationExpired());
         name;
         symbol;
         endTime;
@@ -336,6 +369,219 @@ contract MemeverseRegistrarOmnichainTest is Test {
         registrar.lzReceive(origin, bytes32("guid"), abi.encode(param), address(0), "");
     }
 
+    /// @notice Test a stale replication delivery (past endTime) is absorbed as an event-only failure.
+    /// @dev The spoke fan-out carries no native value, so unlike the hub's absorb there is no refund to
+    ///      assert — the deterministic `RegistrationExpired` failure must simply not revert the delivery,
+    ///      emit `MemeverseReplicationFailed` with the raw reason and the param symbol, and leave the
+    ///      launcher's registration path untouched.
+    function testSpokeRegistrationExpiredAbsorbed() external {
+        IMemeverseRegistrar.MemeverseParam memory param = _memeverseParam();
+        // Stale fundraising window: the replication lands after the verse's genesis already ended.
+        param.endTime = uint64(block.timestamp - 1);
+        uint256 registeredIdBefore = launcher.lastRegisteredUniqueId();
+        uint256 externalInfoIdBefore = launcher.lastExternalInfoUniqueId();
+
+        vm.prank(address(endpoint));
+        vm.expectEmit(true, false, false, true);
+        emit IMemeverseRegistrarOmnichain.MemeverseReplicationFailed(
+            bytes32("guid"), abi.encodeWithSelector(IMemeverseLauncher.RegistrationExpired.selector), param.symbol
+        );
+        registrar.lzReceive(_centerOrigin(1), bytes32("guid"), abi.encode(param), address(0), "");
+
+        assertEq(
+            launcher.lastRegisteredUniqueId(), registeredIdBefore, "an absorbed stale delivery must never register"
+        );
+        assertEq(
+            launcher.lastExternalInfoUniqueId(),
+            externalInfoIdBefore,
+            "the external-info call must not run after a failed registration"
+        );
+    }
+
+    /// @notice Test the retryable set: transient spoke failures rethrow verbatim, the packet stays deliverable.
+    /// @dev Table-driven over all five spoke retryable selectors. Each row injects the bare selector as the
+    ///      launcher's revert data so the failure surfaces inside the execution call; the delivery must revert
+    ///      with the SAME selector byte-for-byte (raw low-level call pins the full revert data) and must not
+    ///      emit `MemeverseReplicationFailed` (recorded-logs scan) — the packet stays in LayerZero's retry
+    ///      loop instead of being silently absorbed. Clearing the injection and re-delivering the same
+    ///      message must then register, proving a retry actually succeeds once the transient condition is
+    ///      gone. Unlike the hub list, `InvalidOmnichainId` rethrows here (registry wiring is fixable) while
+    ///      `InsufficientLzFee` is absent (the spoke receive path pays no LayerZero fee).
+    function testSpokeRetryableRethrows() external {
+        bytes4[] memory retryableSelectors = new bytes4[](5);
+        retryableSelectors[0] = PausableUpgradeable.EnforcedPause.selector;
+        retryableSelectors[1] = IMemeverseLauncher.LaunchImplNotSet.selector;
+        retryableSelectors[2] = IMemeverseRegistrationCenter.PermissionDenied.selector;
+        retryableSelectors[3] = IMemeverseLauncher.ZeroInput.selector;
+        retryableSelectors[4] = IMemeverseLauncher.InvalidOmnichainId.selector;
+
+        for (uint256 i = 0; i < retryableSelectors.length; ++i) {
+            bytes4 selector = retryableSelectors[i];
+            IMemeverseRegistrar.MemeverseParam memory param = _memeverseParam();
+            bytes memory message = abi.encode(param);
+            uint256 registeredIdBefore = launcher.lastRegisteredUniqueId();
+
+            launcher.setRegisterMemeverseRevertData(abi.encodePacked(selector), true);
+            vm.recordLogs();
+            vm.prank(address(endpoint));
+            (bool ok, bytes memory ret) = address(registrar)
+                .call(
+                    abi.encodeCall(
+                        registrar.lzReceive, (_centerOrigin(uint64(i + 1)), bytes32("guid"), message, address(0), "")
+                    )
+                );
+
+            assertFalse(ok, "a retryable member must rethrow (the delivery reverts)");
+            assertEq(ret, abi.encodePacked(selector), "the rethrown reason must carry the member selector verbatim");
+            assertFalse(
+                _logsContainReplicationFailed(vm.getRecordedLogs()),
+                "the rethrow path must not emit MemeverseReplicationFailed"
+            );
+            assertEq(
+                launcher.lastRegisteredUniqueId(),
+                registeredIdBefore,
+                "no registration may run while the failure rethrows"
+            );
+
+            // Same packet, transient condition cleared: the retry registers.
+            launcher.setRegisterMemeverseRevertData("", false);
+            vm.prank(address(endpoint));
+            registrar.lzReceive(_centerOrigin(uint64(i + 1)), bytes32("guid"), message, address(0), "");
+            assertEq(
+                launcher.lastRegisteredUniqueId(), param.uniqueId, "the cleared packet must register on re-delivery"
+            );
+        }
+    }
+
+    /// @notice Test selector routing: every custom error of the center, launcher, and registrar interfaces
+    ///         routes to the direction the spoke retryable list prescribes.
+    /// @dev Selector-collision regression, same table-driven method as the hub's routing map: names shared
+    ///      across interfaces (`InvalidLength`, `ZeroInput`, `PermissionDenied`, `InvalidOmnichainId`) route
+    ///      by selector, not by declaring interface, so the table pins each side explicitly. The spoke list
+    ///      intentionally differs from the hub's in both directions: `InvalidOmnichainId` rethrows here
+    ///      (the hub absorbs it) and `InsufficientLzFee` is absorbed here (the hub retries it — the spoke
+    ///      receive path has no value pipe to top up). Each row injects the bare selector as the launcher's
+    ///      revert data; routing reads bytes4(reason) only, so argless 4-byte payloads cover the
+    ///      arg-carrying errors too.
+    function testSpokeSelectorRoutingMap() external {
+        IMemeverseRegistrar.MemeverseParam memory param = _memeverseParam();
+        bytes memory message = abi.encode(param);
+
+        bytes4[] memory rethrowSelectors = new bytes4[](9);
+        rethrowSelectors[0] = PausableUpgradeable.EnforcedPause.selector; // launcher's OZ pausing base
+        rethrowSelectors[1] = IMemeverseLauncher.LaunchImplNotSet.selector;
+        rethrowSelectors[2] = IMemeverseRegistrationCenter.PermissionDenied.selector;
+        rethrowSelectors[3] = IMemeverseLauncher.PermissionDenied.selector; // same selector, launcher side
+        rethrowSelectors[4] = IMemeverseRegistrarAtLocal.PermissionDenied.selector; // ditto, registrar side
+        rethrowSelectors[5] = IMemeverseLauncher.ZeroInput.selector;
+        rethrowSelectors[6] = IMemeverseRegistrationCenter.ZeroInput.selector; // same selector, center side
+        rethrowSelectors[7] = IMemeverseLauncher.InvalidOmnichainId.selector; // spoke rethrows; hub absorbs
+        rethrowSelectors[8] = IMemeverseRegistrationCenter.InvalidOmnichainId.selector; // ditto, center side
+
+        for (uint256 i = 0; i < rethrowSelectors.length; ++i) {
+            launcher.setRegisterMemeverseRevertData(abi.encodePacked(rethrowSelectors[i]), true);
+            vm.prank(address(endpoint));
+            vm.expectRevert(rethrowSelectors[i]);
+            registrar.lzReceive(_centerOrigin(uint64(i + 1)), bytes32("guid"), message, address(0), "");
+        }
+
+        bytes4[] memory absorbSelectors = new bytes4[](33);
+        absorbSelectors[0] = IMemeverseRegistrarOmnichain.InsufficientLzFee.selector; // hub retries; spoke absorbs
+        absorbSelectors[1] = IMemeverseRegistrationCenter.InvalidUAsset.selector;
+        absorbSelectors[2] = IMemeverseRegistrationCenter.InvalidInput.selector;
+        absorbSelectors[3] = IMemeverseRegistrationCenter.InvalidLength.selector;
+        absorbSelectors[4] = IMemeverseRegistrationCenter.InvalidDurationDays.selector;
+        absorbSelectors[5] = IMemeverseRegistrationCenter.SymbolNotUnlock.selector;
+        absorbSelectors[6] = IMemeverseRegistrationCenter.UpgradeEndpointMismatch.selector;
+        absorbSelectors[7] = IMemeverseRegistrationCenter.UpgradeEndpointUnreadable.selector;
+        absorbSelectors[8] = IMemeverseRegistrationCenter.UpgradeTargetCodeNotReady.selector;
+        absorbSelectors[9] = IMemeverseLauncher.InvalidLength.selector; // same selector as the center's, still absorbed
+        absorbSelectors[10] = IMemeverseLauncher.InvalidClaim.selector;
+        absorbSelectors[11] = IMemeverseLauncher.NoPOLAvailable.selector;
+        absorbSelectors[12] = IMemeverseLauncher.InvalidPreorderSettlementConfig.selector;
+        absorbSelectors[13] = IMemeverseLauncher.HookAlreadyConfigured.selector;
+        absorbSelectors[14] = IMemeverseLauncher.NotRefundStage.selector;
+        absorbSelectors[15] = IMemeverseLauncher.InvalidVerseId.selector;
+        absorbSelectors[16] = IMemeverseLauncher.NotGenesisStage.selector;
+        absorbSelectors[17] = IMemeverseLauncher.FeeRateOverFlow.selector;
+        absorbSelectors[18] = IMemeverseLauncher.NotUnlockedStage.selector;
+        absorbSelectors[19] = IMemeverseLauncher.InvalidLzFee.selector;
+        absorbSelectors[20] = IMemeverseLauncher.ReachedFinalStage.selector;
+        absorbSelectors[21] = IMemeverseLauncher.InsufficientLPBalance.selector;
+        absorbSelectors[22] = IMemeverseLauncher.SlippageProtectionRequired.selector;
+        absorbSelectors[23] = IMemeverseLauncher.NotReachedLockedStage.selector;
+        absorbSelectors[24] = IMemeverseLauncher.StillInGenesisStage.selector;
+        absorbSelectors[25] = IMemeverseLauncher.FundBasedAmountTooHigh.selector;
+        absorbSelectors[26] = IMemeverseLauncher.TotalGenesisFundsTooHigh.selector;
+        absorbSelectors[27] = IMemeverseLauncher.VirtualAssetsTooLow.selector;
+        absorbSelectors[28] = IMemeverseLauncher.SettlementImplNotSet.selector;
+        absorbSelectors[29] = IMemeverseLauncher.LiquidityImplNotSet.selector;
+        absorbSelectors[30] = IMemeverseLauncher.RegistrationExpired.selector; // the spoke's natural absorb
+        absorbSelectors[31] = ICrossChainSendErrors.DustAmount.selector; // launcher's cross-chain send guard
+        absorbSelectors[32] = IMemeverseRegistrarAtLocal.ZeroAddress.selector;
+
+        for (uint256 i = 0; i < absorbSelectors.length; ++i) {
+            bytes memory reason = abi.encodePacked(absorbSelectors[i]);
+            launcher.setRegisterMemeverseRevertData(reason, true);
+            vm.prank(address(endpoint));
+            vm.expectEmit(true, false, false, true);
+            emit IMemeverseRegistrarOmnichain.MemeverseReplicationFailed(bytes32("guid"), reason, param.symbol);
+            registrar.lzReceive(
+                _centerOrigin(uint64(rethrowSelectors.length + i + 1)), bytes32("guid"), message, address(0), ""
+            );
+            assertEq(
+                launcher.lastRegisteredUniqueId(), 0, "an absorbed selector must never reach the registration path"
+            );
+        }
+    }
+
+    /// @notice Test an empty revert reason is never absorbed: a bare revert() rethrows the delivery.
+    /// @dev A reason shorter than 4 bytes carries no selector to route on — absorbing it would silently
+    ///      eat unknown failure classes, so the default flips to rethrow and the packet stays in the
+    ///      LayerZero retry loop.
+    function testSpokeEmptyReasonRethrows() external {
+        launcher.setRegisterMemeverseRevertData(bytes(""), true);
+        IMemeverseRegistrar.MemeverseParam memory param = _memeverseParam();
+
+        vm.recordLogs();
+        vm.prank(address(endpoint));
+        (bool ok, bytes memory ret) = address(registrar)
+            .call(
+                abi.encodeCall(
+                    registrar.lzReceive, (_centerOrigin(1), bytes32("guid"), abi.encode(param), address(0), "")
+                )
+            );
+
+        assertFalse(ok, "an empty reason must rethrow (the delivery reverts)");
+        assertEq(ret, bytes(""), "the rethrown reason must stay empty");
+        assertFalse(
+            _logsContainReplicationFailed(vm.getRecordedLogs()),
+            "the rethrow path must not emit MemeverseReplicationFailed"
+        );
+        assertEq(launcher.lastRegisteredUniqueId(), 0, "no registration may run while the failure rethrows");
+    }
+
+    /// @notice Test an unknown custom error is absorbed with the event only (default direction).
+    /// @dev `UnknownMockFailure` is declared nowhere in the protocol, so the routing tables cannot match
+    ///      it: the spoke's default direction must absorb — deliver without reverting, emit
+    ///      `MemeverseReplicationFailed` carrying the raw reason and the param symbol, and never reach the
+    ///      registration path.
+    function testSpokeUnknownAbsorbed() external {
+        launcher.setRegisterMemeverseRevertData(
+            abi.encodeWithSelector(MockOmnichainLauncher.UnknownMockFailure.selector), true
+        );
+        IMemeverseRegistrar.MemeverseParam memory param = _memeverseParam();
+
+        vm.prank(address(endpoint));
+        vm.expectEmit(true, false, false, true);
+        emit IMemeverseRegistrarOmnichain.MemeverseReplicationFailed(
+            bytes32("guid"), abi.encodeWithSelector(MockOmnichainLauncher.UnknownMockFailure.selector), param.symbol
+        );
+        registrar.lzReceive(_centerOrigin(1), bytes32("guid"), abi.encode(param), address(0), "");
+
+        assertEq(launcher.lastRegisteredUniqueId(), 0, "an absorbed unknown failure must never register");
+    }
+
     /// @notice Test renounceOwnership is permanently disabled (never-renounceable repo invariant).
     /// @dev The error is declared on the shared `NeverRenounceable` base inherited by
     ///      `MemeverseRegistrarAbstract`, hence the base-qualified selector.
@@ -352,6 +598,28 @@ contract MemeverseRegistrarOmnichainTest is Test {
         assembly {
             word := mload(add(data, 32))
         }
+    }
+
+    /// @notice Inbound origin shaped like a center-sourced replication packet.
+    /// @dev `0xBEEF` is the peer address configured for `CENTER_EID` in `setUp`.
+    /// @param nonce Distinguishes deliveries so each one mirrors a distinct LayerZero packet.
+    function _centerOrigin(uint64 nonce) internal pure returns (Origin memory) {
+        return Origin({srcEid: CENTER_EID, sender: bytes32(uint256(uint160(address(0xBEEF)))), nonce: nonce});
+    }
+
+    /// @notice Whether the recorded logs contain any `MemeverseReplicationFailed` emission by the registrar.
+    /// @dev Negative-space pin for rethrow rows: cheatcode-recorded logs survive the delivery revert, so
+    ///      an empty scan proves the rethrow branch never emitted the absorb event before reverting.
+    function _logsContainReplicationFailed(Vm.Log[] memory logs) internal view returns (bool) {
+        for (uint256 i = 0; i < logs.length; ++i) {
+            if (
+                logs[i].topics.length != 0 && logs[i].emitter == address(registrar)
+                    && logs[i].topics[0] == IMemeverseRegistrarOmnichain.MemeverseReplicationFailed.selector
+            ) {
+                return true;
+            }
+        }
+        return false;
     }
 
     function _registrationParam() internal view returns (IMemeverseRegistrationCenter.RegistrationParam memory param) {

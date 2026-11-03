@@ -122,7 +122,12 @@ contract MemeverseRegistrarOmnichain is IMemeverseRegistrarOmnichain, MemeverseR
         view
         returns (bytes memory message, bytes memory options, uint256 lzFee)
     {
-        message = abi.encode(param);
+        // Sender-wrapped wire format, matching the center's `abi.decode(message, (address,
+        // RegistrationParam))`: the remote sender is not recoverable from the LayerZero origin (that
+        // word is the registrar itself), so the payer travels in the message to be refundable there.
+        // Because both callers reach this line, `msg.sender` is the quoting user in `quoteRegister`'s
+        // view context and the sender in `registerAtCenter`, so quote and send build one message.
+        message = abi.encode(msg.sender, param);
         uint256 length = param.omnichainIds.length;
         RegistrationGasLimit memory _registrationGasLimit = registrationGasLimit;
         uint80 gasLimit = _registrationGasLimit.baseRegistrationGasLimit;

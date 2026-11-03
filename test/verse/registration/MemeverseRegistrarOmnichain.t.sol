@@ -178,7 +178,7 @@ contract MemeverseRegistrarOmnichainTest is Test {
                 MessagingParams({
                     dstEid: CENTER_EID,
                     receiver: bytes32(uint256(uint160(address(0xBEEF)))),
-                    message: abi.encode(param),
+                    message: abi.encode(address(this), param),
                     options: expectedOptions,
                     payInLzToken: false
                 }),
@@ -206,9 +206,57 @@ contract MemeverseRegistrarOmnichainTest is Test {
         assertEq(endpoint.lastDstEid(), CENTER_EID);
         assertEq(endpoint.lastRefundAddress(), address(this));
         assertEq(endpoint.lastSendValue(), quotedFee);
-        assertEq(endpoint.lastMessage(), abi.encode(param));
+        assertEq(endpoint.lastMessage(), abi.encode(address(this), param));
         assertEq(endpoint.lastOptions(), expectedOptions);
         assertFalse(endpoint.lastPayInLzToken());
+    }
+
+    /// @notice Test register at center prefixes the caller address word onto the cross-chain message.
+    /// @dev The center-chain hub decodes `abi.encode(sender, RegistrationParam)` so a failed remote
+    ///      registration can refund the original registrar caller; the sender must therefore travel in
+    ///      the message itself as its first 32-byte word.
+    function testRegisterAtCenterSendsSenderWrappedMessage() external {
+        endpoint.setQuotedNativeFee(0.5 ether);
+        IMemeverseRegistrationCenter.RegistrationParam memory param = _registrationParam();
+        vm.deal(OTHER, 1 ether);
+
+        vm.prank(OTHER);
+        registrar.registerAtCenter{value: 0.5 ether}(param, 33);
+
+        bytes memory message = endpoint.lastMessage();
+        assertEq(_firstWord(message), bytes32(uint256(uint160(OTHER))));
+    }
+
+    /// @notice Test quote and send build the exact same sender-wrapped message for one caller.
+    /// @dev Both paths share `_registrationGasOptions`: `msg.sender` in `quoteRegister`'s view context
+    ///      is the quoting user, i.e. the later sender, so the quoted fee always prices the message
+    ///      that `registerAtCenter` actually sends. The endpoint `quote` call is matched against the
+    ///      message captured at send time.
+    function testQuoteRegisterPricesSenderWrappedMessage() external {
+        endpoint.setQuotedNativeFee(0.5 ether);
+        IMemeverseRegistrationCenter.RegistrationParam memory param = _registrationParam();
+        vm.deal(OTHER, 1 ether);
+
+        vm.startPrank(OTHER);
+        registrar.registerAtCenter{value: 0.5 ether}(param, 33);
+        bytes memory sendMessage = endpoint.lastMessage();
+
+        vm.expectCall(
+            address(endpoint),
+            abi.encodeWithSelector(
+                MockRegistrarOmnichainEndpoint.quote.selector,
+                MessagingParams({
+                    dstEid: CENTER_EID,
+                    receiver: bytes32(uint256(uint160(address(0xBEEF)))),
+                    message: sendMessage,
+                    options: endpoint.lastOptions(),
+                    payInLzToken: false
+                }),
+                address(registrar)
+            )
+        );
+        registrar.quoteRegister(param, 33);
+        vm.stopPrank();
     }
 
     /// @notice Test register at center accepts overpayment and refunds the excess back to the caller.
@@ -295,6 +343,15 @@ contract MemeverseRegistrarOmnichainTest is Test {
         vm.prank(OWNER);
         vm.expectRevert(NeverRenounceable.OwnershipRenounceDisabled.selector);
         registrar.renounceOwnership();
+    }
+
+    /// @dev Reads the first 32-byte word of a `bytes memory` blob. Memory slices are unsupported in
+    ///      Solidity, so a direct word load stands in: `bytes` layout is [length][data], so skipping
+    ///      one word reaches the data start.
+    function _firstWord(bytes memory data) internal pure returns (bytes32 word) {
+        assembly {
+            word := mload(add(data, 32))
+        }
     }
 
     function _registrationParam() internal view returns (IMemeverseRegistrationCenter.RegistrationParam memory param) {

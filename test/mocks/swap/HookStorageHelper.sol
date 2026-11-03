@@ -18,7 +18,7 @@ import {RealV4PoolManagerBytecode} from "../../swap/helpers/RealV4PoolManagerByt
 /// @notice Standalone white-box helper for MemeverseUniswapHookUpgradeable proxy storage and flag-address deployment.
 /// @dev Does NOT inherit MemeverseUniswapHookUpgradeable; only inherits Test. Three responsibilities:
 ///      1. `deployRealPoolManager`: deploys the REAL v4-core PoolManager from its pinned creation bytecode
-///         (v4-core's fixed `pragma 0.8.26` blocks importing the contract under this repo's 0.8.35 toolchain).
+///         (v4-core's fixed `pragma 0.8.35` blocks importing the contract under this repo's 0.8.35 toolchain).
 ///      2. `deployHookAtFlagAddress`: deploys a REAL diamond Router (MemeverseUniswapHookUpgradeable) behind a CREATE2-mined
 ///         UUPS proxy whose address carries the v4 hook permission flags (low 14 bits == 0x28CC), together
 ///         with its three delegatecall facets (SwapFacet/DynamicFeeFacet/SettlementFacet) and the LP token impl.
@@ -69,7 +69,7 @@ abstract contract HookStorageHelper is StorageSlotPrimitives {
 
     /// @notice Deploys the real v4-core PoolManager from creation bytecode, owner = caller.
     /// @dev The 17KB PoolManager creation code lives in RealV4PoolManagerBytecode (a library) so test contracts
-    ///      stay under the 24KB deploy limit. v4-core pins `pragma 0.8.26` while this repo uses 0.8.35, so the
+    ///      stay under the 24KB deploy limit. v4-core pins `pragma 0.8.35` while this repo uses 0.8.35, so the
     ///      contract cannot be imported and `new PoolManager(...)` is unavailable — the creation-code constant is
     ///      the only viable deploy path. The `create` runs in the test contract's context, so the nonce sequence
     ///      (which deployHookAtFlagAddress relies on for address prediction) is unchanged versus inlining.

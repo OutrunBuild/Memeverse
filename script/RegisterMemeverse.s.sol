@@ -54,7 +54,7 @@ contract RegisterMemeverse is BaseScript {
         VERSE_DURATION_DAYS = vm.envOr("VERSE_DURATION_DAYS", uint256(30));
         VERSE_FLASH_GENESIS = vm.envOr("VERSE_FLASH_GENESIS", uint256(1)) != 0;
 
-        OMNICHAIN_IDS = _parseChainIds(vm.envOr("VERSE_OMNICHAIN_IDS", string("97,84532,421614")));
+        OMNICHAIN_IDS = _parseChainIds(vm.envOr("VERSE_OMNICHAIN_IDS", string("11155111,84532,421614")));
     }
 
     function run() external broadcaster {

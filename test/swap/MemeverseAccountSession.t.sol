@@ -371,7 +371,7 @@ contract MemeverseAccountSessionRealV4Test is Test, HookStorageHelper {
     address internal bundler = makeAddr("bundler");
 
     function setUp() public {
-        // 1. Deploy the REAL v4-core PoolManager (pinned solc 0.8.26 blocks direct import).
+        // 1. Deploy the REAL v4-core PoolManager (pinned solc 0.8.35 blocks direct import).
         manager = deployRealPoolManager();
         vm.label(address(manager), "RealPoolManager");
 

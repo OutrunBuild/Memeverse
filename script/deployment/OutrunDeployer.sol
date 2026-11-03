@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0
-pragma solidity ^0.8.28;
+pragma solidity ^0.8.35;
 
 import {CREATE3} from "solmate/utils/CREATE3.sol";
 import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";

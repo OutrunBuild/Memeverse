@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: UNLICENSED
-pragma solidity ^0.8.28;
+pragma solidity ^0.8.35;
 
 import {IOAppCore} from "@layerzerolabs/oapp-evm/contracts/oapp/interfaces/IOAppCore.sol";
 import {OptionsBuilder} from "@layerzerolabs/oapp-evm/contracts/oapp/libs/OptionsBuilder.sol";
@@ -171,8 +171,10 @@ contract MemeverseScript is BaseScript {
         bytes32 batch = keccak256(bytes(vm.envOr("BATCH", string(""))));
         // "Center chain" = the chain hosting MemeverseRegistrationCenter (+ AtLocal Registrar).
         // Fixed deployment infrastructure, not the per-registration
-        // omnichainIds the registrant chooses.
-        bool centerChain = block.chainid == vm.envUint("BSC_TESTNET_CHAINID");
+        // omnichainIds the registrant chooses. Configurable via CENTER_CHAIN_ID (chainid, not
+        // eid); unset/0 falls back to BSC Testnet — the historical center — so manual
+        // single-chain runs without the key keep the previous behavior.
+        bool centerChain = block.chainid == _centerChainId();
 
         if (batch == keccak256(bytes("predict"))) {
             _getDeployedImplementation(nonce);
@@ -297,6 +299,18 @@ contract MemeverseScript is BaseScript {
         expectedRegistrationDay = vm.envOr("EXPECTED_DAY", DAY);
         POLEND = _optionalEnvAddress("POLEND");
         POLSPLITTER = _optionalEnvAddress("POLSPLITTER");
+    }
+
+    /// @dev Center chain id: CENTER_CHAIN_ID env (chainid, NOT eid), falling back to BSC Testnet
+    ///      when unset/0 so manual single-chain runs keep the historical center. The orchestrator
+    ///      upserts CENTER_CHAIN_ID from its CENTER_CHAIN alias into .env during preflight, so
+    ///      .env always reflects the last orchestrated generation's center. Fail-closed on an
+    ///      unknown chainid (no eid mapping) instead of silently peering to a zero endpoint.
+    function _centerChainId() internal view returns (uint256) {
+        uint256 id = vm.envOr("CENTER_CHAIN_ID", uint256(0));
+        if (id == 0) id = vm.envUint("BSC_TESTNET_CHAINID");
+        require(endpointIds[uint32(id)] != 0, "UNKNOWN_CENTER_CHAIN");
+        return id;
     }
 
     function _chainsInit() internal {
@@ -578,7 +592,7 @@ contract MemeverseScript is BaseScript {
         bytes memory creationBytecode;
         address localEndpoint = endpoints[uint32(block.chainid)];
         require(localEndpoint != address(0), "ZERO_LOCAL_ENDPOINT");
-        if (block.chainid == vm.envUint("BSC_TESTNET_CHAINID")) {
+        if (block.chainid == _centerChainId()) {
             encodedArgs = abi.encode(owner, MEMEVERSE_REGISTRATION_CENTER, MEMEVERSE_LAUNCHER);
             creationBytecode = type(MemeverseRegistrarAtLocal).creationCode;
         } else {
@@ -586,15 +600,17 @@ contract MemeverseScript is BaseScript {
                 owner,
                 localEndpoint,
                 MEMEVERSE_LAUNCHER,
-                uint32(vm.envUint("BSC_TESTNET_EID")),
-                uint32(vm.envUint("BSC_TESTNET_CHAINID")),
-                // Center receive executes the full registration: local verse deploy (~1.07M) plus one
-                // outbound lzSend per remote destination (~260k each, ~1.68M total for a 3-chain
-                // registration). base 200k + local 1.25M + omnichain 350k/dest keeps ~25% headroom
-                // and scales faster than the per-destination cost.
-                200000,
-                1250000,
-                350000
+                endpointIds[uint32(_centerChainId())],
+                uint32(_centerChainId()),
+                // Center receive executes the full registration: local verse deploy plus one
+                // outbound lzSend per remote destination. Gas schedule is calibrated for the
+                // Glamsterdam-era hub (Ethereum Sepolia): state-creating opcodes (CREATE code
+                // deposit, new accounts, new slots) cost multiples of the classic schedule, and
+                // the pre-Glamsterdam values proved too low for the center-side lzReceive.
+                // base 1M + local 5M + omnichain 250k/dest.
+                1000000,
+                5000000,
+                250000
             );
             creationBytecode = type(MemeverseRegistrarOmnichain).creationCode;
         }
@@ -604,8 +620,8 @@ contract MemeverseScript is BaseScript {
         address memeverseRegistrarAddr = _deployOnce(salt, creationCode);
         console.log("MemeverseRegistrar deployed on %s", memeverseRegistrarAddr);
 
-        if (block.chainid != vm.envUint("BSC_TESTNET_CHAINID")) {
-            uint32 centerEndpointId = uint32(vm.envUint("BSC_TESTNET_EID"));
+        if (block.chainid != _centerChainId()) {
+            uint32 centerEndpointId = endpointIds[uint32(_centerChainId())];
             IOAppCore(memeverseRegistrarAddr)
                 .setPeer(centerEndpointId, bytes32(abi.encode(MEMEVERSE_REGISTRATION_CENTER)));
         }

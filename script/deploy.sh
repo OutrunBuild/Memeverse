@@ -17,7 +17,7 @@ script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 repo_root="$(cd -- "$script_dir/.." && pwd)"
 
 if [ $# -lt 2 ]; then
-    echo "usage: $0 <bsc_testnet|sepolia|base_sepolia|arbitrum_sepolia> <predict|core|launcher|splitter|governor|impls|infra|center|hook|poolmanager|swaprouter|open|bootstrap> [extra forge args...]" >&2
+    echo "usage: $0 <bsc_testnet|sepolia|base_sepolia|arbitrum_sepolia> <predict|core|launcher|splitter|governor|impls|infra|center|hook|poolmanager|swaprouter|open|bootstrap|lzsmoke> [extra forge args...]" >&2
     exit 1
 fi
 chain="$1"; batch="$2"; shift 2
@@ -27,17 +27,18 @@ case "$batch" in
     hook)     optimizer_runs=10000 ;;    # hook 栈（DeployMemeverseHookProxy 六合约）
     splitter) optimizer_runs=15000 ;;
     launcher) optimizer_runs=25000 ;;
-    predict|core|impls|infra|center|poolmanager|swaprouter|open|bootstrap) optimizer_runs=100000 ;;
+    predict|core|impls|infra|center|poolmanager|swaprouter|open|bootstrap|lzsmoke) optimizer_runs=100000 ;;
     *) echo "unknown batch: $batch" >&2; exit 1 ;;
 esac
 # hook 批次走独立脚本，其余批次共用 MemeverseScript（BATCH 环境变量分派）
 script_fqn="script/MemeverseScript.s.sol:MemeverseScript"
 if [ "$batch" = "hook" ]; then script_fqn="script/DeployMemeverseHookProxy.s.sol:DeployMemeverseHookProxy"; fi
+if [ "$batch" = "lzsmoke" ]; then script_fqn="script/LzCreditSmoke.s.sol:LzCreditSmoke"; fi
 profile="t$optimizer_runs"
 
 case "$chain" in
     bsc_testnet) chain_flags=(--priority-gas-price 100000000 --with-gas-price 100000000 --slow) ;;
-    sepolia) chain_flags=(--priority-gas-price 1000000 --with-gas-price 1100000) ;;
+    sepolia) chain_flags=(--priority-gas-price 1000000 --with-gas-price 100000000 --gas-estimate-multiplier 800) ;;
     base_sepolia) chain_flags=(--priority-gas-price 1000000 --with-gas-price 6000000) ;;
     arbitrum_sepolia) chain_flags=(--priority-gas-price 1000000 --with-gas-price 100000000) ;;
     *) echo "unknown chain: $chain" >&2; exit 1 ;;

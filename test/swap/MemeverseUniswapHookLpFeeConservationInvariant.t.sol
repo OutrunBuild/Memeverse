@@ -222,7 +222,7 @@ contract MemeverseUniswapHookLpFeeConservationInvariants is StdInvariant, Test, 
         actors[1] = makeAddr("lpBob");
         actors[2] = makeAddr("lpCarol");
 
-        // 1. Real v4-core PoolManager (v4 pins solc 0.8.26, so it is deployed from bytecode, not imported).
+        // 1. Real v4-core PoolManager (v4 pins solc 0.8.35, so it is deployed from bytecode, not imported).
         manager = deployRealPoolManager();
 
         // 2. Tokens with sorted addresses (token0 < token1).

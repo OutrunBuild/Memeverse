@@ -7,8 +7,8 @@ pragma solidity ^0.8.35;
 // CurrencyNotSettled. The mock PoolManager cannot prove this because its settle() zeroes every address's delta.
 //
 // This suite uses the REAL
-// lib/v4-core PoolManager bytecode (compiled with solc 0.8.26, via_ir, cancun) deployed via `create`,
-// because the project solc 0.8.35 cannot import PoolManager.sol (exact pragma 0.8.26). All delta
+// lib/v4-core PoolManager bytecode (compiled with solc 0.8.35, via_ir, cancun) deployed via `create`,
+// because the project solc 0.8.35 cannot import PoolManager.sol (exact pragma 0.8.35). All delta
 // accounting (unlock/take/settle/NonzeroDeltaCount) is the genuine v4-core logic.
 
 import {Test} from "forge-std/Test.sol";
@@ -115,7 +115,7 @@ contract MemeverseReferralRebateRealV4PoC is Test, HookStorageHelper {
     PoolKey internal key;
 
     function setUp() public {
-        // 1. Deploy the REAL v4-core PoolManager (v4-core pins solc 0.8.26, so it can't be imported).
+        // 1. Deploy the REAL v4-core PoolManager (v4-core pins solc 0.8.35, so it can't be imported).
         manager = deployRealPoolManager();
         vm.label(address(manager), "RealPoolManager");
 

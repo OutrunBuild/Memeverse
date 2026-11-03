@@ -10,10 +10,8 @@ import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
  *      `Ownable` family, mirroring the `src/common/access/` Outrun ownable family's encoding
  *      philosophy: `OutrunOwnable` simply omits the renounce entrypoint, while the OZ `Ownable`
  *      inherited here already exposes `renounceOwnership`, so this base overrides it to always
- *      revert. Leaves on official-stack diamonds keep the language-forced merge-override that
- *      references this single error declaration (e.g. `MemeverseRegistrarOmnichain`); vendored
- *      official-stack leaves that bind `Ownable(delegate)` at construction keep a local override
- *      instead (e.g. `GenesisCredit`).
+ *      revert. Vendored official-stack leaves that bind `Ownable(delegate)` at construction keep a
+ *      local override instead (e.g. `GenesisCredit`).
  */
 abstract contract NeverRenounceable is Ownable {
     /// @notice Reverts when ownership renunciation is attempted.

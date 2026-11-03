@@ -21,7 +21,7 @@
 | 模块 | 主要职责 | 对用户可见影响 | 规则状态 |
 | --- | --- | --- | --- |
 | `MemeverseRegistrationCenterUpgradeable` | 注册参数校验、symbol 占用与历史、多链分发 | 是否能注册、注册费与跨链分发成功与否 | 当前规则（代码已证） |
-| `MemeverseRegistrarAtLocal` / `MemeverseRegistrarOmnichain` | 把注册结果写入 Launcher | 本地/异链注册路径差异 | 当前规则（代码已证） |
+| `MemeverseRegistrarAtLocal` / `MemeverseRegistrarOmnichainUpgradeable` | 把注册结果写入 Launcher | 本地/异链注册路径差异 | 当前规则（代码已证） |
 | `MemeverseLauncherUpgradeable` | verse 状态机与资金主编排 | Genesis/Refund/Locked/Unlocked 行为、领取/退款/赎回/分发 | 当前规则（代码已证） |
 | `MemeverseProxyDeployer` | memecoin/POL/vault/governor/incentivizer 部署或地址预测 | Locked 时治理与收益组件是否就绪 | 当前规则（代码已证） |
 | `MemeverseSwapRouter` + `MemeverseUniswapHookUpgradeable` | swap/liquidity 统一入口与费用引擎 | 交易费率、LP 记账、启动期费用曲线、preorder settlement 特权路径 | 当前规则（代码已证） |

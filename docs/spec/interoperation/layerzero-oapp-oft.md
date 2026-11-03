@@ -12,7 +12,7 @@
 
 - OApp 路径：
  - `MemeverseRegistrationCenterUpgradeable`（中心链 fan-out；基于 LayerZero upgradeable OApp 基座 `OAppUpgradeable`——经 remapping `@layerzerolabs/oapp-evm-upgradeable/=lib/devtools/packages/oapp-evm-upgradeable/` 引入，仅导入其 `contracts/`——`lzEndpoint` 以 immutable 烧入 implementation 构造器，升级侧由 `MemeverseRegistrationCenterUpgradeable.sol::_authorizeUpgrade` 的 endpoint 一致性守卫（`UpgradeEndpointMismatch`）保护）
- - `MemeverseRegistrarOmnichain`（异链向中心链注册）
+ - `MemeverseRegistrarOmnichainUpgradeable`（异链向中心链注册）
  - `OutrunOApp*` 初始化基类（peer/delegate）
 - OFT 路径：
  - `Memecoin`、`MemePol`（基于 `OutrunOFTInit`）
@@ -37,7 +37,7 @@
 
 - `MemeverseRegistrationCenterUpgradeable` 负责中心链注册参数校验与多链 fan-out。
 - 远端回调 `_lzReceive` 要求 `_origin.sender ==` 当前配置的 registrar 指针（owner 可经 `MemeverseRegistrationCenterUpgradeable.sol::setMemeverseRegistrar` 变更的 storage 指针；OApp 基座另在进入 `_lzReceive` 前强制 `peers[srcEid] == origin.sender`，更换 registrar 须与 `setPeer` 成对执行，见 [docs/operations.md §3.1.2](../../operations.md)）。
-- `MemeverseRegistrarOmnichain` 负责异链到中心链注册发送，gas 预算由 `registrationGasLimit` 组合。
+- `MemeverseRegistrarOmnichainUpgradeable` 负责异链到中心链注册发送，gas 预算由 `registrationGasLimit` 组合。
 
 `[代码已证]`
 
@@ -120,7 +120,7 @@ OFT 遵循官方 LayerZero OFTCore 语义：`_lzReceive` mint 即终态 + `endpo
 - replay 防护：
  - composer `composeStates` 互斥（权威）+ endpoint 原生 `lzCompose` 的 `LZ_ComposeNotFound` 防重放。
 - 费用约束：
- - 跨链分发与跨链 staking 要求 `msg.value` 与 quote 精确相等（不是"大于等于"），见 [docs/spec/invariants.md INV-06](../invariants.md)；注册路径有意为 `>=`：`MemeverseRegistrationCenterUpgradeable.registration`（center 侧 `MemeverseRegistrationCenterUpgradeable.sol::_omnichainSend` `msg.value >= totalFee`，按报价精确花费、多付滞留 center、可经 `removeGasDust` 回收，退款地址 `address(this)`）与 `MemeverseRegistrarOmnichain.registerAtCenter`（spoke 侧 `MemeverseRegistrarOmnichain.sol::registerAtCenter` `msg.value >= lzFee`，多付由 endpoint 以 `refundAddress=msg.sender` 直退），hub 经 `MemeverseRegistrarAtLocal.registerAtCenter`（`MemeverseRegistrarAtLocal.sol::registerAtCenter` `msg.value == value` 转发，残差按其 NatSpec 作 gas dust 处理）
+ - 跨链分发与跨链 staking 要求 `msg.value` 与 quote 精确相等（不是"大于等于"），见 [docs/spec/invariants.md INV-06](../invariants.md)；注册路径有意为 `>=`：`MemeverseRegistrationCenterUpgradeable.registration`（center 侧 `MemeverseRegistrationCenterUpgradeable.sol::_omnichainSend` `msg.value >= totalFee`，按报价精确花费、多付滞留 center、可经 `removeGasDust` 回收，退款地址 `address(this)`）与 `MemeverseRegistrarOmnichainUpgradeable.registerAtCenter`（spoke 侧 `MemeverseRegistrarOmnichainUpgradeable.sol::registerAtCenter` `msg.value >= lzFee`，多付由 endpoint 以 `refundAddress=msg.sender` 直退），hub 经 `MemeverseRegistrarAtLocal.registerAtCenter`（`MemeverseRegistrarAtLocal.sol::registerAtCenter` `msg.value == value` 转发，残差按其 NatSpec 作 gas dust 处理）
 
 以上均为 `[代码已证]`。
 

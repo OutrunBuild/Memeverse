@@ -15,7 +15,7 @@
 
 - `src/verse/registration/MemeverseRegistrationCenterUpgradeable.sol`（UUPS：`ERC1967Proxy` 部署，地址稳定、可升级修复）
 - `src/verse/registration/MemeverseRegistrarAtLocal.sol`
-- `src/verse/registration/MemeverseRegistrarOmnichain.sol`
+- `src/verse/registration/MemeverseRegistrarOmnichainUpgradeable.sol`
 - 负责参数校验、symbol 占用、local/remote fan-out，以及对 launcher 的落库调用。
 
 ### 1.3 交易与流动性

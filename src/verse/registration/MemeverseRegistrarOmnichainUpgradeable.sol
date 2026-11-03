@@ -59,7 +59,8 @@ contract MemeverseRegistrarOmnichainUpgradeable layout at erc7201("outrun.storag
     /// @notice This is the UUPS implementation contract. Do not call directly.
     ///         Use the proxy contract for all interactions.
     /// @param _lzEndpoint Local LayerZero endpoint, burned into the implementation as an immutable
-    ///        shared by every upgrade.
+    ///        shared by every upgrade. A zero endpoint is rejected here as `ZeroInput` — it would
+    ///        otherwise only surface at initialize's `endpoint.setDelegate` CALL as an opaque revert.
     /// @param _memeverseLauncher Local memeverse launcher, burned in as an immutable (its address is
     ///        stable per deployment family; launcher logic itself evolves via its own UUPS upgrades).
     /// @param _registrationCenterEid Center-chain LayerZero endpoint id, burned in as an immutable.
@@ -70,8 +71,13 @@ contract MemeverseRegistrarOmnichainUpgradeable layout at erc7201("outrun.storag
         uint32 _registrationCenterEid,
         uint32 _registrationCenterChainid
     ) OutrunOAppUpgradeable(_lzEndpoint) {
+        // Named zero-check on the endpoint, mirroring the center's constructor guard: the OApp base's
+        // constructor accepts a zero endpoint silently, so without this clause the mistake would only
+        // surface at initialize's `endpoint.setDelegate` CALL with an opaque revert (the endpoint is
+        // baked immutably here, initialize can no longer catch it).
         require(
-            _memeverseLauncher != address(0) && _registrationCenterEid != 0 && _registrationCenterChainid != 0,
+            _lzEndpoint != address(0) && _memeverseLauncher != address(0) && _registrationCenterEid != 0
+                && _registrationCenterChainid != 0,
             IMemeverseRegistrationCenter.ZeroInput()
         );
         MEMEVERSE_LAUNCHER = _memeverseLauncher;
@@ -146,29 +152,6 @@ contract MemeverseRegistrarOmnichainUpgradeable layout at erc7201("outrun.storag
         omnichainRegistrarStorage.registrationGasLimit = _registrationGasLimit;
 
         emit SetRegistrationGasLimit(_registrationGasLimit);
-    }
-
-    /// @notice Current per-hop gas schedule for registrar-to-center registration sends.
-    /// @dev Returns the flattened triple, byte-identical to the former public-state-var getter's ABI.
-    /// @return baseRegistrationGasLimit Base receive gas for the center-bound send.
-    /// @return localRegistrationGasLimit Added when the target set includes the center chain.
-    /// @return omnichainRegistrationGasLimit Added per non-center target.
-    function registrationGasLimit()
-        external
-        view
-        returns (
-            uint80 baseRegistrationGasLimit,
-            uint80 localRegistrationGasLimit,
-            uint80 omnichainRegistrationGasLimit
-        )
-    {
-        RegistrationGasLimit memory schedule = omnichainRegistrarStorage.registrationGasLimit;
-        return
-            (
-                schedule.baseRegistrationGasLimit,
-                schedule.localRegistrationGasLimit,
-                schedule.omnichainRegistrationGasLimit
-            );
     }
 
     /// @dev Inbound replication handling runs behind an external self-call so execution failures are
@@ -281,15 +264,37 @@ contract MemeverseRegistrarOmnichainUpgradeable layout at erc7201("outrun.storag
         IMemeverseLauncher(MEMEVERSE_LAUNCHER).setExternalInfo(param.uniqueId, param.uri, param.desc, param.communities);
     }
 
+    /// @notice Reads a UUPS upgrade target's constructor-burned immutable trio in one external frame.
+    /// @dev Probe face for `_authorizeUpgrade`: Solidity try/catch observes the reverts of a single
+    ///      external call, and all three getter reads must collapse into one catch, so they are wrapped
+    ///      in this self-callable reader (same external-frame reasoning as `registerMemeverseFromLz`).
+    ///      Side-effect free — reads only the target's public getters.
+    /// @param newImplementation Upgrade target whose burned immutable trio is probed.
+    /// @return probedLauncher Target's launcher immutable.
+    /// @return probedCenterEid Target's center eid immutable.
+    /// @return probedCenterChainid Target's center chain id immutable.
+    function readUpgradeTargetImmutables(address newImplementation)
+        external
+        view
+        returns (address probedLauncher, uint32 probedCenterEid, uint32 probedCenterChainid)
+    {
+        probedLauncher = MemeverseRegistrarOmnichainUpgradeable(newImplementation).MEMEVERSE_LAUNCHER();
+        probedCenterEid = MemeverseRegistrarOmnichainUpgradeable(newImplementation).REGISTRATION_CENTER_EID();
+        probedCenterChainid = MemeverseRegistrarOmnichainUpgradeable(newImplementation).REGISTRATION_CENTER_CHAINID();
+    }
+
     /// @inheritdoc UUPSUpgradeable
     /// @dev UUPS upgrade gate, restricted to the owner. Guards against constructor-burned immutable
     ///      drift across the four values every upgrade shares: a new implementation built with a
     ///      different endpoint / launcher / center eid / center chain id would silently re-point the
     ///      registrar at a different center or launcher, so each is compared against this
-    ///      implementation's own immutables (public getters read them cross-contract). These are
-    ///      operational guardrails against honest construction mistakes, not security boundaries —
-    ///      a malicious owner could ship a fake getter; the upgrade is rejected fail-closed either way,
-    ///      only the error label differs (same probe semantics as the center's `_authorizeUpgrade`).
+    ///      implementation's own immutables (public getters read them cross-contract, the immutable
+    ///      trio through one `readUpgradeTargetImmutables` external frame so an unreadable target —
+    ///      any getter missing or reverting — folds into the named `UpgradeImmutablesUnreadable`
+    ///      instead of a bare revert). These are operational guardrails against honest construction
+    ///      mistakes, not security boundaries — a malicious owner could ship a fake getter; the
+    ///      upgrade is rejected fail-closed either way, only the error label differs (same probe
+    ///      semantics as the center's `_authorizeUpgrade`).
     function _authorizeUpgrade(address newImplementation) internal view override onlyOwner {
         if (newImplementation.code.length == 0) {
             revert IMemeverseRegistrationCenter.UpgradeTargetCodeNotReady(newImplementation);
@@ -301,20 +306,23 @@ contract MemeverseRegistrarOmnichainUpgradeable layout at erc7201("outrun.storag
         } catch {
             revert IMemeverseRegistrationCenter.UpgradeEndpointUnreadable(newImplementation);
         }
-        if (MemeverseRegistrarOmnichainUpgradeable(newImplementation).MEMEVERSE_LAUNCHER() != MEMEVERSE_LAUNCHER) {
-            revert UpgradeLauncherMismatch(MEMEVERSE_LAUNCHER);
-        }
-        if (
-            MemeverseRegistrarOmnichainUpgradeable(newImplementation).REGISTRATION_CENTER_EID()
-                != REGISTRATION_CENTER_EID
+        try this.readUpgradeTargetImmutables(newImplementation) returns (
+            address probedLauncher, uint32 probedCenterEid, uint32 probedCenterChainid
         ) {
-            revert UpgradeCenterEidMismatch(REGISTRATION_CENTER_EID);
-        }
-        if (
-            MemeverseRegistrarOmnichainUpgradeable(newImplementation).REGISTRATION_CENTER_CHAINID()
-                != REGISTRATION_CENTER_CHAINID
-        ) {
-            revert UpgradeCenterChainIdMismatch(REGISTRATION_CENTER_CHAINID);
+            if (probedLauncher != MEMEVERSE_LAUNCHER) {
+                revert UpgradeLauncherMismatch(MEMEVERSE_LAUNCHER);
+            }
+            if (probedCenterEid != REGISTRATION_CENTER_EID) {
+                revert UpgradeCenterEidMismatch(REGISTRATION_CENTER_EID);
+            }
+            if (probedCenterChainid != REGISTRATION_CENTER_CHAINID) {
+                revert UpgradeCenterChainIdMismatch(REGISTRATION_CENTER_CHAINID);
+            }
+        } catch {
+            // The target has code but any of the three immutable getters is missing or reverts —
+            // fold that failure class into the named `UpgradeImmutablesUnreadable` (same class as the
+            // endpoint probe's `UpgradeEndpointUnreadable` above), never a bare revert.
+            revert UpgradeImmutablesUnreadable(newImplementation);
         }
     }
 
@@ -326,4 +334,36 @@ contract MemeverseRegistrarOmnichainUpgradeable layout at erc7201("outrun.storag
 
     /// @notice Reverts when a UUPS upgrade target was built with a different center chain id immutable.
     error UpgradeCenterChainIdMismatch(uint32 expected);
+
+    /// @notice Reverts when a UUPS upgrade target's immutable getters cannot be read.
+    /// @dev The target has code but any of the three immutable getters (`MEMEVERSE_LAUNCHER` /
+    ///      `REGISTRATION_CENTER_EID` / `REGISTRATION_CENTER_CHAINID`) is missing or reverts; the
+    ///      probe folds that class into this named failure — same class as the endpoint probe's
+    ///      `UpgradeEndpointUnreadable`.
+    error UpgradeImmutablesUnreadable(address newImplementation);
+
+    // --- View functions (replacing auto-generated public getters) ---
+
+    /// @notice Current per-hop gas schedule for registrar-to-center registration sends.
+    /// @dev Returns the flattened triple, byte-identical to the former public-state-var getter's ABI.
+    /// @return baseRegistrationGasLimit Base receive gas for the center-bound send.
+    /// @return localRegistrationGasLimit Added when the target set includes the center chain.
+    /// @return omnichainRegistrationGasLimit Added per non-center target.
+    function registrationGasLimit()
+        external
+        view
+        returns (
+            uint80 baseRegistrationGasLimit,
+            uint80 localRegistrationGasLimit,
+            uint80 omnichainRegistrationGasLimit
+        )
+    {
+        RegistrationGasLimit memory schedule = omnichainRegistrarStorage.registrationGasLimit;
+        return
+            (
+                schedule.baseRegistrationGasLimit,
+                schedule.localRegistrationGasLimit,
+                schedule.omnichainRegistrationGasLimit
+            );
+    }
 }

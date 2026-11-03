@@ -84,7 +84,7 @@ bootstrap auxiliary pool creation 的 auxiliary underspend 处置（actual spend
 
 - RegistrationCenter 负责 `uniqueId/endTime/unlockTime` 生成与 fan-out。
 - 本链目标：直接调用 `MemeverseRegistrarAtLocal.localRegistration`。
-- 异链目标：通过 LayerZero `lzSend` 下发消息到 `MemeverseRegistrarOmnichain`。
+- 异链目标：通过 LayerZero `lzSend` 下发消息到 `MemeverseRegistrarOmnichainUpgradeable`。
 - Registrar 只做转发注册：`registerMemeverse` + `setExternalInfo`。
 - 当前中心链时间换算单位来自 `RegistrationCenter.DAY`；本地 registrar 的 `quoteRegister` 读取中心 `DAY`，最终时间以中心写入为准，且锁仓固定为 `FIXED_LOCKUP_DURATION`（数值与配置面见 [docs/spec/verse/config-matrix.md §3](config-matrix.md)；时间权威不变量见 [docs/spec/invariants.md](../invariants.md) INV-11）。
 

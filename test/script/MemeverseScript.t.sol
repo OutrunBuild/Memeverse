@@ -15,6 +15,9 @@ import {MemeverseOmnichainInteroperation} from "../../src/interoperation/Memever
 import {
     MemeverseRegistrationCenterUpgradeable
 } from "../../src/verse/registration/MemeverseRegistrationCenterUpgradeable.sol";
+import {
+    MemeverseRegistrarOmnichainUpgradeable
+} from "../../src/verse/registration/MemeverseRegistrarOmnichainUpgradeable.sol";
 import {IMemeverseRegistrationCenter} from "../../src/verse/interfaces/IMemeverseRegistrationCenter.sol";
 import {LzEndpointRegistry} from "../../src/common/omnichain/LzEndpointRegistry.sol";
 import {ILzEndpointRegistry} from "../../src/common/omnichain/interfaces/ILzEndpointRegistry.sol";
@@ -389,6 +392,10 @@ contract MemeverseScriptHarness is MemeverseScript {
 
     function setMemeverseRegistrarForTest(address registrar_) external {
         MEMEVERSE_REGISTRAR = registrar_;
+    }
+
+    function setMemeverseRegistrationCenterForTest(address registrationCenter_) external {
+        MEMEVERSE_REGISTRATION_CENTER = registrationCenter_;
     }
 
     function setLzEndpointRegistryForTest(address lzEndpointRegistry_) external {
@@ -1985,6 +1992,50 @@ contract MemeverseScriptTest is Test {
         // Pin that the guard fires BEFORE any OutrunDeployer call.
         assertEq(deployer.lastSalt(), bytes32(0));
         assertEq(deployer.lastCreationCode(), bytes(""));
+    }
+
+    // Spoke-branch registrar deploy: on a non-center chain the script must land the UUPS registrar
+    // (implementation + ERC1967Proxy carrying initialize(owner)) on the SALT_MEMEVERSE_REGISTRAR
+    // CREATE3 family address — the value the center's registrar pointer and every launcher's ACL
+    // consume — then apply the 1M/5M/250K gas schedule and wire the center peer. Drives the full
+    // `_deployMemeverseRegistrar` spoke path through a REAL OutrunDeployer (CREATE3), mirroring the
+    // dispatcher address-stability test: `vm.chainId` switches to a remote chain, CENTER_CHAIN_ID
+    // pins the center to BSC Testnet (its endpointId is wired in setUp), and a real compose-mock
+    // endpoint gives initialize's `endpoint.setDelegate(owner)` a live surface.
+    function testDeployMemeverseRegistrarSpokeBranchUupsShape() external {
+        vm.chainId(BASE_SEPOLIA_CHAIN_ID);
+        vm.setEnv("CENTER_CHAIN_ID", "97");
+
+        MockMessagingComposerEndpoint spokeEndpoint = new MockMessagingComposerEndpoint();
+        OutrunDeployer realDeployer = new OutrunDeployer(address(script));
+        script.setOutrunDeployerForTest(address(realDeployer));
+        script.setEndpointForTest(BASE_SEPOLIA_CHAIN_ID, address(spokeEndpoint));
+        // Center-side contract pin consumed by the deploy's setPeer tail (setDeploymentAddresses
+        // does not wire it, so pin it explicitly — a zero peer would make assertion (d) vacuous).
+        address center = address(0x7001);
+        script.setMemeverseRegistrationCenterForTest(center);
+
+        // Mirror _getDeployed(SALT_MEMEVERSE_REGISTRAR, _memeverseLauncherDeployCaller(), nonce):
+        // the deploy caller is address(script) (harness runs without broadcast).
+        bytes32 salt = keccak256(abi.encodePacked("MemeverseRegistrar", uint256(3)));
+        address predictedProxy = IOutrunDeployer(address(realDeployer)).getDeployed(address(script), salt);
+
+        script.deployMemeverseRegistrarForTest(3);
+
+        // (a) The proxy landed on the predicted SALT_MEMEVERSE_REGISTRAR family address, initialized.
+        assertGt(predictedProxy.code.length, 0, "registrar proxy not deployed at predicted address");
+        MemeverseRegistrarOmnichainUpgradeable registrarProxy = MemeverseRegistrarOmnichainUpgradeable(predictedProxy);
+        // (b) initialize bound the owner (setUp pinned owner = address(script)).
+        assertEq(registrarProxy.owner(), address(script));
+        // (c) The deploy-time gas schedule: base 1M / local 5M / omnichain 250K.
+        (uint80 base, uint80 local, uint80 omnichain) = registrarProxy.registrationGasLimit();
+        assertEq(base, 1000000);
+        assertEq(local, 5000000);
+        assertEq(omnichain, 250000);
+        // (d) setPeer wired the center endpoint to the center-side contract pin.
+        assertEq(IOAppCore(predictedProxy).peers(BSC_TESTNET_EID), bytes32(uint256(uint160(center))));
+        // initialize's __OApp_init also set the endpoint delegate to the owner.
+        assertEq(spokeEndpoint.delegate(), address(script));
     }
 
     // Regression: a zero OUTRUN_DEPLOYER must fail loudly at staker deploy time (the endpoint guard

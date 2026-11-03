@@ -29,7 +29,7 @@
 | `MemeverseRegistrationCenterUpgradeable` | `registerGasLimit` | `setRegisterGasLimit` | `>0` 且 <= uint128 max（上界防 options 构造处 uint128 截断，超出 revert InvalidInput） | center 向远端 registrar fan-out 的 receive gas | `[代码已证]` |
 | `MemeverseRegistrationCenterUpgradeable` | `memeverseRegistrar` | `setMemeverseRegistrar` | 非零 | 本链注册分发与 `_lzReceive` origin 校验指针；更换须与逐 eid `setPeer` 成对操作（见 operations.md §3.1.2） | `[代码已证]` |
 | `MemeverseRegistrarAtLocal` | `registrationCenter` | `setRegistrationCenter` | 非零 | 本地 registrar 信任中心地址 | `[代码已证]` |
-| `MemeverseRegistrarOmnichain` | `registrationGasLimit`（base/local/omnichain） | `setRegistrationGasLimit` | owner-only（数值不做额外边界） | remote registrar -> center 的 quote/send gas 预算 | `[代码已证]` |
+| `MemeverseRegistrarOmnichainUpgradeable` | `registrationGasLimit`（base/local/omnichain） | `setRegistrationGasLimit` | owner-only（数值不做额外边界） | remote registrar -> center 的 quote/send gas 预算 | `[代码已证]` |
 | `MemeverseUniswapHookUpgradeable` | `treasury` | `setTreasury` | 非零 | protocol fee 接收地址 | `[代码已证]` |
 | `MemeverseUniswapHookUpgradeable` | `supportedProtocolFeeCurrencies[currency]` | `setProtocolFeeCurrency(Currency,bool)` | owner-only | 协议费代币注册表（控制收费腿、不门控是否收费；详见 uniswap-v4.md §3） | `[代码已证]` |
 | `MemeverseUniswapHookUpgradeable` | `launcher` | `initialize`（一次性） | 非零；由 initialize 一次性固化（initializer write-once），不可 retarget，与 launcher 侧 `setMemeverseUniswapHook` write-once 对称 | preorder settlement 授权 + pair-based `setPublicSwapResumeTime` 写入权限绑定 | `[代码已证]` |

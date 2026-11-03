@@ -19,7 +19,7 @@ import {
     MemeverseRegistrarOmnichainUpgradeable
 } from "../../../src/verse/registration/MemeverseRegistrarOmnichainUpgradeable.sol";
 import {ERC1967Proxy} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol";
-import {NeverRenounceable} from "../../../src/common/access/NeverRenounceable.sol";
+import {OutrunOAppUpgradeable} from "../../../src/common/omnichain/oapp/OutrunOAppUpgradeable.sol";
 import {ICrossChainSendErrors} from "../../../src/common/types/ICrossChainSendErrors.sol";
 import {IMemeverseRegistrar} from "../../../src/verse/interfaces/IMemeverseRegistrar.sol";
 import {IMemeverseRegistrarAtLocal} from "../../../src/verse/interfaces/IMemeverseRegistrarAtLocal.sol";
@@ -172,6 +172,34 @@ contract MockRegistrarOmnichainEndpoint {
         receipt = MessagingReceipt({
             guid: sendGuid, nonce: sendNonce, fee: MessagingFee({nativeFee: quotedNativeFee, lzTokenFee: 0})
         });
+    }
+}
+
+/// @dev Probe shell with deployed code but no `endpoint()` getter at all: the `_authorizeUpgrade`
+///      endpoint probe's catch branch must fold this honest-failure class into the named
+///      `UpgradeEndpointUnreadable` instead of a bare revert.
+contract RegistrarEndpointGetterMissingShell {
+    /// @notice Unrelated placeholder whose only job is to give the shell deployed code.
+    /// @return Fixed marker value.
+    function marker() external pure returns (uint256) {
+        return 1;
+    }
+}
+
+/// @dev Probe shell exposing a MATCHING `endpoint()` getter but none of the registrar's immutable
+///      trio getters, so the endpoint probe passes and the immutable probe's catch branch
+///      (`UpgradeImmutablesUnreadable`) is the branch under test.
+contract RegistrarImmutableGettersMissingShell {
+    address private immutable _endpoint;
+
+    constructor(address endpoint_) {
+        _endpoint = endpoint_;
+    }
+
+    /// @notice Endpoint getter matching the current implementation's burned endpoint.
+    /// @return The endpoint baked by the constructor.
+    function endpoint() external view returns (address) {
+        return _endpoint;
     }
 }
 
@@ -604,11 +632,13 @@ contract MemeverseRegistrarOmnichainTest is Test {
     }
 
     /// @notice Test renounceOwnership is permanently disabled (never-renounceable repo invariant).
-    /// @dev The error is declared on the shared `NeverRenounceable` base inherited by
-    ///      `MemeverseRegistrarAbstract`, hence the base-qualified selector.
+    /// @dev The error is declared on the shared `OutrunOAppUpgradeable` base the registrar inherits
+    ///      (single declaration — re-declaring it elsewhere alongside the inherited base copy is
+    ///      compile Error 9097); qualified error lookup resolves on the declaring contract, hence
+    ///      the base-qualified selector.
     function testRenounceOwnershipIsDisabled() external {
         vm.prank(OWNER);
-        vm.expectRevert(NeverRenounceable.OwnershipRenounceDisabled.selector);
+        vm.expectRevert(OutrunOAppUpgradeable.OwnershipRenounceDisabled.selector);
         registrar.renounceOwnership();
     }
 
@@ -622,8 +652,11 @@ contract MemeverseRegistrarOmnichainTest is Test {
     ///         and behavior preserved across a valid upgrade.
     /// @dev Four immutables are shared by every upgrade (endpoint, launcher, center eid, center chain
     ///      id); an implementation built with any of them different is rejected fail-closed with its
-    ///      named guard. A same-quartet implementation upgrades cleanly and the ERC-7201 gas schedule
-    ///      plus the quote path survive.
+    ///      named guard. Unreadable/unready targets are likewise rejected with the probe's named
+    ///      errors (codeless -> `UpgradeTargetCodeNotReady`, endpoint getter missing ->
+    ///      `UpgradeEndpointUnreadable`, immutable getters missing -> `UpgradeImmutablesUnreadable`),
+    ///      mirroring the center's upgrade tests. A same-quartet implementation upgrades cleanly and
+    ///      the ERC-7201 gas schedule plus the quote path survive.
     function testUpgradePathOwnerGatedAndImmutablesDriftGuarded() external {
         MemeverseRegistrarOmnichainUpgradeable validImpl2 = new MemeverseRegistrarOmnichainUpgradeable(
             address(endpoint), address(launcher), CENTER_EID, CENTER_CHAIN_ID
@@ -669,6 +702,31 @@ contract MemeverseRegistrarOmnichainTest is Test {
             )
         );
         registrar.upgradeToAndCall(address(driftedChainId), "");
+
+        // Probe branches: codeless / endpoint-unreadable / immutable-unreadable targets each fail
+        // closed with their named error, never a bare revert.
+        address codelessTarget = address(0xDEAD);
+        vm.expectRevert(
+            abi.encodeWithSelector(IMemeverseRegistrationCenter.UpgradeTargetCodeNotReady.selector, codelessTarget)
+        );
+        registrar.upgradeToAndCall(codelessTarget, "");
+
+        RegistrarEndpointGetterMissingShell endpointMissing = new RegistrarEndpointGetterMissingShell();
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                IMemeverseRegistrationCenter.UpgradeEndpointUnreadable.selector, address(endpointMissing)
+            )
+        );
+        registrar.upgradeToAndCall(address(endpointMissing), "");
+
+        RegistrarImmutableGettersMissingShell immutablesMissing =
+            new RegistrarImmutableGettersMissingShell(address(endpoint));
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                MemeverseRegistrarOmnichainUpgradeable.UpgradeImmutablesUnreadable.selector, address(immutablesMissing)
+            )
+        );
+        registrar.upgradeToAndCall(address(immutablesMissing), "");
 
         // Same-quartet implementation upgrades cleanly; ERC-7201 storage and quote behavior survive.
         registrar.upgradeToAndCall(address(validImpl2), "");

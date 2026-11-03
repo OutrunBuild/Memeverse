@@ -554,11 +554,15 @@ contract MemeverseScript is BaseScript {
             IOAppCore(centerAddr).setPeer(endpointId, bytes32(abi.encode(MEMEVERSE_REGISTRAR)));
         }
 
-        // Remote registration receive measured at ~1.12M gas (Base/Arb, incl. lzReceive wrapper +
-        // registerMemeverse + setExternalInfo + POLend market); 1.3M leaves ~16% headroom for
-        // metadata-length variance. Oversized uri/communities (no on-chain cap) can exceed this —
-        // keep inputs within a few hundred bytes of string payload per registration.
-        IMemeverseRegistrationCenter(centerAddr).setRegisterGasLimit(1300000);
+        // registerGasLimit = ceil(measured max-size cost x 1.15), rounded up to the next 0.1M step.
+        // Max-size vector = every registration field at its on-chain cap: name 31B, symbol 31B,
+        // desc 255B, uri 512B, communities 6 entries x 64B, omnichainIds 31 after dedup.
+        // 2,000,000 is the pre-measurement initial value: measuring that max-size vector on the hub
+        // chain is its own finalization step (apply the formula above, then set the result here).
+        // Historical baseline: ~1.12M receive-side gas measured on Base/Arb (incl. lzReceive wrapper +
+        // registerMemeverse + setExternalInfo + POLend market) with pre-cap metadata, which priced the
+        // previous 1.3M via the same formula.
+        IMemeverseRegistrationCenter(centerAddr).setRegisterGasLimit(2000000);
         IMemeverseRegistrationCenter(centerAddr).setDurationDaysRange(1, 3);
 
         console.log("MemeverseRegistrationCenter deployed on %s", centerAddr);

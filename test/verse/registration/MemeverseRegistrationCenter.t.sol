@@ -215,6 +215,11 @@ contract MemeverseRegistrationCenterTest is Test {
     uint32 internal constant REMOTE_CHAIN_ID = 202;
     uint32 internal constant REMOTE_EID = 302;
     uint32 internal constant SOURCE_EID = 401;
+    // Local mock-path regression ceiling for the max-size registration: ceil(measured 3,472,222 x 1.15)
+    // rounded up to the next 0.1M step. It deliberately sits above the deploy script's initial
+    // `setRegisterGasLimit(2_000_000)` hub budget because the 31-id vector drives 30 mock remote sends
+    // (~78K gas each) that only exist on this local fan-out path; see testMaxSizeRegistrationGasBudget.
+    uint256 internal constant REGISTRATION_GAS_BUDGET = 4_000_000;
 
     MockCenterEndpoint internal endpoint;
     MockCenterRegistrar internal registrar;
@@ -649,6 +654,64 @@ contract MemeverseRegistrationCenterTest is Test {
 
         center.registration{value: 0.5 ether}(param);
         assertEq(endpoint.lastDstEid(), REMOTE_EID);
+    }
+
+    /// @notice Test a max-size registration stays inside the local mock-path gas ceiling.
+    /// @dev REGRESSION guard on the mock path, not an absolute budget proof: the mock registrar and
+    ///      endpoint cost different gas than the real hub-side receive chain (real launcher + POLend
+    ///      market), so the absolute budget is only proven by the hub-chain max-size measurement step
+    ///      that finalizes the script's `setRegisterGasLimit` initial value. What this pins is that the
+    ///      gas baseline does not drift: a change that pushes the capped-vector registration cost
+    ///      measurably up eats the 0.9x headroom and fails here. REGISTRATION_GAS_BUDGET is sized from
+    ///      THIS mock measurement by the same formula (measured x 1.15, rounded up to the next 0.1M),
+    ///      which puts it above the script's initial budget because the vector's 30 remote sends are
+    ///      mock-fan-out cost the hub receive budget does not price this way. Max-size vector = every
+    ///      field at its on-chain cap: name 31B, symbol 31B, desc 255B, uri 512B, communities 6 entries
+    ///      of 64B, omnichainIds 31 after dedup (1 local + 30 remote, so the fan-out drives the remote
+    ///      send loop 30 times over the max-size message).
+    function testMaxSizeRegistrationGasBudget() external {
+        // 30 extra remote endpoints (registry pairs + center peers) so every one of the 31 deduplicated
+        // ids passes both quoteSend's registry lookup and the OApp send path's peer check (setUp wires
+        // only REMOTE_CHAIN_ID/REMOTE_EID).
+        ILzEndpointRegistry.LzEndpointIdPair[] memory pairs = new ILzEndpointRegistry.LzEndpointIdPair[](30);
+        for (uint256 i = 0; i < 30; ++i) {
+            pairs[i] = ILzEndpointRegistry.LzEndpointIdPair({
+                chainId: REMOTE_CHAIN_ID + uint32(i) + 1, endpointId: REMOTE_EID + uint32(i) + 1
+            });
+        }
+        vm.startPrank(OWNER);
+        registry.setLzEndpointIds(pairs);
+        for (uint256 i = 0; i < 30; ++i) {
+            center.setPeer(REMOTE_EID + uint32(i) + 1, bytes32(uint256(uint160(address(0xBEEF)))));
+        }
+        vm.stopPrank();
+
+        endpoint.setQuotedNativeFee(0.01 ether);
+        IMemeverseRegistrationCenter.RegistrationParam memory param = _registrationParam();
+        param.name = _stringOfLength(31);
+        param.symbol = _stringOfLength(31);
+        param.desc = _stringOfLength(255);
+        param.uri = _stringOfLength(512);
+        param.communities = _communitiesOfLength(6, 64);
+        param.omnichainIds = new uint32[](31);
+        param.omnichainIds[0] = uint32(block.chainid);
+        for (uint256 i = 0; i < 30; ++i) {
+            param.omnichainIds[i + 1] = REMOTE_CHAIN_ID + uint32(i) + 1;
+        }
+
+        vm.deal(address(this), 1 ether);
+        uint256 gasBefore = gasleft();
+        center.registration{value: 0.01 ether * 30}(param);
+        uint256 gasUsed = gasBefore - gasleft();
+
+        assertEq(registrar.lastSymbol(), param.symbol, "the local branch must run for the measurement to count");
+        (,, uint192 nonce) = center.symbolRegistry(param.symbol);
+        assertEq(nonce, 1);
+        assertLe(
+            gasUsed,
+            REGISTRATION_GAS_BUDGET * 9 / 10,
+            "max-size registration gas must stay inside 0.9x of the mock-path regression ceiling"
+        );
     }
 
     /// @notice Test lz receive from registrar sender triggers registration.

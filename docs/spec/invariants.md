@@ -306,6 +306,16 @@ settlementUAsset >= previewPTToUAsset(PT.totalSupply())
 - 去重关系：与 INV-22 按池费率模式互补——INV-22 的动态费选择约束限定动态费率模式池，本条约束静态费率模式池；INV-22 的四路径结算、币种归属、delta 与容量约束对两种模式同样适用。与 INV-08 正交（池 key 层 flag 不变）。与 INV-23 互补（静态池无 per-trader 动态费状态）。静态池的 65/35 LP/protocol 分账与返佣仍遵循 INV-20。
 - 主要锚点：`src/swap/interfaces/IMemeverseHookStorage.sol::poolDynamicFeeDisabled`、`::PoolInitializationAuth`，`src/swap/MemeverseSwapRouter.sol::createPoolAndAddLiquidity`，`src/swap/MemeverseUniswapHookUpgradeable.sol::authorizePoolInitialization`、`::poolDynamicFeeDisabled`，`src/swap/SwapFacet.sol::beforeInitializeLogic`，`src/swap/DynamicFeeFacet.sol::prepareSwapFee`、`::quote`、`::updateAfterSwap`，`src/swap/libraries/DynamicFeeMath.sol::quoteLaunchFeeBps`、`::FEE_BASE_BPS`，`src/verse/MemeverseLiquidityImpl.sol::deployBootstrapLiquidity`
 
+### INV-30 注册投递失败吸收路径零状态残留与退款闭包 `[目标规范]`
+
+- 约束（hub 吸收零残留）：`MemeverseRegistrationCenterUpgradeable.sol::_lzReceive` 执行段经外部自调用 `try this.registration{value: msg.value}` 隔离执行，catch 到达时 `registration` 的全部状态变更（symbol 占用、nonce、endpoint 写入）已原子回滚——吸收（emit `RegistrationFailed` + 退款）成立时中心零状态残留，包正常清除，后续注册不受影响。
+- 约束（退款额口径）：退款额 = 本次投递 `_lzReceive` 的 `msg.value`（执行调用实际携带值），收款人 = 消息内包裹的 spoke 侧付款人（hub 链 native，EVM 地址跨链相同）；退款转账被拒收时整笔回滚，包退回「已验证未执行」（fail-safe 等效 rethrow）。该口径不是发包侧编码 native drop 的等价保证——LayerZero 允许任何人以任意 value 重投执行。
+- 约束（选择性路由，两侧名单）：hub 侧仅空 reason（OOG 嫌疑）与重打名单 `{InsufficientLzFee, EnforcedPause, LaunchImplNotSet, PermissionDenied, ZeroInput}` 原样上抛（保留补 gas/补条件重投救援），其余错误（含未知 selector、`Panic`）一律吸收；decode 失败在 `_lzReceive` 入口独立吸收——sender 段不可解（消息长度 < 32）仅事件、value 留账，param 段失败退款给字节直查得到的 sender。spoke 侧对称默认吸收，仅事件 `MemeverseReplicationFailed`（fan-out 消息不附带 value，无退款），重打名单 `{EnforcedPause, LaunchImplNotSet, PermissionDenied, ZeroInput, InvalidOmnichainId}` 与空 reason rethrow。
+- 约束（陈旧送达终态修订）：陈旧送达（`RegistrationExpired`）hub 侧执行段不可达（endTime 每次执行现算、同笔交易内恒为未来值）；spoke 侧（endTime 冻结在 `MemeverseParam`）属吸收集——emit `MemeverseReplicationFailed`、包正常清除，不再形成「永久滞留、endpoint 侧 clear/nilify 清账」终态。
+- 约束（0-value 前跑残余）：注定吸收的包可被任何人以 0 value 手动执行清包——退款按本次投递实际携带值计，前跑清包时 `RegistrationFailed.refundAmount ≈ 0`，用户发包侧预付的 native drop 不可追回（receiver 拿不到可信编码 value，链上无法防御）。监控形态：`RegistrationFailed` 中 `refundAmount ≈ 0` 且无前置正常投递记录。
+- 价值：确定性必败的注册投递有确定结局（事件 + 退款 + 包清除），可修复失败保留重投救援；用户与运维可按事件与 reason 区分两类失败并据此选择救援动作。
+- 主要真源：[docs/spec/verse/registration-details.md §8/§9](verse/registration-details.md)，[docs/operations.md §3.1/§3.1.1](../operations.md)，[docs/spec/events.md §2.1](events.md)
+
 ## 3. 确定性边界
 
 - 高确定性：以上带 `[代码已证]` 标签的不变量有函数级源码锚点；普通动态 Swap 的 INV-22 锚点为 `OrdinarySwapMath`、`SwapFacet`、`DynamicFeeFacet`、Lens bridge 与相应测试。其余 `[目标规范]` 条目须待对应源码和测试落地后再升级证据标签。

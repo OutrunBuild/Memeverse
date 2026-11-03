@@ -17,7 +17,9 @@
 | 事件 | 触发模块 | 触发时机 | 用途 |
 | --- | --- | --- | --- |
 | `Registration(uint256 indexed uniqueId, RegistrationParam param)` | `MemeverseRegistrationCenterUpgradeable` | 中心链注册成功后 | 跟踪 symbol 占用与参数快照 |
+| `RegistrationFailed(bytes32 indexed guid, address refundee, uint256 refundAmount, bytes reason, string symbol)` | `MemeverseRegistrationCenterUpgradeable` | hub 侧 `_lzReceive` 吸收确定性必败的注册投递（decode 失败，或执行段非重打名单错误） | 注册失败结局与退款对账：`refundee` 为退款收款人（消息内包裹的 spoke 侧付款人；sender 段不可解时 `address(0)`），`refundAmount` 为实际退款额（= 本次投递携带 value；仅事件分支为 0），`reason` 为原始 revert 字节（sender 段失败为空串），`symbol` 为注册 symbol（decode 失败为空串）；`guid` 供关联 LayerZero 消息；吸收时零状态残留、包正常清除；空 reason 与重打名单 `{InsufficientLzFee, EnforcedPause, LaunchImplNotSet, PermissionDenied, ZeroInput}` 不发本事件（rethrow 保留重投救援）。`[目标规范]` |
 | `RegisterMemeverse(verseId,verse)` | `MemeverseLauncherUpgradeable` | launcher 完成新 verse 写入 | 建立 verse 主索引 |
+| `MemeverseReplicationFailed(bytes32 indexed guid, bytes reason, string symbol)` | `MemeverseRegistrarOmnichain` | spoke 侧 `_lzReceive` 吸收 fan-out 复制失败（默认吸收；fan-out 消息不附带 value，无退款） | 远端复制失败结局索引：`reason` 为原始 revert 字节（含陈旧送达 `RegistrationExpired`——endTime 冻结在 `MemeverseParam`），`symbol` 为注册 symbol；`guid` 供关联 LayerZero 消息；包正常清除；重打名单 `{EnforcedPause, LaunchImplNotSet, PermissionDenied, ZeroInput, InvalidOmnichainId}` 与空 reason 不发本事件（rethrow 保留重投救援）。`[目标规范]` |
 | `Genesis(verseId,payer,user,amount)` | `MemeverseLauncherUpgradeable` | Genesis 入金成功 | 跟踪募资累计；区分 payer 与 user 覆盖 relayer 场景（`Genesis.payer` 为 `msg.sender`/资金来源，`Genesis.depositer` 为积分对象，与 `Preorder` 双字段对称） |
 | `Preorder(verseId,caller,user,amountInUAsset)` | `MemeverseLauncherUpgradeable` | Preorder 入金成功 | preorder 资金流入与累计索引；区分 caller 与 user 覆盖 relayer 场景 |
 | `ChangeStage(verseId,currentStage)` | `MemeverseLauncherUpgradeable` | `changeStage` 每次成功执行 | 生命周期状态索引 |

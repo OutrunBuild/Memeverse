@@ -27,6 +27,7 @@ center 当前负责检查：
 
 - `durationDays` 是否落在允许区间
 - `name/symbol/uri/desc` 长度是否合法
+- `uri` 非空且 ≤ 512 字节；`communities` ≤ 6 条且每条 ≤ 64 字节（上限为代码常量，非 owner 配置）——超限 revert `InvalidLength`，确定性失败在跨链路径落入吸收退款（§8）、本地路径同步 revert
 - `uAsset` 是否在支持列表内
 - `omnichainIds` 长度是否合法
 - `omnichainIds` 去重后再继续分发
@@ -92,7 +93,14 @@ center 为 UUPS（`ERC1967Proxy`）部署，registrar 是 owner 可变的 storag
 - 中心链负责决定 `unlockTime`
 - 异链 registrar 不拥有最终时间解释权
 
-迟到/滞留送达的语义：center fan-out 的注册消息若滞留或迟到（executor gas 误配进入 LayerZero failed message 后被任何人重试），落地时 `endTime` 已过则 `MemeverseLaunchImpl.sol::registerMemeverse` revert `RegistrationExpired`，消息永久无法重试成功，由 endpoint 侧 clear/nilify 清账，该链不再注册该 verse（部分部署，fail-closed），不再产出「注册即过期」的退化 Genesis verse。本链路径（§7）的 endTime 由 center 在同一交易内派生、恒为未来值，不受该界影响（前提 `minDurationDays >= 1` 的已配置态，见 [docs/spec/verse/config-matrix.md §2](config-matrix.md)；durationDays 为 0 的未配置态本就属部署误配）。
+跨链消息格式与失败路由：
+
+- spoke → hub 的注册消息为 `abi.encode(msg.sender, param)`（`msg.sender` = spoke 侧付款人，作为 hub 侧吸收退款的收款人）。包裹点在 quote/send 共享单源 `MemeverseRegistrarOmnichain.sol::_registrationGasOptions`——`quoteRegister` 签名不变、返回费用按含 sender 的新消息长度计，报价与实发 payload 永远同源。本变更随 DEPLOYMENT_NONCE 递增的全量重部署交付（不经 UUPS 原地升级），单一消息格式、无旧格式兼容负担。本地路径（§7）不包裹：`MemeverseRegistrarAtLocal.registerAtCenter` 直调 center，失败同步 revert，用户由交易回滚天然收回 msg.value。
+- hub 侧 `MemeverseRegistrationCenterUpgradeable.sol::_lzReceive` 两段式解包：sender 段字节直查（消息长度 < 32 时 sender 不可解——仅发 `RegistrationFailed` 事件、value 留账）；param 段经仅合约自身可调用的外部自调用 `lzDecodeParam` 做全量 `abi.decode(message, (address, RegistrationParam))`——禁止任何 `[32:]`/`[64:]` 切片解码（1-tuple 偏移语义下必错位）；param 段 decode 失败 → 退款给字节直查得到的 sender（必败包、零状态）。
+- hub 侧执行段经外部自调用 `try this.registration{value: msg.value}` 隔离执行；catch 按重打名单路由：空 reason（OOG 嫌疑）或名单 `{InsufficientLzFee, EnforcedPause, LaunchImplNotSet, PermissionDenied, ZeroInput}` 原样上抛（保留补 gas/补条件重投救援）；其余错误（含未知 selector、`Panic`）吸收——`emit RegistrationFailed(bytes32 indexed guid, address refundee, uint256 refundAmount, bytes reason, string symbol)` 并退还本次投递的 msg.value，吸收时零状态残留（外部调用隔离），包正常清除。
+- spoke 侧对称（`MemeverseRegistrarOmnichain._lzReceive` 经仅合约自身可调用的外部自调用 `registerMemeverseFromLz(MemeverseParam calldata)`）：默认吸收仅事件 `MemeverseReplicationFailed(bytes32 indexed guid, bytes reason, string symbol)`（fan-out 消息不附带 value，无退款）；重打名单 `{EnforcedPause, LaunchImplNotSet, PermissionDenied, ZeroInput, InvalidOmnichainId}` 与空 reason → rethrow。
+
+迟到/滞留送达的语义：陈旧送达（`RegistrationExpired`）只在 spoke 侧可达——hub 侧 `endTime` 每次执行现算，同笔交易内进入 launcher 新鲜度检查时恒为未来值。spoke 侧 center fan-out 的注册消息若滞留或迟到（executor gas 误配进入 LayerZero failed message 后被任何人重试），落地时 `endTime` 已过则 `MemeverseLaunchImpl.sol::registerMemeverse` revert `RegistrationExpired`，该错误不属 spoke 重打名单，由吸收路径接住——emit `MemeverseReplicationFailed`、包正常清除，无需 endpoint 侧 clear/nilify 清账；该链不再注册该 verse（部分部署，fail-closed），不再产出「注册即过期」的退化 Genesis verse；endTime 过后该 symbol 可再注册（center 以 nonce+1 生成新 uniqueId）。本链路径（§7）的 endTime 由 center 在同一交易内派生、恒为未来值，不受该界影响（前提 `minDurationDays >= 1` 的已配置态，见 [docs/spec/verse/config-matrix.md §2](config-matrix.md)；durationDays 为 0 的未配置态本就属部署误配）。
 
 ## 9. fan-out 与 fee
 
@@ -115,11 +123,15 @@ center 为 UUPS（`ERC1967Proxy`）部署，registrar 是 owner 可变的 storag
 - spoke/source omnichain registrar -> hub：source 链 LayerZero send 使用 `refundAddress = user/caller`，source 侧超额 native fee 可退回 caller。
 - local registrar -> center：`msg.value` 必须等于转发给 center 的 `value` 参数；该转发预算可以高于 center quote。
 - hub/center -> other spokes fan-out：center 要求 `msg.value >= totalFee`；每个 outbound send 使用对应目标链的 `fee`；LayerZero `refundAddress` 是 center 自身；剩余或退回 native 作为 center gas dust 留在 center。
-- spoke 侧 `registerAtCenter(param, value)` 的 `value`：经 `addExecutorLzReceiveOption(gasLimit, value)` 编码为 executor native drop，成为 center 链 `lzReceive` 的 `msg.value`，即 hub 侧 fan-out 费用预算（center 要求 `msg.value >= totalFee` 的资金来源）。集成方须按 center quote 为 `value` 足额预算；`value` 过低时 source 交易成功而 center 侧注册失败滞留。
+- spoke 侧 `registerAtCenter(param, value)` 的 `value`：经 `addExecutorLzReceiveOption(gasLimit, value)` 编码为 executor native drop，成为 center 链 `lzReceive` 的 `msg.value`，即 hub 侧 fan-out 费用预算（center 要求 `msg.value >= totalFee` 的资金来源）。集成方须按 center quote 为 `value` 足额预算；`value` 过低时 center 侧以 `InsufficientLzFee` 失败——该错误属 hub 重打名单、不被吸收，包滞留待补值重投救援。
+- hub 侧吸收失败时的退款闭包：退款额 = 本次投递 `lzReceive` 实际携带的 `msg.value`，收款人 = 消息内包裹的 spoke 侧付款人（hub 链 native，EVM 地址跨链相同）；退款转账被拒收时整笔回滚，包退回「已验证未执行」（fail-safe 等效 rethrow）。
+- 退款额不是发包侧编码 native drop 的等价保证：LayerZero 允许任何人以任意 value 重投，注定吸收的包可被以 0 value 前跑清包——此时 `RegistrationFailed.refundAmount ≈ 0` 且无前置正常投递记录（监控形态），用户发送侧预付的 drop 不可追回。
 
 center gas dust 不可由用户认领，只能由 owner 通过 `removeGasDust(receiver)` 清理。
 
 前端默认应使用 quote 的精确值；只有明确需要 hub gas buffer 时才额外加 buffer，且 hub 残余不保证退回原用户。
+
+hub → spoke fan-out 的远端执行预算由 center `registerGasLimit` 承载，定值公式为 `ceil(实测全字段封顶向量 × 1.15)`（向量：name=31B、symbol=31B、desc=255B、uri=512B、communities=6×64B、omnichainIds=31 去重后），初值 2,000,000（原 1,300,000）；尺寸上限（§3）若未来上调，本预算须按同一算术联动。
 
 ## 10. launcher 侧执行顺序
 

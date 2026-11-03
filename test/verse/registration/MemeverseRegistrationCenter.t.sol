@@ -217,8 +217,9 @@ contract MemeverseRegistrationCenterTest is Test {
     uint32 internal constant SOURCE_EID = 401;
     // Local mock-path regression ceiling for the max-size registration: ceil(measured 3,472,222 x 1.15)
     // rounded up to the next 0.1M step. It deliberately sits above the deploy script's initial
-    // `setRegisterGasLimit(2_000_000)` hub budget because the 31-id vector drives 30 mock remote sends
-    // (~78K gas each) that only exist on this local fan-out path; see testMaxSizeRegistrationGasBudget.
+    // `setRegisterGasLimit(2_000_000)` fan-out spoke-receive budget (set at the hub) because the 31-id
+    // vector drives 30 mock remote sends (~78K gas each) that only exist on this local fan-out path;
+    // see testMaxSizeRegistrationGasBudget.
     uint256 internal constant REGISTRATION_GAS_BUDGET = 4_000_000;
 
     MockCenterEndpoint internal endpoint;
@@ -658,14 +659,14 @@ contract MemeverseRegistrationCenterTest is Test {
 
     /// @notice Test a max-size registration stays inside the local mock-path gas ceiling.
     /// @dev REGRESSION guard on the mock path, not an absolute budget proof: the mock registrar and
-    ///      endpoint cost different gas than the real hub-side receive chain (real launcher + POLend
-    ///      market), so the absolute budget is only proven by the hub-chain max-size measurement step
+    ///      endpoint cost different gas than the real spoke-side receive chain (real launcher + POLend
+    ///      market), so the absolute budget is only proven by the E2E spoke-receive measurement step
     ///      that finalizes the script's `setRegisterGasLimit` initial value. What this pins is that the
     ///      gas baseline does not drift: a change that pushes the capped-vector registration cost
     ///      measurably up eats the 0.9x headroom and fails here. REGISTRATION_GAS_BUDGET is sized from
     ///      THIS mock measurement by the same formula (measured x 1.15, rounded up to the next 0.1M),
     ///      which puts it above the script's initial budget because the vector's 30 remote sends are
-    ///      mock-fan-out cost the hub receive budget does not price this way. Max-size vector = every
+    ///      mock fan-out cost the spoke-receive budget does not price this way. Max-size vector = every
     ///      field at its on-chain cap: name 31B, symbol 31B, desc 255B, uri 512B, communities 6 entries
     ///      of 64B, omnichainIds 31 after dedup (1 local + 30 remote, so the fan-out drives the remote
     ///      send loop 30 times over the max-size message).

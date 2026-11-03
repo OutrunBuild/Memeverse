@@ -557,8 +557,9 @@ contract MemeverseScript is BaseScript {
         // registerGasLimit = ceil(measured max-size cost x 1.15), rounded up to the next 0.1M step.
         // Max-size vector = every registration field at its on-chain cap: name 31B, symbol 31B,
         // desc 255B, uri 512B, communities 6 entries x 64B, omnichainIds 31 after dedup.
-        // 2,000,000 is the pre-measurement initial value: measuring that max-size vector on the hub
-        // chain is its own finalization step (apply the formula above, then set the result here).
+        // 2,000,000 is the pre-measurement initial value: measuring the spoke-side receive cost of
+        // that max-size vector in the testnet E2E is its own finalization step (apply the formula
+        // above, then set the result here).
         // Historical baseline: ~1.12M receive-side gas measured on Base/Arb (incl. lzReceive wrapper +
         // registerMemeverse + setExternalInfo + POLend market) with pre-cap metadata, which priced the
         // previous 1.3M via the same formula.

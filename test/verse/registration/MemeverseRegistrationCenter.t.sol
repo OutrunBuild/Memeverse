@@ -2,6 +2,7 @@
 pragma solidity ^0.8.35;
 
 import {Test} from "forge-std/Test.sol";
+import {Vm} from "forge-std/Vm.sol";
 import {
     MessagingFee,
     MessagingParams,
@@ -13,6 +14,7 @@ import {OptionsBuilder} from "@layerzerolabs/oapp-evm/contracts/oapp/libs/Option
 import {ERC1967Proxy} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol";
 import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 import {Initializable} from "@openzeppelin/contracts-upgradeable/proxy/utils/Initializable.sol";
+import {PausableUpgradeable} from "@openzeppelin/contracts-upgradeable/utils/PausableUpgradeable.sol";
 import {IOAppCore} from "@layerzerolabs/oapp-evm/contracts/oapp/interfaces/IOAppCore.sol";
 
 import {
@@ -20,6 +22,9 @@ import {
 } from "../../../src/verse/registration/MemeverseRegistrationCenterUpgradeable.sol";
 import {IMemeverseRegistrar} from "../../../src/verse/interfaces/IMemeverseRegistrar.sol";
 import {IMemeverseRegistrationCenter} from "../../../src/verse/interfaces/IMemeverseRegistrationCenter.sol";
+import {IMemeverseRegistrarAtLocal} from "../../../src/verse/interfaces/IMemeverseRegistrarAtLocal.sol";
+import {IMemeverseLauncher} from "../../../src/verse/interfaces/IMemeverseLauncher.sol";
+import {ICrossChainSendErrors} from "../../../src/common/types/ICrossChainSendErrors.sol";
 import {LzEndpointRegistry} from "../../../src/common/omnichain/LzEndpointRegistry.sol";
 import {ILzEndpointRegistry} from "../../../src/common/omnichain/interfaces/ILzEndpointRegistry.sol";
 import {OutrunOAppUpgradeable} from "../../../src/common/omnichain/oapp/OutrunOAppUpgradeable.sol";
@@ -132,10 +137,31 @@ contract MockCenterRegistrar {
     uint64 public lastUnlockTime;
     string public lastName;
     string public lastSymbol;
+    /// @dev Raw revert data armed for `localRegistration` (applies only while `localRegistrationReverts`
+    ///      is true, so a bare empty-payload revert() can be armed without colliding with "not armed").
+    bool public localRegistrationReverts;
+    bytes public localRegistrationRevertData;
+
+    /// @notice Arm or disarm a raw revert inside local registration.
+    /// @dev Lets tests surface any downstream error selector (launcher pause/config errors, bare
+    ///      revert(), Panic payloads) through the registration fan-out, the way a real registrar
+    ///      bubbles launcher-side failures back into the center's execution call.
+    /// @param revertData Raw revert bytes to surface (may be empty — a bare revert()).
+    /// @param enabled Whether the injection is active.
+    function setLocalRegistrationRevertData(bytes memory revertData, bool enabled) external {
+        localRegistrationReverts = enabled;
+        localRegistrationRevertData = revertData;
+    }
 
     /// @notice Local registration.
     /// @param param See implementation.
     function localRegistration(IMemeverseRegistrar.MemeverseParam calldata param) external {
+        if (localRegistrationReverts) {
+            bytes memory revertData = localRegistrationRevertData;
+            assembly {
+                revert(add(revertData, 32), mload(revertData))
+            }
+        }
         lastUniqueId = param.uniqueId;
         lastUAsset = param.uAsset;
         lastFlashGenesis = param.flashGenesis;
@@ -706,6 +732,329 @@ contract MemeverseRegistrationCenterTest is Test {
         assertEq(registrar.lastSymbol(), "", "no registration may run when the param segment is garbled");
     }
 
+    /// @notice Test the absorb matrix: deterministic registration failures absorb, refund, and leave zero state.
+    /// @dev One natural trigger per absorbed error (no mock injection): every case must deliver without
+    ///      reverting, emit `RegistrationFailed` with refundee = wrapped sender, refundAmount = delivered
+    ///      msg.value, reason = the raw revert data, and symbol = the param symbol, refund the sender, and
+    ///      leave the symbol registry untouched — the external self-call framing reverts every partial
+    ///      write inside `registration` before the hub catch runs. `SymbolNotUnlock` runs inline because
+    ///      its residue contract is "the FIRST registration stays intact" rather than zero state.
+    ///      `InvalidInput` (uint64 unlock overflow) runs last: its timestamp warp would poison the time
+    ///      math of any later case.
+    function testAbsorbSetClearsRefundsEmits() external {
+        // InvalidLength: empty name fails the metadata length gate.
+        IMemeverseRegistrationCenter.RegistrationParam memory param = _localOnlyRegistrationParam();
+        param.name = "";
+        _assertAbsorbedWithRefund(param, abi.encodeWithSelector(IMemeverseRegistrationCenter.InvalidLength.selector));
+
+        // InvalidDurationDays: 11 days sits above the configured max of 10.
+        param = _localOnlyRegistrationParam();
+        param.durationDays = 11;
+        _assertAbsorbedWithRefund(
+            param, abi.encodeWithSelector(IMemeverseRegistrationCenter.InvalidDurationDays.selector)
+        );
+
+        // InvalidUAsset: 0x9999 is not on the supported whitelist.
+        param = _localOnlyRegistrationParam();
+        param.uAsset = address(0x9999);
+        _assertAbsorbedWithRefund(param, abi.encodeWithSelector(IMemeverseRegistrationCenter.InvalidUAsset.selector));
+
+        // InvalidOmnichainId: unknown remote chain id dies inside quoteSend before any fan-out.
+        param = _localOnlyRegistrationParam();
+        param.omnichainIds = new uint32[](1);
+        param.omnichainIds[0] = 999;
+        _assertAbsorbedWithRefund(
+            param, abi.encodeWithSelector(IMemeverseRegistrationCenter.InvalidOmnichainId.selector, uint32(999))
+        );
+
+        // SymbolNotUnlock: the symbol is already registered and still locked, so the inbound attempt is
+        // absorbed with the first registration's state fully intact (nonce and uniqueId unchanged).
+        param = _localOnlyRegistrationParam();
+        param.symbol = "LOCKD";
+        center.registration(param);
+        (uint256 lockedUniqueId, uint64 lockedEndTime,) = center.symbolRegistry(param.symbol);
+        vm.deal(address(endpoint), 1 ether);
+        uint256 senderBalanceBefore = REMOTE_SENDER.balance;
+        vm.prank(address(endpoint));
+        vm.expectEmit(true, false, false, true);
+        emit IMemeverseRegistrationCenter.RegistrationFailed(
+            bytes32("guid"),
+            REMOTE_SENDER,
+            0.1 ether,
+            abi.encodeWithSelector(IMemeverseRegistrationCenter.SymbolNotUnlock.selector, lockedEndTime),
+            param.symbol
+        );
+        center.lzReceive{value: 0.1 ether}(
+            _registrarOrigin(1), bytes32("guid"), abi.encode(REMOTE_SENDER, param), address(0), ""
+        );
+        assertEq(
+            REMOTE_SENDER.balance - senderBalanceBefore,
+            0.1 ether,
+            "locked-symbol absorb must refund the delivered value"
+        );
+        (uint256 uniqueIdAfter, uint64 endTimeAfter, uint192 nonceAfter) = center.symbolRegistry(param.symbol);
+        assertEq(uniqueIdAfter, lockedUniqueId, "the first registration's uniqueId must stay untouched");
+        assertEq(endTimeAfter, lockedEndTime);
+        assertEq(nonceAfter, 1);
+
+        // InvalidInput: warp so the fixed lockup pushes the registration past the uint64-safe end-time cap.
+        vm.warp(type(uint64).max - 365 days - center.DAY() + 1);
+        param = _localOnlyRegistrationParam();
+        param.symbol = "OVFLW";
+        _assertAbsorbedWithRefund(param, abi.encodeWithSelector(IMemeverseRegistrationCenter.InvalidInput.selector));
+    }
+
+    /// @notice Test the retryable set: transient failures rethrow verbatim and the packet stays deliverable.
+    /// @dev Table-driven over all five hub retryable selectors. Each row injects the bare selector as the
+    ///      registrar's revert data so the failure surfaces inside the execution call; the delivery must
+    ///      revert with the SAME selector byte-for-byte (raw low-level call pins the full revert data) and
+    ///      must not emit `RegistrationFailed` (recorded-logs scan) — the packet stays in LayerZero's
+    ///      retry loop instead of being silently absorbed. Clearing the injection and re-delivering the
+    ///      same message must then register, proving a retry actually succeeds once the transient
+    ///      condition is gone. `InsufficientLzFee` additionally runs its real endogenous trigger (quote
+    ///      raised above the delivered value) with the topped-up re-delivery succeeding, because only the
+    ///      natural path can demonstrate the fee top-up recovery.
+    function testRetryableSetRethrows() external {
+        vm.deal(address(endpoint), 10 ether);
+        bytes4[] memory retryableSelectors = new bytes4[](5);
+        retryableSelectors[0] = IMemeverseRegistrationCenter.InsufficientLzFee.selector;
+        retryableSelectors[1] = PausableUpgradeable.EnforcedPause.selector;
+        retryableSelectors[2] = IMemeverseLauncher.LaunchImplNotSet.selector;
+        retryableSelectors[3] = IMemeverseRegistrationCenter.PermissionDenied.selector;
+        retryableSelectors[4] = IMemeverseRegistrationCenter.ZeroInput.selector;
+
+        for (uint256 i = 0; i < retryableSelectors.length; ++i) {
+            bytes4 selector = retryableSelectors[i];
+            IMemeverseRegistrationCenter.RegistrationParam memory param = _localOnlyRegistrationParam();
+            param.symbol = string.concat("RTRY", vm.toString(i));
+            bytes memory message = abi.encode(REMOTE_SENDER, param);
+
+            registrar.setLocalRegistrationRevertData(abi.encodePacked(selector), true);
+            vm.recordLogs();
+            vm.prank(address(endpoint));
+            (bool ok, bytes memory ret) = address(center).call{value: 0.1 ether}(
+                abi.encodeCall(
+                    center.lzReceive, (_registrarOrigin(uint64(i + 1)), bytes32("guid"), message, address(0), "")
+                )
+            );
+
+            assertFalse(ok, "a retryable member must rethrow (the delivery reverts)");
+            assertEq(ret, abi.encodePacked(selector), "the rethrown reason must carry the member selector verbatim");
+            assertFalse(
+                _logsContainRegistrationFailed(vm.getRecordedLogs()),
+                "the rethrow path must not emit RegistrationFailed"
+            );
+            assertEq(REMOTE_SENDER.balance, 0, "no refund may leave on a rethrown delivery");
+
+            // Same packet, transient condition cleared: the retry registers.
+            registrar.setLocalRegistrationRevertData("", false);
+            vm.prank(address(endpoint));
+            center.lzReceive{value: 0.1 ether}(
+                _registrarOrigin(uint64(i + 1)), bytes32("guid"), message, address(0), ""
+            );
+            assertEq(registrar.lastSymbol(), param.symbol, "the cleared packet must register on re-delivery");
+            (,, uint192 nonce) = center.symbolRegistry(param.symbol);
+            assertEq(nonce, 1);
+        }
+
+        // Endogenous InsufficientLzFee: the quote is raised above the delivered value, the execution call
+        // reverts inside `_omnichainSend`, and the hub rethrows it verbatim; topping the value up and
+        // re-delivering the SAME message then registers.
+        endpoint.setQuotedNativeFee(0.5 ether);
+        IMemeverseRegistrationCenter.RegistrationParam memory param = _registrationParam();
+        bytes memory message = abi.encode(REMOTE_SENDER, param);
+        string memory symbolBeforeTopUp = registrar.lastSymbol();
+
+        vm.recordLogs();
+        vm.prank(address(endpoint));
+        (bool topUpOk, bytes memory topUpRet) = address(center)
+            .call(abi.encodeCall(center.lzReceive, (_registrarOrigin(100), bytes32("guid"), message, address(0), "")));
+        assertFalse(topUpOk, "an insufficient lz fee must rethrow (the delivery reverts)");
+        assertEq(
+            topUpRet,
+            abi.encodeWithSelector(IMemeverseRegistrationCenter.InsufficientLzFee.selector),
+            "the rethrown reason must be the exact InsufficientLzFee payload"
+        );
+        assertFalse(
+            _logsContainRegistrationFailed(vm.getRecordedLogs()), "the rethrow path must not emit RegistrationFailed"
+        );
+        assertEq(registrar.lastSymbol(), symbolBeforeTopUp, "no registration may run while the lz fee is insufficient");
+
+        vm.prank(address(endpoint));
+        center.lzReceive{value: 0.5 ether}(_registrarOrigin(100), bytes32("guid"), message, address(0), "");
+        assertEq(registrar.lastSymbol(), param.symbol, "the topped-up re-delivery must register");
+        (,, uint192 toppedNonce) = center.symbolRegistry(param.symbol);
+        assertEq(toppedNonce, 1);
+    }
+
+    /// @notice Test selector routing: every custom error of the center, launcher, and registrar interfaces
+    ///         routes to the direction the hub retryable list prescribes.
+    /// @dev Selector-collision regression: names shared across interfaces (`InvalidLength`, `ZeroInput`,
+    ///      `PermissionDenied`, `InvalidOmnichainId`) route by selector, not by declaring interface, so
+    ///      the table pins each side explicitly. `InvalidOmnichainId` is hub-absorbed while the spoke-side
+    ///      list rethrows it — the two lists intentionally differ. Each row injects the bare selector as
+    ///      the registrar's revert data; routing reads bytes4(reason) only, so argless 4-byte payloads
+    ///      cover the arg-carrying errors too.
+    function testSelectorRoutingMap() external {
+        vm.deal(address(endpoint), 20 ether);
+        IMemeverseRegistrationCenter.RegistrationParam memory param = _localOnlyRegistrationParam();
+        bytes memory message = abi.encode(REMOTE_SENDER, param);
+
+        bytes4[] memory rethrowSelectors = new bytes4[](8);
+        rethrowSelectors[0] = IMemeverseRegistrationCenter.InsufficientLzFee.selector;
+        rethrowSelectors[1] = PausableUpgradeable.EnforcedPause.selector; // launcher's OZ pausing base
+        rethrowSelectors[2] = IMemeverseLauncher.LaunchImplNotSet.selector;
+        rethrowSelectors[3] = IMemeverseRegistrationCenter.PermissionDenied.selector;
+        rethrowSelectors[4] = IMemeverseLauncher.PermissionDenied.selector; // same selector, launcher side
+        rethrowSelectors[5] = IMemeverseRegistrarAtLocal.PermissionDenied.selector; // ditto, registrar side
+        rethrowSelectors[6] = IMemeverseRegistrationCenter.ZeroInput.selector;
+        rethrowSelectors[7] = IMemeverseLauncher.ZeroInput.selector; // same selector, launcher side
+
+        for (uint256 i = 0; i < rethrowSelectors.length; ++i) {
+            registrar.setLocalRegistrationRevertData(abi.encodePacked(rethrowSelectors[i]), true);
+            vm.prank(address(endpoint));
+            vm.expectRevert(rethrowSelectors[i]);
+            center.lzReceive{value: 0.1 ether}(
+                _registrarOrigin(uint64(i + 1)), bytes32("guid"), message, address(0), ""
+            );
+        }
+
+        bytes4[] memory absorbSelectors = new bytes4[](34);
+        absorbSelectors[0] = IMemeverseRegistrationCenter.InvalidUAsset.selector;
+        absorbSelectors[1] = IMemeverseRegistrationCenter.InvalidInput.selector;
+        absorbSelectors[2] = IMemeverseRegistrationCenter.InvalidLength.selector;
+        absorbSelectors[3] = IMemeverseRegistrationCenter.InvalidDurationDays.selector;
+        absorbSelectors[4] = IMemeverseRegistrationCenter.SymbolNotUnlock.selector;
+        absorbSelectors[5] = IMemeverseRegistrationCenter.InvalidOmnichainId.selector; // hub absorbs; spoke rethrows
+        absorbSelectors[6] = IMemeverseRegistrationCenter.UpgradeEndpointMismatch.selector;
+        absorbSelectors[7] = IMemeverseRegistrationCenter.UpgradeEndpointUnreadable.selector;
+        absorbSelectors[8] = IMemeverseRegistrationCenter.UpgradeTargetCodeNotReady.selector;
+        absorbSelectors[9] = IMemeverseLauncher.InvalidLength.selector; // same selector as the hub's, still absorbed
+        absorbSelectors[10] = IMemeverseLauncher.InvalidClaim.selector;
+        absorbSelectors[11] = IMemeverseLauncher.NoPOLAvailable.selector;
+        absorbSelectors[12] = IMemeverseLauncher.InvalidPreorderSettlementConfig.selector;
+        absorbSelectors[13] = IMemeverseLauncher.HookAlreadyConfigured.selector;
+        absorbSelectors[14] = IMemeverseLauncher.NotRefundStage.selector;
+        absorbSelectors[15] = IMemeverseLauncher.InvalidVerseId.selector;
+        absorbSelectors[16] = IMemeverseLauncher.NotGenesisStage.selector;
+        absorbSelectors[17] = IMemeverseLauncher.FeeRateOverFlow.selector;
+        absorbSelectors[18] = IMemeverseLauncher.NotUnlockedStage.selector;
+        absorbSelectors[19] = IMemeverseLauncher.InvalidLzFee.selector;
+        absorbSelectors[20] = IMemeverseLauncher.ReachedFinalStage.selector;
+        absorbSelectors[21] = IMemeverseLauncher.InsufficientLPBalance.selector;
+        absorbSelectors[22] = IMemeverseLauncher.SlippageProtectionRequired.selector;
+        absorbSelectors[23] = IMemeverseLauncher.NotReachedLockedStage.selector;
+        absorbSelectors[24] = IMemeverseLauncher.StillInGenesisStage.selector;
+        absorbSelectors[25] = IMemeverseLauncher.InvalidOmnichainId.selector; // same selector as the hub's
+        absorbSelectors[26] = IMemeverseLauncher.FundBasedAmountTooHigh.selector;
+        absorbSelectors[27] = IMemeverseLauncher.TotalGenesisFundsTooHigh.selector;
+        absorbSelectors[28] = IMemeverseLauncher.VirtualAssetsTooLow.selector;
+        absorbSelectors[29] = IMemeverseLauncher.SettlementImplNotSet.selector;
+        absorbSelectors[30] = IMemeverseLauncher.LiquidityImplNotSet.selector;
+        absorbSelectors[31] = IMemeverseLauncher.RegistrationExpired.selector;
+        absorbSelectors[32] = ICrossChainSendErrors.DustAmount.selector; // launcher's cross-chain send guard
+        absorbSelectors[33] = IMemeverseRegistrarAtLocal.ZeroAddress.selector;
+
+        uint256 refundedTotal = 0;
+        for (uint256 i = 0; i < absorbSelectors.length; ++i) {
+            bytes memory reason = abi.encodePacked(absorbSelectors[i]);
+            registrar.setLocalRegistrationRevertData(reason, true);
+            vm.prank(address(endpoint));
+            vm.expectEmit(true, false, false, true);
+            emit IMemeverseRegistrationCenter.RegistrationFailed(
+                bytes32("guid"), REMOTE_SENDER, 0.1 ether, reason, param.symbol
+            );
+            center.lzReceive{value: 0.1 ether}(
+                _registrarOrigin(uint64(rethrowSelectors.length + i + 1)), bytes32("guid"), message, address(0), ""
+            );
+            refundedTotal += 0.1 ether;
+            assertEq(REMOTE_SENDER.balance, refundedTotal, "an absorbed selector must refund the delivered value");
+        }
+
+        registrar.setLocalRegistrationRevertData("", false);
+        assertEq(address(center).balance, 0, "no absorbed delivery may leave value stranded on the center");
+    }
+
+    /// @notice Test an empty revert reason is never absorbed: a bare revert() rethrows the delivery.
+    /// @dev A reason shorter than 4 bytes carries no selector to route on — absorbing it would silently
+    ///      eat unknown failure classes, so the default flips to rethrow and the packet stays in the
+    ///      LayerZero retry loop.
+    function testEmptyReasonRethrows() external {
+        vm.deal(address(endpoint), 1 ether);
+        registrar.setLocalRegistrationRevertData(bytes(""), true);
+        IMemeverseRegistrationCenter.RegistrationParam memory param = _localOnlyRegistrationParam();
+
+        vm.recordLogs();
+        vm.prank(address(endpoint));
+        (bool ok, bytes memory ret) = address(center).call{value: 0.1 ether}(
+            abi.encodeCall(
+                center.lzReceive,
+                (_registrarOrigin(1), bytes32("guid"), abi.encode(REMOTE_SENDER, param), address(0), "")
+            )
+        );
+
+        assertFalse(ok, "an empty reason must rethrow (the delivery reverts)");
+        assertEq(ret, bytes(""), "the rethrown reason must stay empty");
+        assertFalse(
+            _logsContainRegistrationFailed(vm.getRecordedLogs()), "the rethrow path must not emit RegistrationFailed"
+        );
+        assertEq(REMOTE_SENDER.balance, 0, "no refund may leave on a rethrown delivery");
+        assertEq(address(center).balance, 0);
+    }
+
+    /// @notice Test a Panic (0x11 arithmetic overflow) from the execution call is absorbed with a full refund.
+    /// @dev A Panic payload carries the well-known 0x4e487b71 selector, which is not on the retryable
+    ///      list, so a crashing downstream dependency must not wedge the packet in the retry loop:
+    ///      absorb, refund, leave zero registration state. The injected bytes equal a real Panic(0x11)
+    ///      revert payload exactly.
+    function testPanicAbsorbedWithCleanState() external {
+        vm.deal(address(endpoint), 1 ether);
+        registrar.setLocalRegistrationRevertData(abi.encodeWithSignature("Panic(uint256)", 0x11), true);
+        IMemeverseRegistrationCenter.RegistrationParam memory param = _localOnlyRegistrationParam();
+
+        vm.prank(address(endpoint));
+        vm.expectEmit(true, false, false, true);
+        emit IMemeverseRegistrationCenter.RegistrationFailed(
+            bytes32("guid"), REMOTE_SENDER, 0.1 ether, abi.encodeWithSignature("Panic(uint256)", 0x11), param.symbol
+        );
+        center.lzReceive{value: 0.1 ether}(
+            _registrarOrigin(1), bytes32("guid"), abi.encode(REMOTE_SENDER, param), address(0), ""
+        );
+
+        assertEq(REMOTE_SENDER.balance, 0.1 ether, "a Panic absorb must refund the delivered value");
+        assertEq(address(center).balance, 0);
+        (uint256 uniqueId, uint64 endTime, uint192 nonce) = center.symbolRegistry(param.symbol);
+        assertEq(uniqueId, 0, "a Panic absorb must leave zero registration state");
+        assertEq(endTime, 0);
+        assertEq(nonce, 0);
+    }
+
+    /// @notice Test an absorbed failure refunds only the value this delivery actually carried.
+    /// @dev A doomed packet (513-byte uri) re-executed with zero value must still be absorbed — the event
+    ///      reports refundAmount = 0, no transfer runs, and the delivery does not revert, so the packet is
+    ///      cleared instead of looping through LayerZero retry.
+    function testAbsorbRefundsOnlyDeliveredValue() external {
+        IMemeverseRegistrationCenter.RegistrationParam memory param = _localOnlyRegistrationParam();
+        param.uri = _stringOfLength(513);
+
+        vm.prank(address(endpoint));
+        vm.expectEmit(true, false, false, true);
+        emit IMemeverseRegistrationCenter.RegistrationFailed(
+            bytes32("guid"),
+            REMOTE_SENDER,
+            0,
+            abi.encodeWithSelector(IMemeverseRegistrationCenter.InvalidLength.selector),
+            param.symbol
+        );
+        center.lzReceive(_registrarOrigin(1), bytes32("guid"), abi.encode(REMOTE_SENDER, param), address(0), "");
+
+        assertEq(REMOTE_SENDER.balance, 0, "a zero-value delivery must refund nothing");
+        assertEq(address(center).balance, 0);
+        assertEq(registrar.lastSymbol(), "", "no registration may run for a doomed packet");
+        (,, uint192 nonce) = center.symbolRegistry(param.symbol);
+        assertEq(nonce, 0, "a zero-value absorb must leave zero registration state");
+    }
+
     /// @notice Test lz receive rejects unexpected sender and lz send is self only.
     function testLzReceiveRejectsUnexpectedSenderAndLzSendIsSelfOnly() external {
         IMemeverseRegistrationCenter.RegistrationParam memory param = _localOnlyRegistrationParam();
@@ -1005,6 +1354,63 @@ contract MemeverseRegistrationCenterTest is Test {
     function _centerStorageBaseSlot() internal pure returns (bytes32) {
         return keccak256(abi.encode(uint256(keccak256("outrun.storage.MemeverseRegistrationCenter")) - 1))
             & ~bytes32(uint256(0xff));
+    }
+
+    /// @notice Inbound origin shaped like a registrar-sourced packet.
+    /// @param nonce Distinguishes deliveries so each one mirrors a distinct LayerZero packet.
+    function _registrarOrigin(uint64 nonce) internal view returns (Origin memory) {
+        return Origin({srcEid: SOURCE_EID, sender: bytes32(uint256(uint160(address(registrar)))), nonce: nonce});
+    }
+
+    /// @notice Delivers a doomed registration message and asserts the full absorb contract.
+    /// @dev Shared body of the absorb matrix: expects the `RegistrationFailed` event with the exact reason
+    ///      and symbol, then asserts the delivery did not revert, the delivered value was refunded to the
+    ///      wrapped sender, the local callback never ran, and the symbol carries zero registration state.
+    function _assertAbsorbedWithRefund(
+        IMemeverseRegistrationCenter.RegistrationParam memory param,
+        bytes memory expectedReason
+    ) internal {
+        vm.deal(address(endpoint), 1 ether);
+        uint256 senderBalanceBefore = REMOTE_SENDER.balance;
+        string memory registrarSymbolBefore = registrar.lastSymbol();
+
+        vm.prank(address(endpoint));
+        vm.expectEmit(true, false, false, true);
+        emit IMemeverseRegistrationCenter.RegistrationFailed(
+            bytes32("guid"), REMOTE_SENDER, 0.1 ether, expectedReason, param.symbol
+        );
+        center.lzReceive{value: 0.1 ether}(
+            _registrarOrigin(1), bytes32("guid"), abi.encode(REMOTE_SENDER, param), address(0), ""
+        );
+
+        assertEq(
+            REMOTE_SENDER.balance - senderBalanceBefore,
+            0.1 ether,
+            "an absorbed failure must refund the delivered value"
+        );
+        assertEq(address(center).balance, 0);
+        assertEq(
+            registrar.lastSymbol(), registrarSymbolBefore, "an absorbed failure must never reach the local callback"
+        );
+        (uint256 uniqueId, uint64 endTime, uint192 nonce) = center.symbolRegistry(param.symbol);
+        assertEq(uniqueId, 0, "an absorbed failure must leave zero registration state");
+        assertEq(endTime, 0);
+        assertEq(nonce, 0);
+    }
+
+    /// @notice Whether the recorded logs contain any `RegistrationFailed` emission by the center.
+    /// @dev Negative-space pin for rethrow rows: cheatcode-recorded logs survive the delivery revert, so
+    ///      an empty scan proves the rethrow branch never emitted the absorb event before reverting.
+    function _logsContainRegistrationFailed(Vm.Log[] memory logs) internal view returns (bool) {
+        for (uint256 i = 0; i < logs.length; ++i) {
+            if (
+                logs[i].topics.length != 0 && logs[i].emitter == address(center)
+                    && logs[i].topics[0] == IMemeverseRegistrationCenter.RegistrationFailed.selector
+            ) {
+                return true;
+            }
+        }
+        return false;
     }
 
     function _registrationParam() internal view returns (IMemeverseRegistrationCenter.RegistrationParam memory param) {

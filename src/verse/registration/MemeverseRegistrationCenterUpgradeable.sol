@@ -3,6 +3,7 @@ pragma solidity ^0.8.35;
 
 import {Address} from "@openzeppelin/contracts/utils/Address.sol";
 import {UUPSUpgradeable} from "@openzeppelin/contracts-upgradeable/proxy/utils/UUPSUpgradeable.sol";
+import {PausableUpgradeable} from "@openzeppelin/contracts-upgradeable/utils/PausableUpgradeable.sol";
 import {Origin} from "@layerzerolabs/oapp-evm-upgradeable/contracts/oapp/OAppUpgradeable.sol";
 import {IOAppCore} from "@layerzerolabs/oapp-evm/contracts/oapp/interfaces/IOAppCore.sol";
 import {OptionsBuilder} from "@layerzerolabs/oapp-evm/contracts/oapp/libs/OptionsBuilder.sol";
@@ -14,6 +15,7 @@ import {ILzEndpointRegistry} from "../../common/omnichain/interfaces/ILzEndpoint
 import {OutrunOAppUpgradeable} from "../../common/omnichain/oapp/OutrunOAppUpgradeable.sol";
 import {IMemeverseRegistrationCenter, MessagingFee} from "../interfaces/IMemeverseRegistrationCenter.sol";
 import {IMemeverseRegistrarAtLocal, IMemeverseRegistrar} from "../interfaces/IMemeverseRegistrarAtLocal.sol";
+import {IMemeverseLauncher} from "../interfaces/IMemeverseLauncher.sol";
 import {MemeverseRegistrationLib} from "../libraries/MemeverseRegistrationLib.sol";
 
 /**
@@ -337,14 +339,21 @@ contract MemeverseRegistrationCenterUpgradeable layout at erc7201("outrun.storag
         param.omnichainIds = MemeverseRegistrationLib.deduplicate(omnichainIds);
     }
 
-    /// @dev Inbound messages are sender-wrapped: `abi.encode(sender, RegistrationParam)`. Decoding is
-    ///      two-stage so a malformed message never reverts the delivery (a revert would push the packet
-    /// back into LayerZero's retry loop): stage 1 recovers the sender by direct byte lookup, stage 2
-    ///      decodes the param segment atomically via the onlySelf helper inside a try/catch. Failure
-    ///      sites emit `RegistrationFailed`: no readable sender word -> empty-contract fields (nothing to
-    ///      refund, the dropped value stays on the center); param-segment failure -> refund msg.value to
-    ///      the stage-1 sender. Execution failures inside `registration` after a successful decode are
-    ///      NOT caught here.
+    /// @dev Inbound messages are sender-wrapped: `abi.encode(sender, RegistrationParam)`. Handling is
+    ///      three-stage so a deterministic failure never wedges the packet in LayerZero's retry loop (a
+    ///      delivery revert pushes the packet back into it): stage 1 recovers the sender by direct byte
+    ///      lookup, stage 2 decodes the param segment atomically via the onlySelf helper, stage 3
+    ///      executes `registration` behind a second external self-call so execution failures are
+    ///      catchable too. Absorb failure sites emit `RegistrationFailed` and refund msg.value (the
+    ///      executor-dropped native amount) to the stage-1 sender: no readable sender word ->
+    ///      empty-contract fields (the dropped value stays on the center); param-segment or
+    ///      non-retryable execution failure -> refundee = sender, refundAmount = msg.value, reason = the
+    ///      raw revert data, symbol = the decoded param symbol where available. Retryable execution
+    ///      failures (see `_isRetryable`) and reasons shorter than 4 bytes rethrow VERBATIM instead — the
+    ///      packet stays deliverable. Refund corner (fail-safe degradation): a readable-but-zero sender
+    ///      word combined with msg.value > 0 makes the refund revert on `TokenHelper`'s zero-address
+    ///      native guard, so the whole delivery reverts — effectively a rethrow — and the packet loops
+    ///      through LayerZero retry until the message expires.
     function _lzReceive(
         Origin calldata _origin,
         bytes32 _guid,
@@ -373,14 +382,49 @@ contract MemeverseRegistrationCenterUpgradeable layout at erc7201("outrun.storag
         address sender = address(bytes20(_message[12:32]));
 
         // Stage 2 — atomic param decode of the FULL message behind an external self-call, so a decode
-        // revert lands in the catch instead of bubbling up. The refund carries exactly msg.value (the
-        // executor-dropped native amount) and refundAmount reports the amount actually transferred.
+        // revert lands in the catch instead of bubbling up.
         try this.lzDecodeParam(_message) returns (RegistrationParam memory param) {
-            registration(param);
+            // Stage 3 — execution behind a second external self-call carrying msg.value. An external
+            // frame is the only call shape whose reverts Solidity try/catch can observe, and framing also
+            // guarantees that a revert rolls back every partial write `registration` made before failing.
+            try this.registration{value: msg.value}(param) {
+            // Success: semantics identical to the former direct `registration(param)` call.
+            }
+            catch (bytes memory reason) {
+                // Fail-safe routing. A reason with no readable selector (< 4 bytes) or a retryable
+                // selector rethrows byte-identically (assembly passthrough of the raw revert data) so the
+                // packet stays in LayerZero's retry loop; every other failure is deterministic, so
+                // absorbing plus refunding avoids burning retry gas forever on a doomed packet.
+                if (reason.length < 4 || _isRetryable(bytes4(reason))) {
+                    assembly {
+                        revert(add(reason, 32), mload(reason))
+                    }
+                }
+                emit RegistrationFailed(_guid, sender, msg.value, reason, param.symbol);
+                _transferOut(NATIVE, sender, msg.value);
+            }
         } catch (bytes memory dReason) {
+            // Param-segment failure: no symbol could be decoded, hence the empty symbol field.
             emit RegistrationFailed(_guid, sender, msg.value, dReason, "");
             _transferOut(NATIVE, sender, msg.value);
         }
+    }
+
+    /// @dev Selector allow-list of execution failures worth a LayerZero retry: transient or
+    ///      operator-fixable conditions (executor-dropped fee below the quote, launcher paused, launch
+    ///      implementation unset, permission misconfiguration, zero-valued config input) — re-delivering
+    ///      the same packet after the fix succeeds. Every other named error, including all deterministic
+    ///      param-validation failures, is treated as permanent and absorbed by `_lzReceive` instead.
+    ///      Routing reads the selector only; error arguments never influence the decision. Same-name
+    ///      errors across interfaces share one selector, so the routing is per-name regardless of the
+    ///      declaring interface: `EnforcedPause` is declared on the launcher's OZ pausing base
+    ///      (`PausableUpgradeable`), `LaunchImplNotSet` on `IMemeverseLauncher`, and the remaining names
+    ///      on this contract's own interface.
+    function _isRetryable(bytes4 errorSelector) internal pure returns (bool) {
+        return errorSelector == InsufficientLzFee.selector
+            || errorSelector == PausableUpgradeable.EnforcedPause.selector
+            || errorSelector == IMemeverseLauncher.LaunchImplNotSet.selector
+            || errorSelector == PermissionDenied.selector || errorSelector == ZeroInput.selector;
     }
 
     /*/////////////////////////////////////////////////////

@@ -556,6 +556,46 @@ contract MemeverseRegistrationCenterTest is Test {
         center.registration(param);
     }
 
+    /// @notice Test registration rejects oversized uri and communities metadata with `InvalidLength`.
+    /// @dev Each revert case exceeds exactly one cap by one unit: uri at 513 bytes (512 + 1),
+    ///      communities at 7 entries (6 + 1), and a single community entry at 65 bytes (64 + 1).
+    ///      The final input sits exactly at every cap (512B uri, 6 entries of 64B) and must
+    ///      register normally, pinning the caps as inclusive bounds.
+    function testRegistrationRejectsOversizedUriAndCommunities() external {
+        endpoint.setQuotedNativeFee(0.5 ether);
+
+        // uri one byte over the 512-byte cap.
+        IMemeverseRegistrationCenter.RegistrationParam memory param = _registrationParam();
+        param.uri = _stringOfLength(513);
+        vm.expectRevert(IMemeverseRegistrationCenter.InvalidLength.selector);
+        center.registration{value: 0.5 ether}(param);
+
+        // One community entry too many (7 > 6).
+        param = _registrationParam();
+        param.communities = _communitiesOfLength(7, 64);
+        vm.expectRevert(IMemeverseRegistrationCenter.InvalidLength.selector);
+        center.registration{value: 0.5 ether}(param);
+
+        // A single community entry one byte over the 64-byte per-entry cap.
+        param = _registrationParam();
+        param.communities = _communitiesOfLength(6, 65);
+        vm.expectRevert(IMemeverseRegistrationCenter.InvalidLength.selector);
+        center.registration{value: 0.5 ether}(param);
+
+        // Boundary input exactly at every cap registers and emits Registration.
+        param = _registrationParam();
+        param.uri = _stringOfLength(512);
+        param.communities = _communitiesOfLength(6, 64);
+        uint256 expectedUniqueId = uint256(keccak256(abi.encodePacked(param.symbol, uint192(1), param.uAsset)));
+        vm.expectEmit(true, false, false, true);
+        emit IMemeverseRegistrationCenter.Registration(expectedUniqueId, param);
+        center.registration{value: 0.5 ether}(param);
+
+        (, uint64 endTime, uint192 nonce) = center.symbolRegistry(param.symbol);
+        assertEq(endTime, uint64(block.timestamp + param.durationDays * center.DAY()));
+        assertEq(nonce, 1);
+    }
+
     /// @notice Test registration rejects windows that would overflow uint64 when applying the fixed lockup.
     function testRegistrationRevertsWhenFixedUnlockTimeOverflowsUint64() external {
         endpoint.setQuotedNativeFee(0.5 ether);
@@ -921,6 +961,26 @@ contract MemeverseRegistrationCenterTest is Test {
         param.symbol = "LCL";
         param.omnichainIds = new uint32[](1);
         param.omnichainIds[0] = uint32(block.chainid);
+    }
+
+    /// @notice Builds a byte string of an exact length for metadata size-cap boundary tests.
+    /// @dev Zero-filled (`new bytes`) — the caps under test check byte length only, not content.
+    function _stringOfLength(uint256 length) internal pure returns (string memory) {
+        return string(new bytes(length));
+    }
+
+    /// @notice Builds a communities array of `count` entries, each exactly `entryLength` bytes.
+    /// @param count Number of community entries.
+    /// @param entryLength Exact byte length of every entry.
+    function _communitiesOfLength(uint256 count, uint256 entryLength)
+        internal
+        pure
+        returns (string[] memory communities)
+    {
+        communities = new string[](count);
+        for (uint256 i = 0; i < count; ++i) {
+            communities[i] = _stringOfLength(entryLength);
+        }
     }
 
     function _endpointPairs() internal pure returns (ILzEndpointRegistry.LzEndpointIdPair[] memory pairs) {

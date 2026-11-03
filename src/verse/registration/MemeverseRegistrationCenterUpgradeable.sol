@@ -296,6 +296,25 @@ contract MemeverseRegistrationCenterUpgradeable layout at erc7201("outrun.storag
         require(bytes(param.symbol).length > 0 && bytes(param.symbol).length < 32, InvalidLength());
         require(bytes(param.uri).length > 0, InvalidLength());
         require(bytes(param.desc).length > 0 && bytes(param.desc).length < 256, InvalidLength());
+        // Metadata size caps: the uri and communities strings are abi-encoded into the cross-chain
+        // registration message, so unbounded sizes would inflate LayerZero message fees and remote
+        // receive gas. Inclusive bounds — uri up to 512 bytes, communities up to 6 entries of 64 bytes.
+        require(bytes(param.uri).length <= 512, InvalidLength());
+        require(param.communities.length <= 6, InvalidLength());
+        // Per-entry cap flagged inside the loop, reverted once outside: an in-loop require is a
+        // lint-gated pattern here, and the hoisted revert keeps identical all-entries-<=-64 semantics.
+        bool oversizedCommunity = false;
+        uint256 communitiesLength = param.communities.length;
+        for (uint256 i = 0; i < communitiesLength;) {
+            if (bytes(param.communities[i]).length > 64) {
+                oversizedCommunity = true;
+                break;
+            }
+            unchecked {
+                ++i;
+            }
+        }
+        require(!oversizedCommunity, InvalidLength());
         // Whitelist membership is the only uAsset gate here; the plain-ERC20 (no external callback)
         // token-kind precondition is guaranteed by governance and deployment, not checked at runtime.
         require(registrationCenterStorage.supportedUAssets[param.uAsset], InvalidUAsset());

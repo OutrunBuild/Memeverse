@@ -15,7 +15,10 @@ import {IOAppCore} from "@layerzerolabs/oapp-evm/contracts/oapp/interfaces/IOApp
 import {OAppReceiver} from "@layerzerolabs/oapp-evm/contracts/oapp/OAppReceiver.sol";
 import {OptionsBuilder} from "@layerzerolabs/oapp-evm/contracts/oapp/libs/OptionsBuilder.sol";
 
-import {MemeverseRegistrarOmnichain} from "../../../src/verse/registration/MemeverseRegistrarOmnichain.sol";
+import {
+    MemeverseRegistrarOmnichainUpgradeable
+} from "../../../src/verse/registration/MemeverseRegistrarOmnichainUpgradeable.sol";
+import {ERC1967Proxy} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol";
 import {NeverRenounceable} from "../../../src/common/access/NeverRenounceable.sol";
 import {ICrossChainSendErrors} from "../../../src/common/types/ICrossChainSendErrors.sol";
 import {IMemeverseRegistrar} from "../../../src/verse/interfaces/IMemeverseRegistrar.sol";
@@ -182,20 +185,38 @@ contract MemeverseRegistrarOmnichainTest is Test {
 
     MockRegistrarOmnichainEndpoint internal endpoint;
     MockOmnichainLauncher internal launcher;
-    MemeverseRegistrarOmnichain internal registrar;
+    MemeverseRegistrarOmnichainUpgradeable internal registrar;
 
     receive() external payable {}
 
     /// @notice Set up.
+    /// @dev UUPS deployment shape: implementation (immutable quartet burned in) + ERC1967Proxy with
+    ///      `initialize(owner)` in the constructor data, then the gas schedule via the owner setter —
+    ///      mirroring the deploy script's spoke-registrar branch. Gas values 100/10/20 match the former
+    ///      constructor-arg harness so existing option-encoding assertions stay unchanged.
     function setUp() external {
         endpoint = new MockRegistrarOmnichainEndpoint();
         launcher = new MockOmnichainLauncher();
-        registrar = new MemeverseRegistrarOmnichain(
-            OWNER, address(endpoint), address(launcher), CENTER_EID, CENTER_CHAIN_ID, 100, 10, 20
+        MemeverseRegistrarOmnichainUpgradeable implementation = new MemeverseRegistrarOmnichainUpgradeable(
+            address(endpoint), address(launcher), CENTER_EID, CENTER_CHAIN_ID
+        );
+        registrar = MemeverseRegistrarOmnichainUpgradeable(
+            payable(address(
+                    new ERC1967Proxy(
+                        address(implementation),
+                        abi.encodeCall(MemeverseRegistrarOmnichainUpgradeable.initialize, (OWNER))
+                    )
+                ))
         );
 
-        vm.prank(OWNER);
+        vm.startPrank(OWNER);
+        registrar.setRegistrationGasLimit(
+            IMemeverseRegistrarOmnichain.RegistrationGasLimit({
+                baseRegistrationGasLimit: 100, localRegistrationGasLimit: 10, omnichainRegistrationGasLimit: 20
+            })
+        );
         registrar.setPeer(CENTER_EID, bytes32(uint256(uint160(address(0xBEEF)))));
+        vm.stopPrank();
     }
 
     /// @notice Test quote register builds center message and uses endpoint quote.
@@ -589,6 +610,77 @@ contract MemeverseRegistrarOmnichainTest is Test {
         vm.prank(OWNER);
         vm.expectRevert(NeverRenounceable.OwnershipRenounceDisabled.selector);
         registrar.renounceOwnership();
+    }
+
+    /// @notice Test initialize cannot be re-run on the proxy (initializer guard).
+    function testInitializeCannotBeRerun() external {
+        vm.expectRevert(bytes4(keccak256("InvalidInitialization()")));
+        registrar.initialize(OWNER);
+    }
+
+    /// @notice Test the UUPS path: owner-gated, constructor-burned immutables drift-guarded, storage
+    ///         and behavior preserved across a valid upgrade.
+    /// @dev Four immutables are shared by every upgrade (endpoint, launcher, center eid, center chain
+    ///      id); an implementation built with any of them different is rejected fail-closed with its
+    ///      named guard. A same-quartet implementation upgrades cleanly and the ERC-7201 gas schedule
+    ///      plus the quote path survive.
+    function testUpgradePathOwnerGatedAndImmutablesDriftGuarded() external {
+        MemeverseRegistrarOmnichainUpgradeable validImpl2 = new MemeverseRegistrarOmnichainUpgradeable(
+            address(endpoint), address(launcher), CENTER_EID, CENTER_CHAIN_ID
+        );
+        MemeverseRegistrarOmnichainUpgradeable driftedEndpoint =
+            new MemeverseRegistrarOmnichainUpgradeable(address(0xBAD1), address(launcher), CENTER_EID, CENTER_CHAIN_ID);
+        MemeverseRegistrarOmnichainUpgradeable driftedLauncher =
+            new MemeverseRegistrarOmnichainUpgradeable(address(endpoint), address(0xBAD2), CENTER_EID, CENTER_CHAIN_ID);
+        MemeverseRegistrarOmnichainUpgradeable driftedEid = new MemeverseRegistrarOmnichainUpgradeable(
+            address(endpoint), address(launcher), CENTER_EID + 1, CENTER_CHAIN_ID
+        );
+        MemeverseRegistrarOmnichainUpgradeable driftedChainId = new MemeverseRegistrarOmnichainUpgradeable(
+            address(endpoint), address(launcher), CENTER_EID, CENTER_CHAIN_ID + 1
+        );
+
+        // Non-owner upgrade fails at the owner gate.
+        address attacker = address(0x999);
+        vm.prank(attacker);
+        vm.expectRevert(abi.encodeWithSelector(bytes4(keccak256("OwnableUnauthorizedAccount(address)")), attacker));
+        registrar.upgradeToAndCall(address(validImpl2), "");
+
+        // Drifted constructor-burned immutables are rejected with their named guards.
+        vm.startPrank(OWNER);
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                IMemeverseRegistrationCenter.UpgradeEndpointMismatch.selector, address(endpoint), address(0xBAD1)
+            )
+        );
+        registrar.upgradeToAndCall(address(driftedEndpoint), "");
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                MemeverseRegistrarOmnichainUpgradeable.UpgradeLauncherMismatch.selector, address(launcher)
+            )
+        );
+        registrar.upgradeToAndCall(address(driftedLauncher), "");
+        vm.expectRevert(
+            abi.encodeWithSelector(MemeverseRegistrarOmnichainUpgradeable.UpgradeCenterEidMismatch.selector, CENTER_EID)
+        );
+        registrar.upgradeToAndCall(address(driftedEid), "");
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                MemeverseRegistrarOmnichainUpgradeable.UpgradeCenterChainIdMismatch.selector, CENTER_CHAIN_ID
+            )
+        );
+        registrar.upgradeToAndCall(address(driftedChainId), "");
+
+        // Same-quartet implementation upgrades cleanly; ERC-7201 storage and quote behavior survive.
+        registrar.upgradeToAndCall(address(validImpl2), "");
+        vm.stopPrank();
+
+        (uint80 base, uint80 local, uint80 omnichain) = registrar.registrationGasLimit();
+        assertEq(base, 100, "gas schedule must survive the upgrade");
+        assertEq(local, 10, "gas schedule must survive the upgrade");
+        assertEq(omnichain, 20, "gas schedule must survive the upgrade");
+
+        endpoint.setQuotedNativeFee(0.5 ether);
+        assertEq(registrar.quoteRegister(_registrationParam(), 1), 0.5 ether, "quote path must survive the upgrade");
     }
 
     /// @dev Reads the first 32-byte word of a `bytes memory` blob. Memory slices are unsupported in

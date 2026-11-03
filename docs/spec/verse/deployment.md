@@ -14,7 +14,7 @@
 
 - `LzEndpointRegistry`：`chainId -> endpointId` 映射注册表。`[代码已证]`
 - `MemeverseRegistrationCenterUpgradeable`：中心链注册入口与 fan-out；现为 UUPS（`ERC1967Proxy`）部署，基于 LayerZero upgradeable OApp 基座（`OAppUpgradeable`，remapping `@layerzerolabs/oapp-evm-upgradeable/=lib/devtools/packages/oapp-evm-upgradeable/`），`lzEndpoint` 烧入 implementation 构造器。`[代码已证]`
-- `MemeverseRegistrarAtLocal` 或 `MemeverseRegistrarOmnichain`：注册执行层。`[代码已证]`
+- `MemeverseRegistrarAtLocal`（中心链，constructor 部署）或 `MemeverseRegistrarOmnichainUpgradeable`（远端链，UUPS 两步部署：implementation 烧入 immutable 四元组、ERC1967Proxy 携 `initialize(owner)` 落 `SALT_MEMEVERSE_REGISTRAR` 家族地址，gas 调度经 `setRegistrationGasLimit` 设置）：注册执行层。`[代码已证]`
 - `MemeverseLauncherUpgradeable`：verse 生命周期与资金总编排；当前为 `IOutrunDeployer` CREATE3 部署的 `ERC1967Proxy + UUPS` proxy。`[代码已证]`
 - `MemeverseLaunchImpl`：launch 生命周期 delegatecall sibling；Launcher facade 经 `delegatecall` 调用的纯逻辑合约，与 Launcher 共享同一 ERC-7201 storage namespace `outrun.storage.MemeverseLauncher` 与 `IMemeverseLauncherStorage` struct，在 proxy storage 上下文执行 registerMemeverse / genesis / preorder / `changeStage` stage dispatcher / 治理组件部署编排。本身非 proxy（无 `Initializable`、无自身 storage），部署期由 owner `setLaunchImpl` 接线。`[代码已证]`
 - `MemeverseSettlementImpl`：settlement / claim / fee 分发 delegatecall sibling；与 Launcher 共享同一 ERC-7201 namespace `outrun.storage.MemeverseLauncher` 与 `IMemeverseLauncherStorage` struct，在 proxy storage 上下文执行 fee 收集/分发（redeem fee 捕获、POL burn、executor reward 拆分、同链/跨链分发）、refund / refundPreorder / claimNormalYT / claimNormalFees / claimUnlockedPreorderMemecoin / `redeemAndDistributeFees`、Locked→Unlocked 解算编排（`unlockFromLocked`）、post-unlock 公开 swap 保护。本身非 proxy、无自身 storage，部署期由 owner `setSettlementImpl` 接线。`[代码已证]`

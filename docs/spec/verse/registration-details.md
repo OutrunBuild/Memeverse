@@ -14,7 +14,7 @@
 - `MemeverseRegistrarAtLocal`
   - 本链报价与本链注册入口
   - 接收 center 的本地注册调用
-- `MemeverseRegistrarOmnichain`
+- `MemeverseRegistrarOmnichainUpgradeable`
   - 异链向中心链发起注册
   - 负责跨链 quote/send
 - `MemeverseLauncherUpgradeable`
@@ -95,10 +95,10 @@ center 为 UUPS（`ERC1967Proxy`）部署，registrar 是 owner 可变的 storag
 
 跨链消息格式与失败路由：
 
-- spoke → hub 的注册消息为 `abi.encode(msg.sender, param)`（`msg.sender` = spoke 侧付款人，作为 hub 侧吸收退款的收款人）。包裹点在 quote/send 共享单源 `MemeverseRegistrarOmnichain.sol::_registrationGasOptions`——`quoteRegister` 签名不变、返回费用按含 sender 的新消息长度计，报价与实发 payload 永远同源。本变更随 DEPLOYMENT_NONCE 递增的全量重部署交付（不经 UUPS 原地升级），单一消息格式、无旧格式兼容负担。本地路径（§7）不包裹：`MemeverseRegistrarAtLocal.registerAtCenter` 直调 center，失败同步 revert，用户由交易回滚天然收回 msg.value。
+- spoke → hub 的注册消息为 `abi.encode(msg.sender, param)`（`msg.sender` = spoke 侧付款人，作为 hub 侧吸收退款的收款人）。包裹点在 quote/send 共享单源 `MemeverseRegistrarOmnichainUpgradeable.sol::_registrationGasOptions`——`quoteRegister` 签名不变、返回费用按含 sender 的新消息长度计，报价与实发 payload 永远同源。本变更随 DEPLOYMENT_NONCE 递增的全量重部署交付，单一消息格式、无旧格式兼容负担（spoke registrar 自身已 UUPS 化：本次交付后其逻辑演化走原地升级、家族地址不再变动，涉及消息格式的演化须与 center 协调升级）。本地路径（§7）不包裹：`MemeverseRegistrarAtLocal.registerAtCenter` 直调 center，失败同步 revert，用户由交易回滚天然收回 msg.value。
 - hub 侧 `MemeverseRegistrationCenterUpgradeable.sol::_lzReceive` 两段式解包：sender 段字节直查（消息长度 < 32 时 sender 不可解——仅发 `RegistrationFailed` 事件、value 留账）；param 段经仅合约自身可调用的外部自调用 `lzDecodeParam` 做全量 `abi.decode(message, (address, RegistrationParam))`——禁止任何 `[32:]`/`[64:]` 切片解码（1-tuple 偏移语义下必错位）；param 段 decode 失败 → 退款给字节直查得到的 sender（必败包、零状态）。
 - hub 侧执行段经外部自调用 `try this.registration{value: msg.value}` 隔离执行；catch 按重打名单路由：空 reason（OOG 嫌疑）或名单 `{InsufficientLzFee, EnforcedPause, LaunchImplNotSet, PermissionDenied, ZeroInput}` 原样上抛（保留补 gas/补条件重投救援）；其余错误（含未知 selector、`Panic`）吸收——`emit RegistrationFailed(bytes32 indexed guid, address refundee, uint256 refundAmount, bytes reason, string symbol)` 并退还本次投递的 msg.value，吸收时零状态残留（外部调用隔离），包正常清除。
-- spoke 侧对称（`MemeverseRegistrarOmnichain._lzReceive` 经仅合约自身可调用的外部自调用 `registerMemeverseFromLz(MemeverseParam calldata)`）：默认吸收仅事件 `MemeverseReplicationFailed(bytes32 indexed guid, bytes reason, string symbol)`（fan-out 消息不附带 value，无退款）；重打名单 `{EnforcedPause, LaunchImplNotSet, PermissionDenied, ZeroInput, InvalidOmnichainId}` 与空 reason → rethrow。
+- spoke 侧对称（`MemeverseRegistrarOmnichainUpgradeable._lzReceive` 经仅合约自身可调用的外部自调用 `registerMemeverseFromLz(MemeverseParam calldata)`）：默认吸收仅事件 `MemeverseReplicationFailed(bytes32 indexed guid, bytes reason, string symbol)`（fan-out 消息不附带 value，无退款）；重打名单 `{EnforcedPause, LaunchImplNotSet, PermissionDenied, ZeroInput, InvalidOmnichainId}` 与空 reason → rethrow。
 
 迟到/滞留送达的语义：陈旧送达（`RegistrationExpired`）只在 spoke 侧可达——hub 侧 `endTime` 每次执行现算，同笔交易内进入 launcher 新鲜度检查时恒为未来值。spoke 侧 center fan-out 的注册消息若滞留或迟到（executor gas 误配进入 LayerZero failed message 后被任何人重试），落地时 `endTime` 已过则 `MemeverseLaunchImpl.sol::registerMemeverse` revert `RegistrationExpired`，该错误不属 spoke 重打名单，由吸收路径接住——emit `MemeverseReplicationFailed`、包正常清除，无需 endpoint 侧 clear/nilify 清账；该链不再注册该 verse（部分部署，fail-closed），不再产出「注册即过期」的退化 Genesis verse；endTime 过后该 symbol 可再注册（center 以 nonce+1 生成新 uniqueId）。本链路径（§7）的 endTime 由 center 在同一交易内派生、恒为未来值，不受该界影响（前提 `minDurationDays >= 1` 的已配置态，见 [docs/spec/verse/config-matrix.md §2](config-matrix.md)；durationDays 为 0 的未配置态本就属部署误配）。
 

@@ -17,7 +17,9 @@ import {MemeverseRegistrarAtLocal} from "../src/verse/registration/MemeverseRegi
 import {
     MemeverseRegistrationCenterUpgradeable
 } from "../src/verse/registration/MemeverseRegistrationCenterUpgradeable.sol";
-import {MemeverseRegistrarOmnichain} from "../src/verse/registration/MemeverseRegistrarOmnichain.sol";
+import {
+    MemeverseRegistrarOmnichainUpgradeable
+} from "../src/verse/registration/MemeverseRegistrarOmnichainUpgradeable.sol";
 import {MemeverseLauncherUpgradeable, IMemeverseLauncher} from "../src/verse/MemeverseLauncherUpgradeable.sol";
 import {MemeverseLaunchImpl} from "../src/verse/MemeverseLaunchImpl.sol";
 import {MemeverseSettlementImpl} from "../src/verse/MemeverseSettlementImpl.sol";
@@ -31,6 +33,7 @@ import {LzEndpointRegistry} from "../src/common/omnichain/LzEndpointRegistry.sol
 import {ILzEndpointRegistry} from "../src/common/omnichain/interfaces/ILzEndpointRegistry.sol";
 import {MemecoinDaoGovernorUpgradeable} from "../src/governance/MemecoinDaoGovernorUpgradeable.sol";
 import {IMemeverseRegistrationCenter} from "../src/verse/interfaces/IMemeverseRegistrationCenter.sol";
+import {IMemeverseRegistrarOmnichain} from "../src/verse/interfaces/IMemeverseRegistrarOmnichain.sol";
 import {MemeverseOmnichainInteroperation} from "../src/interoperation/MemeverseOmnichainInteroperation.sol";
 import {GovernanceCycleIncentivizerUpgradeable} from "../src/governance/GovernanceCycleIncentivizerUpgradeable.sol";
 import {MemeverseSwapRouter} from "../src/swap/MemeverseSwapRouter.sol";
@@ -60,6 +63,7 @@ contract MemeverseScript is BaseScript {
         "MemeverseRegistrationCenterImplementation";
     string internal constant SALT_LZ_ENDPOINT_REGISTRY = "LzEndpointRegistry";
     string internal constant SALT_MEMEVERSE_REGISTRAR = "MemeverseRegistrar";
+    string internal constant SALT_MEMEVERSE_REGISTRAR_IMPLEMENTATION = "MemeverseRegistrarImplementation";
     string internal constant SALT_MEMEVERSE_PROXY_DEPLOYER = "MemeverseProxyDeployer";
     string internal constant SALT_MEMEVERSE_LAUNCHER = "MemeverseLauncher";
     string internal constant SALT_MEMEVERSE_LAUNCHER_IMPLEMENTATION = "MemeverseLauncherImplementation";
@@ -593,36 +597,55 @@ contract MemeverseScript is BaseScript {
     }
 
     function _deployMemeverseRegistrar(uint256 nonce) internal {
-        bytes memory encodedArgs;
-        bytes memory creationBytecode;
         address localEndpoint = endpoints[uint32(block.chainid)];
         require(localEndpoint != address(0), "ZERO_LOCAL_ENDPOINT");
+        address memeverseRegistrarAddr;
         if (block.chainid == _centerChainId()) {
-            encodedArgs = abi.encode(owner, MEMEVERSE_REGISTRATION_CENTER, MEMEVERSE_LAUNCHER);
-            creationBytecode = type(MemeverseRegistrarAtLocal).creationCode;
-        } else {
-            encodedArgs = abi.encode(
-                owner,
-                localEndpoint,
-                MEMEVERSE_LAUNCHER,
-                endpointIds[uint32(_centerChainId())],
-                uint32(_centerChainId()),
-                // Center receive executes the full registration: local verse deploy plus one
-                // outbound lzSend per remote destination. Gas schedule is calibrated for the
-                // Glamsterdam-era hub (Ethereum Sepolia): state-creating opcodes (CREATE code
-                // deposit, new accounts, new slots) cost multiples of the classic schedule, and
-                // the pre-Glamsterdam values proved too low for the center-side lzReceive.
-                // base 1M + local 5M + omnichain 250k/dest.
-                1000000,
-                5000000,
-                250000
+            bytes memory creationCode = abi.encodePacked(
+                type(MemeverseRegistrarAtLocal).creationCode,
+                abi.encode(owner, MEMEVERSE_REGISTRATION_CENTER, MEMEVERSE_LAUNCHER)
             );
-            creationBytecode = type(MemeverseRegistrarOmnichain).creationCode;
-        }
+            bytes32 salt = _saltFrom(SALT_MEMEVERSE_REGISTRAR, nonce);
+            memeverseRegistrarAddr = _deployOnce(salt, creationCode);
+        } else {
+            // UUPS two-step deploy (same mechanics and address-stability guarantees as
+            // `_deployRegistrationCenter`): implementation burns the immutable quartet (endpoint,
+            // launcher, center eid, center chain id), proxy carries `initialize(owner)` and lands on
+            // the SALT_MEMEVERSE_REGISTRAR family address — the value the center's registrar pointer
+            // and every launcher's ACL consume — so future logic upgrades happen in place and the
+            // same-address family never has to move again.
+            bytes memory implementationCreationCode = abi.encodePacked(
+                type(MemeverseRegistrarOmnichainUpgradeable).creationCode,
+                abi.encode(
+                    localEndpoint, MEMEVERSE_LAUNCHER, endpointIds[uint32(_centerChainId())], uint32(_centerChainId())
+                )
+            );
+            bytes memory initializeData = abi.encodeCall(MemeverseRegistrarOmnichainUpgradeable.initialize, (owner));
 
-        bytes32 salt = _saltFrom(SALT_MEMEVERSE_REGISTRAR, nonce);
-        bytes memory creationCode = abi.encodePacked(creationBytecode, encodedArgs);
-        address memeverseRegistrarAddr = _deployOnce(salt, creationCode);
+            memeverseRegistrarAddr = _deployUupsProxyViaCreate3(
+                nonce,
+                SALT_MEMEVERSE_REGISTRAR_IMPLEMENTATION,
+                implementationCreationCode,
+                SALT_MEMEVERSE_REGISTRAR,
+                initializeData,
+                "MEMEVERSE_REGISTRAR_PROXY_MISMATCH"
+            );
+
+            // Center receive executes the full registration: local verse deploy plus one
+            // outbound lzSend per remote destination. Gas schedule is calibrated for the
+            // Glamsterdam-era hub (Ethereum Sepolia): state-creating opcodes (CREATE code
+            // deposit, new accounts, new slots) cost multiples of the classic schedule, and
+            // the pre-Glamsterdam values proved too low for the center-side lzReceive.
+            // base 1M + local 5M + omnichain 250k/dest.
+            MemeverseRegistrarOmnichainUpgradeable(memeverseRegistrarAddr)
+                .setRegistrationGasLimit(
+                    IMemeverseRegistrarOmnichain.RegistrationGasLimit({
+                        baseRegistrationGasLimit: 1000000,
+                        localRegistrationGasLimit: 5000000,
+                        omnichainRegistrationGasLimit: 250000
+                    })
+                );
+        }
         console.log("MemeverseRegistrar deployed on %s", memeverseRegistrarAddr);
 
         if (block.chainid != _centerChainId()) {

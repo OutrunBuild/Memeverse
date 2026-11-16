@@ -58,9 +58,10 @@ severity = ["high", "med", "low"]
 
 # See more config options https://github.com/foundry-rs/foundry/blob/master/crates/config/README.md#all-options
 
-# 部署/验证档位 profiles（与 script/deploy.sh 的 batch→tier 映射一一对应）：
-# FOUNDRY_PROFILE=t<N> 即以该档编译（继承本 profile 之上的全部默认项）。
-# deploy wrapper、verify-contracts.sh、gen-verify-rows.sh 统一从这里取档，消灭 sed toml。
+# Deploy/verify tier profiles (one-to-one with the batch→tier mapping in script/deploy.sh):
+# FOUNDRY_PROFILE=t<N> compiles at that tier (inheriting all defaults set above in this file).
+# The deploy wrapper, verify-contracts.sh and gen-verify-rows.sh all resolve tiers from here —
+# no more sed-editing the toml.
 [profile.t500]
 optimizer_runs = 500
 [profile.t10000]

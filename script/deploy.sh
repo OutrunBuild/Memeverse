@@ -24,13 +24,14 @@ chain="$1"; batch="$2"; shift 2
 
 case "$batch" in
     governor) optimizer_runs=500 ;;      # governor impl exceeds EIP-170 at 5000+
-    hook)     optimizer_runs=10000 ;;    # hook 栈（DeployMemeverseHookProxy 六合约）
+    hook)     optimizer_runs=10000 ;;    # hook stack (six contracts in DeployMemeverseHookProxy)
     splitter) optimizer_runs=15000 ;;
     launcher) optimizer_runs=25000 ;;
     predict|core|impls|infra|center|poolmanager|swaprouter|open|bootstrap|lzsmoke) optimizer_runs=100000 ;;
     *) echo "unknown batch: $batch" >&2; exit 1 ;;
 esac
-# hook 批次走独立脚本，其余批次共用 MemeverseScript（BATCH 环境变量分派）
+# The hook batch runs its own script; every other batch shares MemeverseScript (dispatched via
+# the BATCH env var)
 script_fqn="script/MemeverseScript.s.sol:MemeverseScript"
 if [ "$batch" = "hook" ]; then script_fqn="script/DeployMemeverseHookProxy.s.sol:DeployMemeverseHookProxy"; fi
 if [ "$batch" = "lzsmoke" ]; then script_fqn="script/LzCreditSmoke.s.sol:LzCreditSmoke"; fi
@@ -44,17 +45,22 @@ case "$chain" in
     *) echo "unknown chain: $chain" >&2; exit 1 ;;
 esac
 
-# 部署代优先级：显式环境变量 > .env 的 DEPLOYMENT_NONCE（部署时由编排器回填）> 1。
-# 先捕获显式 env 再 source（source 会无条件覆盖 shell 变量），手工补部署裸跑不再静默
-# 落回 nonce=1 撞旧代地址守卫（YTFlashSwapRouter 补部署实测踩过）。
+# Deployment-generation nonce priority: explicit env var > .env's CURRENT_DEPLOYMENT_NONCE
+# (backfilled by the orchestrator at deploy time; the DEPLOYMENT_NONCE key name is deliberately
+# not used in .env — forge test auto-loads .env, and a same-named key would break the OutStake
+# guard test's unset assertion) > 1.
+# Capture the explicit env var before sourcing (source unconditionally overwrites shell
+# vars), so a bare manual supplementary deploy no longer silently falls back to nonce=1 and
+# trips the old-generation address guard (hit in practice during the YTFlashSwapRouter redeploy).
 _explicit_nonce="${DEPLOYMENT_NONCE:-}"
 source "$repo_root/.env"
-export DEPLOYMENT_NONCE="${_explicit_nonce:-${DEPLOYMENT_NONCE:-1}}"
+export DEPLOYMENT_NONCE="${_explicit_nonce:-${CURRENT_DEPLOYMENT_NONCE:-1}}"
 export BATCH="$batch"
 
-# bootstrap 批不进 run() 的 BATCH 分派，而是 --sig 直调 onboardUAsset（public broadcaster，
-# 四合一幂等：launcher 资金元数据 + POLend 尘埃上限 + 可选 credit + 白名单，readiness 断言全程）。
-# 必须在 source .env 之后：参数读的是 env pin（fork 排练 run10 教训）。
+# The bootstrap batch bypasses run()'s BATCH dispatch and --sig-calls onboardUAsset directly
+# (public broadcaster; four-in-one idempotent: launcher funding metadata + POLend dust cap +
+# optional credit + whitelist, with readiness assertions throughout).
+# Must come after source .env: the parameters read env pins (fork-rehearsal run10 lesson).
 bootstrap_sig=""
 if [ "$batch" = "bootstrap" ]; then
     : "${UBNB:?UBNB pin missing for bootstrap}"
@@ -62,7 +68,7 @@ if [ "$batch" = "bootstrap" ]; then
     bootstrap_sig=(
         --sig "onboardUAsset(address,address,uint256,uint256,uint128,bool,string,string,address)"
         "$MEMEVERSE_REGISTRATION_CENTER" "$UBNB"
-        "${UBNB_MIN_TOTAL_FUND:-10000000000000000000}"      # 1e19（DEPLOYMENT.md 换代事项数值）
+        "${UBNB_MIN_TOTAL_FUND:-10000000000000000000}"      # 1e19 default min-total-fund for uBNB onboarding
         "${UBNB_FUND_BASED_AMOUNT:-1000000}"                # 1e6
         "${UBNB_MAX_SETTLEMENT_RESERVE:-1000000000}"        # 1e9
         "${UBNB_WITH_CREDIT:-false}"
@@ -84,7 +90,7 @@ if [ "${VERIFY:-0}" = "1" ] && [ "$batch" != "predict" ]; then verify_flags=(--v
 # RESOLVED.md): the build-info forge just wrote contains the exact solc input (tier included);
 # without a snapshot, later source edits make the material unreconstructible (PM case).
 # Retention: a snapshot is only ever ADDED. The earlier "keep only the newest nonce" prune was
-# removed — a single-batch redeploy under a new nonce (see DEPLOYMENT.md §1 "局部换代") wiped the
+# removed — a single-batch redeploy under a new nonce wiped the
 # whole previous generation's evidence, while gen-verify-rows.sh still needs those compile
 # snapshots to rebuild rows for the contracts that were not redeployed. Snapshots are gitignored
 # and small (one build-info slice + one broadcast per chain per batch), so keeping generations

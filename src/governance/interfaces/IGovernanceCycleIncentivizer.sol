@@ -216,7 +216,7 @@ interface IGovernanceCycleIncentivizer {
     function registerTreasuryToken(address token) external;
 
     /**
-     * @dev Register for reward token，it MUST first be registered as a treasury token.
+     * @dev Register for reward token, it MUST first be registered as a treasury token.
      * @param token - The token address
      * @notice MUST confirm that the registered token is not a malicious token
      */

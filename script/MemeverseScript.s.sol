@@ -83,6 +83,18 @@ contract MemeverseScript is BaseScript {
     string internal constant SALT_MEMEVERSE_YT_FLASH_SWAP_ROUTER = "MemeverseYTFlashSwapRouter";
     string internal constant SALT_UNISWAP_V4_POOL_MANAGER = "UniswapV4PoolManager";
 
+    // LayerZero executor gas budgets for the two cross-chain compose routes (independent holders —
+    // adjust each pair together, never share one constant across routes). Staking route: interop
+    // writes receive+compose options targeting OmnichainMemecoinStaker — receive side (memecoin mint
+    // + sendCompose) benchmarks at ~410k on the upgraded testnets (pre-upgrade 115k OOG'd the
+    // executor), compose side (vault first deposit) benchmarks at ~1.25M (pre-upgrade 135k, 500k
+    // still insufficient). Fee sweep route: launcher settlement targets YieldDispatcher, same failure
+    // mode; values kept generous pending a real redeem-flow benchmark.
+    uint128 internal constant STAKING_LZ_RECEIVE_GAS_LIMIT = 450000;
+    uint128 internal constant STAKING_LZ_COMPOSE_GAS_LIMIT = 1250000;
+    uint128 internal constant DISPATCH_LZ_RECEIVE_GAS_LIMIT = 500000;
+    uint128 internal constant DISPATCH_LZ_COMPOSE_GAS_LIMIT = 500000;
+
     // Mirrored deploy salt seeds of DeployMemeverseHookProxy.s.sol (hook stack artifacts). Kept in
     // byte-exact sync so the predict batch can compute the hook-stack addresses up front; the hook
     // PROXY itself is intentionally absent — its address encodes Uniswap v4 hook permission bits,
@@ -1030,8 +1042,8 @@ contract MemeverseScript is BaseScript {
                 polendProxy,
                 polSplitterProxy,
                 25,
-                115000,
-                135000,
+                DISPATCH_LZ_RECEIVE_GAS_LIMIT,
+                DISPATCH_LZ_COMPOSE_GAS_LIMIT,
                 2500,
                 7 days
             )
@@ -1742,7 +1754,14 @@ contract MemeverseScript is BaseScript {
         require(OUTRUN_DEPLOYER != address(0), "ZERO_OUTRUN_DEPLOYER");
         bytes memory creationCode = abi.encodePacked(
             type(MemeverseOmnichainInteroperation).creationCode,
-            abi.encode(owner, LZ_ENDPOINT_REGISTRY, MEMEVERSE_LAUNCHER, OMNICHAIN_MEMECOIN_STAKER, 115000, 135000)
+            abi.encode(
+                owner,
+                LZ_ENDPOINT_REGISTRY,
+                MEMEVERSE_LAUNCHER,
+                OMNICHAIN_MEMECOIN_STAKER,
+                STAKING_LZ_RECEIVE_GAS_LIMIT,
+                STAKING_LZ_COMPOSE_GAS_LIMIT
+            )
         );
 
         bytes32 salt = _saltFrom(SALT_MEMEVERSE_OMNICHAIN_INTEROPERATION, nonce);

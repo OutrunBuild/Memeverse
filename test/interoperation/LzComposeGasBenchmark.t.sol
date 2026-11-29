@@ -63,9 +63,9 @@ contract GasToken is MockERC20 {
 ///         and a fixed safety gap between the ceiling and the optioned compose budget when a branch's measured
 ///         footprint sits close to it (the staker deposit ceiling is tightened by that gap). The deployment budgets
 ///         these are checked
-///         against are `omnichainStakingGasLimit` = 135000 (staking compose, `MemeverseOmnichainInteroperation`
-///         constructor arg 6) and `yieldDispatcherGasLimit` = 135000 (yield compose, `MemeverseLauncherUpgradeable.initialize`
-///         arg 11); the staking arg 5 `oftReceiveGasLimit` = 115000 is the OFT *receive* gas, NOT the compose budget.
+///         against are `omnichainStakingGasLimit` = 1250000 (staking compose, `MemeverseOmnichainInteroperation`
+///         constructor arg 6) and `yieldDispatcherGasLimit` = 500000 (yield compose, `MemeverseLauncherUpgradeable.initialize`
+///         arg 11); the staking arg 5 `oftReceiveGasLimit` = 450000 is the OFT *receive* gas, NOT the compose budget.
 ///
 /// @dev === WHAT THE NUMBER COVERS ===
 ///      `gasleft()` brackets the `lzCompose` body only: endpoint hash-check + RECEIVED-sentinel write happen in the
@@ -219,8 +219,8 @@ contract LzComposeGasBenchmark is ComposerEndpointFixture {
 
     /// @notice Staker deposit branch: real vault pulls the bridged memecoin and mints shares to the receiver.
     ///         The heaviest staker path — `asset()` STATICCALL + `_safeApprove` (amount) + `deposit` +
-    ///         `_safeApprove` (zero). Executor budget: `omnichainStakingGasLimit` = 135000 (compose arg, not the
-    ///         separate 115000 `oftReceiveGasLimit`).
+    ///         `_safeApprove` (zero). Executor budget: `omnichainStakingGasLimit` = 1250000 (compose arg, not the
+    ///         separate 450000 `oftReceiveGasLimit`).
     /// @dev The vault is warmed by a prior deposit (`_warmStakerVault`) to reflect a live production vault; without
     ///      it, a fresh-clone vault over-counts by the full EIP-2929 cold-slot surcharge (cold ~268k vs warm ~86k).
     function test_Gas_StakerDepositBranch() public {
@@ -246,12 +246,12 @@ contract LzComposeGasBenchmark is ComposerEndpointFixture {
         // Post-UUPS-conversion re-measure (2026-08): 86_082 warm, up from the pre-conversion ~79k — the delta is
         // the ERC1967Proxy delegatecall hop plus the ERC-7201 namespaced storage reads on the lzCompose path. The
         // 100_000 ceiling = that footprint + ~14k regression tolerance, and it also pins a ~35k fixed gap below the
-        // optioned compose budget `omnichainStakingGasLimit` = 135000 (symmetric with the fallback branch's
+        // optioned compose budget `omnichainStakingGasLimit` = 1250000 (symmetric with the fallback branch's
         // 99k-vs-135k gap): a CI-green body drift that eats the gap OOGs the live delivery once the executor compose
         // prologue (~1.5k) and the EIP-150 63/64 forwarding loss are subtracted, stranding the guid in compose
         // revert-retry. If the assertion fails, the path regressed; re-measure, then raise
         // `omnichainStakingGasLimit` in the deploy script/config via `setGasLimits` — do not raise this ceiling
-        // without re-measuring. The 115000 `oftReceiveGasLimit` is the separate OFT *receive* budget (see header):
+        // without re-measuring. The 450000 `oftReceiveGasLimit` is the separate OFT *receive* budget (see header):
         // a different, unmeasured surface with no settle fallback — not a comparison budget for this branch.
         assertLt(gasUsed, 100_000, "staker deposit lzCompose gas ceiling exceeded");
     }
@@ -281,7 +281,7 @@ contract LzComposeGasBenchmark is ComposerEndpointFixture {
         emit log_named_uint("GAS staker lzCompose fallback branch (endpoint.lzCompose body)", gasUsed);
         // Post-UUPS-conversion re-measure (2026-08): 70_594 warm, up from ~64k pre-conversion — same ERC1967Proxy
         // delegatecall + ERC-7201 namespaced-storage attribution as the deposit branch above. 99_000 = that footprint
-        // + ~40% regression margin; it also holds a ~36k gap below the 135000 compose budget, mirroring the fixed-gap
+        // + ~40% regression margin; it also holds a fixed safety gap below the 1250000 compose budget, mirroring the fixed-gap
         // constraint the deposit ceiling pins.
         assertLt(gasUsed, 99_000, "staker fallback lzCompose gas ceiling exceeded");
     }
@@ -291,7 +291,7 @@ contract LzComposeGasBenchmark is ComposerEndpointFixture {
     // -----------------------------------------------------------------------------------------------
 
     /// @notice Dispatcher MEMECOIN branch: binds delivered token to `receiver.asset()`, then pulls via
-    ///         `accumulateYields`. Executor budget: `yieldDispatcherGasLimit` (script default 135000).
+    ///         `accumulateYields`. Executor budget: `yieldDispatcherGasLimit` (script default 500000).
     /// @dev `_warmDispatcherSettle` runs one prior MEMECOIN + UASSET settle so the pull-side slots are warm.
     function test_Gas_DispatcherMemecoinBranch() public {
         _warmDispatcherSettle();

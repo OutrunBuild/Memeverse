@@ -427,8 +427,8 @@ contract MemeverseScriptLauncherDeploymentTest is Test {
         assertEq(deployedLauncher.polend(), predictedPolend);
         assertEq(contracts.polSplitter, predictedPolSplitter);
         assertEq(parameters.executorRewardRate, 25);
-        assertEq(parameters.oftReceiveGasLimit, 115000);
-        assertEq(parameters.yieldDispatcherGasLimit, 135000);
+        assertEq(parameters.oftReceiveGasLimit, 500000);
+        assertEq(parameters.yieldDispatcherGasLimit, 500000);
         assertEq(parameters.preorderCapRatio, 2500);
         assertEq(parameters.preorderVestingDuration, 7 days);
 

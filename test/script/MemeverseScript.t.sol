@@ -1526,10 +1526,10 @@ contract MemeverseScriptTest is Test {
         // as the first constructor arg and is the only input not exposed via a script storage slot, so it
         // is reused directly rather than re-set.
         address expectedOwner = address(script);
-        // Gas limits are hardcoded in the script (115000 / 135000); mirror them exactly so the
-        // byte-equality check would fail if either literal were edited.
-        uint128 oftReceiveGasLimit = 115000;
-        uint128 omnichainStakingGasLimit = 135000;
+        // Gas limits come from the script's staking-route constants (450000 / 1250000); mirror them
+        // exactly so the byte-equality check would fail if either constant were edited.
+        uint128 oftReceiveGasLimit = 450000;
+        uint128 omnichainStakingGasLimit = 1250000;
 
         MockScriptOutrunDeployer deployer = new MockScriptOutrunDeployer();
         script.setOutrunDeployerForTest(address(deployer));

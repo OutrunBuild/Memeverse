@@ -28,6 +28,13 @@ contract MemeverseOmnichainInteroperationTest is Test {
     address internal constant OMNICHAIN_STAKER = address(0xCAFE);
     uint32 internal constant REMOTE_CHAIN_ID = 202;
     uint32 internal constant REMOTE_EID = 302;
+    uint128 internal constant DELEGATION_COMPOSE_GAS_LIMIT = 300_000;
+    // Delegation signature parameters: the signer key is arbitrary (the router does not verify — the governance-chain
+    // staker does); only the shape checks run here.
+    uint256 internal constant DELEGATION_PK = uint256(keccak256("delegation-signer-key"));
+    address internal constant DELEGATEE = address(0xDADA);
+    uint256 internal constant DELEGATION_NONCE = 7;
+    uint256 internal constant DELEGATION_EXPIRY_OFFSET = 1 hours;
 
     MockInteroperationLauncher internal launcher;
     LzEndpointRegistryMock internal registry;
@@ -42,14 +49,22 @@ contract MemeverseOmnichainInteroperationTest is Test {
         yieldVault = new MockInteroperationYieldVault();
         memecoin = new MockInteroperationOFT();
         interoperation = new MemeverseOmnichainInteroperation(
-            OWNER, address(registry), address(launcher), OMNICHAIN_STAKER, 115_000, 135_000
+            OWNER,
+            address(registry),
+            address(launcher),
+            OMNICHAIN_STAKER,
+            115_000,
+            135_000,
+            DELEGATION_COMPOSE_GAS_LIMIT
         );
     }
 
     /// @notice Test constructor rejects zero omnichain memecoin staker.
     function testConstructorRejectsZeroOmnichainMemecoinStaker() external {
         vm.expectRevert(IMemeverseOmnichainInteroperation.ZeroAddress.selector);
-        new MemeverseOmnichainInteroperation(OWNER, address(registry), address(launcher), address(0), 115_000, 135_000);
+        new MemeverseOmnichainInteroperation(
+            OWNER, address(registry), address(launcher), address(0), 115_000, 135_000, DELEGATION_COMPOSE_GAS_LIMIT
+        );
     }
 
     /// @notice Test quote memecoin staking rejects zero input.
@@ -319,5 +334,375 @@ contract MemeverseOmnichainInteroperationTest is Test {
         verse.yieldVault = yieldVaultAddress;
         verse.omnichainIds = new uint32[](1);
         verse.omnichainIds[0] = govChainId;
+    }
+
+    // -------------------------------------------------------------------------------------------
+    // Delegation entry (`memecoinStakingWithDelegation` / `quoteMemecoinStakingWithDelegation`)
+    // -------------------------------------------------------------------------------------------
+
+    /// @notice Builds the 65-byte (r, s, v) delegation signature over an arbitrary digest — the router only checks
+    ///         the shape (65 bytes, v ∈ {27, 28}); the governance-chain staker performs the EIP-712 recovery.
+    function _delegationSignature(bytes32 digest) internal view returns (bytes memory) {
+        (uint8 v, bytes32 r, bytes32 s) = vm.sign(DELEGATION_PK, digest);
+        return abi.encodePacked(r, s, v);
+    }
+
+    /// @notice A well-formed 65-byte signature for the happy-path calls.
+    function _validDelegationSignature() internal view returns (bytes memory) {
+        return _delegationSignature(keccak256("delegation-digest"));
+    }
+
+    /// @notice The delegation expiry used by the happy-path calls (strictly in the future).
+    function _delegationExpiry() internal view returns (uint256) {
+        return block.timestamp + DELEGATION_EXPIRY_OFFSET;
+    }
+
+    /// @notice Delegation send: the OFT carries exactly the 256-byte frame `(receiver, vault, delegatee, nonce,
+    ///         expiry, v, r, s)`, the event/redeem-address/refund contract mirrors the legacy remote path, and the
+    ///         non-exact-multiple remainder (1 wei) is refunded to the caller in the same transaction.
+    /// @dev `amount = 1e12 + 1` truncates to `amountSentLD = 1e12` (1 wei remainder), exercising both the frame
+    ///      byte-equality and the refund path in one send.
+    function testMemecoinStakingWithDelegationSends256ByteFrameAndRefundsRemainder() external {
+        _setRemoteVerse(address(yieldVault));
+        memecoin.setQuoteFee(0.4 ether);
+        uint256 amount = 1e12 + 1;
+        memecoin.mint(address(this), amount);
+        memecoin.approve(address(interoperation), type(uint256).max);
+
+        (uint8 v, bytes32 r, bytes32 s) = vm.sign(DELEGATION_PK, keccak256("delegation-digest"));
+
+        vm.expectEmit(true, true, true, true);
+        emit IMemeverseOmnichainInteroperation.OmnichainMemecoinStaking(
+            memecoin.nextGuid(), address(this), RECEIVER, address(memecoin), amount, 1e12, 1
+        );
+        interoperation.memecoinStakingWithDelegation{value: 0.4 ether}(
+            address(memecoin),
+            RECEIVER,
+            amount,
+            DELEGATEE,
+            DELEGATION_NONCE,
+            _delegationExpiry(),
+            abi.encodePacked(r, s, v)
+        );
+
+        bytes memory expectedFrame =
+            abi.encode(RECEIVER, address(yieldVault), DELEGATEE, DELEGATION_NONCE, _delegationExpiry(), v, r, s);
+        assertEq(memecoin.lastSendComposeMsg().length, 256, "delegation frame must be exactly 256 bytes");
+        assertEq(memecoin.lastSendComposeMsg(), expectedFrame, "frame bytes must match the encoded delegation");
+        assertEq(memecoin.lastRefundAddress(), address(this), "remainder refunds the caller");
+        assertEq(memecoin.lastSendValue(), 0.4 ether);
+        // 1-wei remainder refunded to the caller; the contract holds nothing.
+        assertEq(memecoin.balanceOf(address(this)), 1, "remainder refunded");
+        assertEq(memecoin.balanceOf(address(interoperation)), 0, "contract holds no dust");
+    }
+
+    /// @notice Delegation send pins the exact SendParam handed to `IOFT.quoteSend`: the compose options
+    ///         use the delegation gas budget (not the legacy 135k), and the compose payload is the 256-byte frame.
+    /// @dev `vm.expectCall` byte-matches the quoteSend calldata; the subsequent `IOFT.send` receives the same struct
+    ///      because the router passes it through unchanged. (`_requireNonZeroRemoteDelivery` goes through
+    ///      `quoteOFT`, a different selector, so it does not collide with this expectation.)
+    function testMemecoinStakingWithDelegationPinsSendParamOptions() external {
+        _setRemoteVerse(address(yieldVault));
+        memecoin.setQuoteFee(0.4 ether);
+        uint256 amount = 2 ether;
+        memecoin.mint(address(this), amount);
+        memecoin.approve(address(interoperation), type(uint256).max);
+
+        (uint8 v, bytes32 r, bytes32 s) = vm.sign(DELEGATION_PK, keccak256("delegation-digest"));
+        bytes memory expectedOptions = OptionsBuilder.newOptions()
+            .addExecutorLzReceiveOption(115_000, 0)
+            .addExecutorLzComposeOption(0, DELEGATION_COMPOSE_GAS_LIMIT, 0);
+        SendParam memory expectedSendParam = SendParam({
+            dstEid: REMOTE_EID,
+            to: bytes32(uint256(uint160(OMNICHAIN_STAKER))),
+            amountLD: amount,
+            minAmountLD: 0,
+            extraOptions: expectedOptions,
+            composeMsg: abi.encode(
+                RECEIVER, address(yieldVault), DELEGATEE, DELEGATION_NONCE, _delegationExpiry(), v, r, s
+            ),
+            oftCmd: abi.encode()
+        });
+
+        vm.expectCall(address(memecoin), abi.encodeWithSelector(IOFT.quoteSend.selector, expectedSendParam, false));
+        interoperation.memecoinStakingWithDelegation{value: 0.4 ether}(
+            address(memecoin),
+            RECEIVER,
+            amount,
+            DELEGATEE,
+            DELEGATION_NONCE,
+            _delegationExpiry(),
+            abi.encodePacked(r, s, v)
+        );
+    }
+
+    /// @notice Delegation quote pins its exact SendParam: 256-byte frame with zeroed delegation words (the fee
+    ///         depends on payload size and options only) and the delegation compose gas budget; the mock quote is
+    ///         returned verbatim.
+    function testQuoteMemecoinStakingWithDelegationPinsQuoteSendCall() external {
+        _setRemoteVerse(address(yieldVault));
+        memecoin.setQuoteFee(0.3 ether);
+
+        bytes memory expectedOptions = OptionsBuilder.newOptions()
+            .addExecutorLzReceiveOption(115_000, 0)
+            .addExecutorLzComposeOption(0, DELEGATION_COMPOSE_GAS_LIMIT, 0);
+        SendParam memory expectedSendParam = SendParam({
+            dstEid: REMOTE_EID,
+            to: bytes32(uint256(uint160(OMNICHAIN_STAKER))),
+            amountLD: 2 ether,
+            minAmountLD: 0,
+            extraOptions: expectedOptions,
+            composeMsg: abi.encode(
+                RECEIVER, address(yieldVault), address(0), uint256(0), uint256(0), uint8(0), bytes32(0), bytes32(0)
+            ),
+            oftCmd: abi.encode()
+        });
+
+        vm.expectCall(address(memecoin), abi.encodeWithSelector(IOFT.quoteSend.selector, expectedSendParam, false));
+        uint256 fee = interoperation.quoteMemecoinStakingWithDelegation(address(memecoin), RECEIVER, 2 ether);
+        assertEq(fee, 0.3 ether);
+    }
+
+    /// @notice With a payload-length-priced fee model, the 256-byte delegation quote prices strictly above the
+    ///         64-byte legacy quote, and a delegation send paid with the legacy quote reverts `InvalidLzFee` with
+    ///         (delegation quote, legacy quote) — the caller's ETH is untouched by the failed call.
+    function testDelegationQuoteExceedsLegacyQuoteAndSendRejectsLegacyFee() external {
+        _setRemoteVerse(address(yieldVault));
+        memecoin.setQuoteFee(0.25 ether);
+        memecoin.setComposeLengthFeePerByte(1);
+        uint256 amount = 5 ether;
+        memecoin.mint(address(this), amount);
+        memecoin.approve(address(interoperation), type(uint256).max);
+
+        uint256 legacyQuote = interoperation.quoteMemecoinStaking(address(memecoin), RECEIVER, amount);
+        uint256 delegationQuote = interoperation.quoteMemecoinStakingWithDelegation(address(memecoin), RECEIVER, amount);
+        assertGt(delegationQuote, legacyQuote, "256-byte frame must price above the 64-byte legacy frame");
+        assertEq(legacyQuote, 0.25 ether + 64, "legacy surcharge: 64 payload bytes");
+        assertEq(delegationQuote, 0.25 ether + 256, "delegation surcharge: 256 payload bytes");
+
+        uint256 ethBefore = address(this).balance;
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                IMemeverseOmnichainInteroperation.InvalidLzFee.selector, delegationQuote, legacyQuote
+            )
+        );
+        interoperation.memecoinStakingWithDelegation{value: legacyQuote}(
+            address(memecoin),
+            RECEIVER,
+            amount,
+            DELEGATEE,
+            DELEGATION_NONCE,
+            _delegationExpiry(),
+            _validDelegationSignature()
+        );
+        assertEq(address(this).balance, ethBefore, "failed exact-fee check must not move ETH");
+    }
+
+    /// @notice A local governance route has no delegated cross-chain send: both the quote and the send revert
+    ///         `DelegationRequiresRemoteRoute` (unlike the legacy quote, which returns 0), and no token moves.
+    function testDelegationRevertsOnLocalRoute() external {
+        _setLocalVerse(address(yieldVault));
+        memecoin.mint(address(this), 3 ether);
+        memecoin.approve(address(interoperation), type(uint256).max);
+
+        vm.expectRevert(IMemeverseOmnichainInteroperation.DelegationRequiresRemoteRoute.selector);
+        interoperation.quoteMemecoinStakingWithDelegation(address(memecoin), RECEIVER, 3 ether);
+
+        uint256 tokenBefore = memecoin.balanceOf(address(this));
+        vm.expectRevert(IMemeverseOmnichainInteroperation.DelegationRequiresRemoteRoute.selector);
+        interoperation.memecoinStakingWithDelegation{value: 0.4 ether}(
+            address(memecoin),
+            RECEIVER,
+            3 ether,
+            DELEGATEE,
+            DELEGATION_NONCE,
+            _delegationExpiry(),
+            _validDelegationSignature()
+        );
+        assertEq(memecoin.balanceOf(address(this)), tokenBefore, "failed route check must not move tokens");
+    }
+
+    /// @notice Signature shape fail-fast runs BEFORE the route lookup: an unregistered memecoin paired with a
+    ///         malformed signature reverts `InvalidSignatureLength` (not the launcher's `InvalidVerseId`).
+    function test_RevertWhen_DelegationSignatureLengthIsNot65() external {
+        _setLocalVerse(address(yieldVault));
+        bytes memory sig65 = _validDelegationSignature();
+
+        vm.expectRevert(IMemeverseOmnichainInteroperation.InvalidSignatureLength.selector);
+        interoperation.memecoinStakingWithDelegation(
+            address(0x9999), RECEIVER, 1 ether, DELEGATEE, DELEGATION_NONCE, _delegationExpiry(), new bytes(0)
+        );
+
+        vm.expectRevert(IMemeverseOmnichainInteroperation.InvalidSignatureLength.selector);
+        interoperation.memecoinStakingWithDelegation(
+            address(0x9999),
+            RECEIVER,
+            1 ether,
+            DELEGATEE,
+            DELEGATION_NONCE,
+            _delegationExpiry(),
+            abi.encodePacked(sig65, hex"ff") // 66 bytes
+        );
+
+        // 64 bytes: the r/s pair without the trailing v byte.
+        vm.expectRevert(IMemeverseOmnichainInteroperation.InvalidSignatureLength.selector);
+        interoperation.memecoinStakingWithDelegation(
+            address(0x9999),
+            RECEIVER,
+            1 ether,
+            DELEGATEE,
+            DELEGATION_NONCE,
+            _delegationExpiry(),
+            abi.encodePacked(bytes32(uint256(0x11)), bytes32(uint256(0x22)))
+        );
+    }
+
+    /// @notice A recovery id outside {27, 28} reverts `InvalidSignatureV` for the boundary values 0, 1, 26, 29 and
+    ///         255; the failure fires before any token movement.
+    function test_RevertWhen_DelegationSignatureVIsNot27Or28() external {
+        _setLocalVerse(address(yieldVault));
+        memecoin.mint(address(this), 1 ether);
+        memecoin.approve(address(interoperation), type(uint256).max);
+        uint256 tokenBefore = memecoin.balanceOf(address(this));
+
+        uint8[5] memory badV = [uint8(0), 1, 26, 29, 255];
+        for (uint256 i = 0; i < badV.length; i++) {
+            bytes memory sig = abi.encodePacked(bytes32(uint256(0x11)), bytes32(uint256(0x22)), bytes1(badV[i]));
+            vm.expectRevert(IMemeverseOmnichainInteroperation.InvalidSignatureV.selector);
+            interoperation.memecoinStakingWithDelegation(
+                address(memecoin), RECEIVER, 1 ether, DELEGATEE, DELEGATION_NONCE, _delegationExpiry(), sig
+            );
+        }
+        assertEq(memecoin.balanceOf(address(this)), tokenBefore, "v checks must fail before any token moves");
+    }
+
+    /// @notice An expiry at or before the current block timestamp reverts `DelegationExpired`; an expiry strictly in
+    ///         the future passes the check (execution continues into the route lookup — local route then reverts
+    ///         `DelegationRequiresRemoteRoute`). All expiry failures fire before any token movement.
+    function test_RevertWhen_DelegationExpiryIsNotStrictlyFuture() external {
+        _setLocalVerse(address(yieldVault));
+        memecoin.mint(address(this), 1 ether);
+        memecoin.approve(address(interoperation), type(uint256).max);
+        bytes memory sig = _validDelegationSignature();
+
+        vm.expectRevert(IMemeverseOmnichainInteroperation.DelegationExpired.selector);
+        interoperation.memecoinStakingWithDelegation(
+            address(memecoin), RECEIVER, 1 ether, DELEGATEE, DELEGATION_NONCE, block.timestamp - 1, sig
+        );
+        assertEq(memecoin.balanceOf(address(this)), 1 ether, "past-expiry failure must fire before any token moves");
+
+        // Boundary: expiry == block.timestamp is NOT strictly future — still expired.
+        vm.expectRevert(IMemeverseOmnichainInteroperation.DelegationExpired.selector);
+        interoperation.memecoinStakingWithDelegation(
+            address(memecoin), RECEIVER, 1 ether, DELEGATEE, DELEGATION_NONCE, block.timestamp, sig
+        );
+
+        // expiry = block.timestamp + 1 passes the expiry check and proceeds into the route lookup (local route
+        // -> DelegationRequiresRemoteRoute), pinning the check order (expiry gate, then route).
+        vm.expectRevert(IMemeverseOmnichainInteroperation.DelegationRequiresRemoteRoute.selector);
+        interoperation.memecoinStakingWithDelegation(
+            address(memecoin), RECEIVER, 1 ether, DELEGATEE, DELEGATION_NONCE, block.timestamp + 1, sig
+        );
+    }
+
+    /// @notice Zero-input fail-fast mirrors the legacy entry: zero memecoin, receiver, or amount each revert
+    ///         `ZeroInput`.
+    function test_RevertWhen_DelegationInputIsZero() external {
+        vm.expectRevert(IMemeverseOmnichainInteroperation.ZeroInput.selector);
+        interoperation.memecoinStakingWithDelegation(
+            address(0), RECEIVER, 1 ether, DELEGATEE, DELEGATION_NONCE, _delegationExpiry(), _validDelegationSignature()
+        );
+
+        vm.expectRevert(IMemeverseOmnichainInteroperation.ZeroInput.selector);
+        interoperation.memecoinStakingWithDelegation(
+            address(memecoin),
+            address(0),
+            1 ether,
+            DELEGATEE,
+            DELEGATION_NONCE,
+            _delegationExpiry(),
+            _validDelegationSignature()
+        );
+
+        vm.expectRevert(IMemeverseOmnichainInteroperation.ZeroInput.selector);
+        interoperation.memecoinStakingWithDelegation(
+            address(memecoin),
+            RECEIVER,
+            0,
+            DELEGATEE,
+            DELEGATION_NONCE,
+            _delegationExpiry(),
+            _validDelegationSignature()
+        );
+    }
+
+    /// @notice The dust guard covers the delegation path: an amount below `decimalConversionRate` reverts
+    ///         `DustAmount` at send time (before any token moves) and at quote time.
+    function test_RevertWhen_DelegationAmountCollapsesToDust() external {
+        _setRemoteVerse(address(yieldVault));
+        memecoin.mint(address(this), 1e12 - 1);
+        memecoin.approve(address(interoperation), type(uint256).max);
+        uint256 tokenBefore = memecoin.balanceOf(address(this));
+
+        vm.expectRevert(ICrossChainSendErrors.DustAmount.selector);
+        interoperation.memecoinStakingWithDelegation{value: 0.4 ether}(
+            address(memecoin),
+            RECEIVER,
+            1e12 - 1,
+            DELEGATEE,
+            DELEGATION_NONCE,
+            _delegationExpiry(),
+            _validDelegationSignature()
+        );
+        assertEq(memecoin.balanceOf(address(this)), tokenBefore, "dust guard must fire before any token moves");
+
+        vm.expectRevert(ICrossChainSendErrors.DustAmount.selector);
+        interoperation.quoteMemecoinStakingWithDelegation(address(memecoin), RECEIVER, 1e12 - 1);
+    }
+
+    /// @notice An unregistered memecoin with a fully valid delegation signature reaches the launcher route lookup
+    ///         and reverts its `InvalidVerseId` (signature checks pass first).
+    function test_RevertWhen_DelegationMemecoinIsUnregistered() external {
+        vm.expectRevert(IMemeverseLauncher.InvalidVerseId.selector);
+        interoperation.memecoinStakingWithDelegation(
+            address(0x9999),
+            RECEIVER,
+            1 ether,
+            DELEGATEE,
+            DELEGATION_NONCE,
+            _delegationExpiry(),
+            _validDelegationSignature()
+        );
+    }
+
+    /// @notice Only the owner may adjust the delegation compose gas budget, zero is rejected, and a successful set
+    ///         emits `SetDelegationGasLimit` and updates only the delegation getter (legacy getters unchanged).
+    function testSetDelegationGasLimitOnlyOwnerAndRejectsZero() external {
+        vm.prank(address(0x1234));
+        vm.expectRevert(abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, address(0x1234)));
+        interoperation.setDelegationGasLimit(1);
+
+        vm.prank(OWNER);
+        vm.expectRevert(IMemeverseOmnichainInteroperation.ZeroInput.selector);
+        interoperation.setDelegationGasLimit(0);
+
+        vm.expectEmit(false, false, false, true);
+        emit IMemeverseOmnichainInteroperation.SetDelegationGasLimit(400_000);
+        vm.prank(OWNER);
+        interoperation.setDelegationGasLimit(400_000);
+        assertEq(interoperation.omnichainStakingDelegationGasLimit(), 400_000);
+        // The legacy pair is untouched by the delegation setter.
+        assertEq(interoperation.oftReceiveGasLimit(), 115_000);
+        assertEq(interoperation.omnichainStakingGasLimit(), 135_000);
+    }
+
+    /// @notice Fuzzes that every positive delegation gas-limit update persists.
+    function testFuzz_SetDelegationGasLimitStoresPositiveValues(uint128 delegationGasLimit) external {
+        delegationGasLimit = uint128(bound(delegationGasLimit, 1, type(uint128).max));
+
+        vm.prank(OWNER);
+        interoperation.setDelegationGasLimit(delegationGasLimit);
+
+        assertEq(interoperation.omnichainStakingDelegationGasLimit(), delegationGasLimit);
     }
 }

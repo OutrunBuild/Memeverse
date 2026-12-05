@@ -82,6 +82,11 @@ contract MockStakerComposeToken is BurnableMockERC20Base {
 }
 
 /// @notice Mock yield vault recording the last deposit for assertions.
+/// @dev Also carries the delegation surface the staker's 256-byte frame segment touches via OZ interface casts
+///      (`DOMAIN_SEPARATOR`, `delegateBySig`) plus `nonces` / `delegates` observation getters. `delegateBySig`
+///      recovers the signer with the configured domain so its post-conditions (nonce consumed, delegation recorded)
+///      mirror the real vault's observable state for the happy path; its failure switches (revert / gas burn) model
+///      hostile vault variants the staker must survive fail-soft.
 contract MockStakerYieldVault {
     address public token;
     uint256 public lastDepositAmount;
@@ -95,6 +100,75 @@ contract MockStakerYieldVault {
     // this probe fires inside `deposit` itself, so it is reached on every deposit regardless of the pull mechanism.
     address public composeProbeStaker;
     bytes32 public composeProbeGuid;
+
+    // --- Delegation surface ---
+    // EIP-712 domain returned by `DOMAIN_SEPARATOR` (settable; non-zero by default so a default-armed vault works).
+    bytes32 public domainSeparator = keccak256("mock-vault-domain");
+    // Hostile-mode switches for the delegation segment.
+    bool public domainSeparatorRevert;
+    // Returns empty data instead of a word: exercises the staker's returndata-length guard on the untrusted getter.
+    bool public domainSeparatorMalformed;
+    bool public delegateBySigRevert;
+    // Gas the next `delegateBySig` burns before returning (loop-until-consumed; an amount beyond the caller's
+    // forwarded allowance exhausts it and OOGs inside the staker's bounded call).
+    uint256 public delegateBySigBurnGas;
+    // Observation state mirroring the real vault: consumed permit-space nonces and current delegatee per account.
+    mapping(address => uint256) public nonces;
+    mapping(address => address) public delegates;
+    // Call journal: total `delegateBySig` invocations and the latest call's arguments.
+    uint256 public delegateBySigCalls;
+
+    // Journal of the latest `delegateBySig` call. Packed into ONE slot on purpose: the staker forwards only
+    // DELEGATION_GAS_CAP, and six separate cold SSTOREs would exceed that allowance and make a happy path fail
+    // softly — a mock artifact, not a contract limit. The real vault writes just two slots, so the pack keeps the
+    // measured shape closer to production.
+    struct DelegateBySigJournal {
+        address delegatee;
+        uint8 v;
+        uint32 nonce;
+        uint32 expiry;
+        bytes32 r;
+        bytes32 s;
+    }
+
+    DelegateBySigJournal public lastDelegateBySigJournal;
+
+    /// @notice Delegatee recorded by the latest `delegateBySig`.
+    function lastDelegateBySigDelegatee() external view returns (address) {
+        return lastDelegateBySigJournal.delegatee;
+    }
+
+    /// @notice Nonce recorded by the latest `delegateBySig`.
+    function lastDelegateBySigNonce() external view returns (uint256) {
+        return lastDelegateBySigJournal.nonce;
+    }
+
+    /// @notice Expiry recorded by the latest `delegateBySig`.
+    function lastDelegateBySigExpiry() external view returns (uint256) {
+        return lastDelegateBySigJournal.expiry;
+    }
+
+    /// @notice v recorded by the latest `delegateBySig`.
+    function lastDelegateBySigV() external view returns (uint8) {
+        return lastDelegateBySigJournal.v;
+    }
+
+    /// @notice r recorded by the latest `delegateBySig`.
+    function lastDelegateBySigR() external view returns (bytes32) {
+        return lastDelegateBySigJournal.r;
+    }
+
+    /// @notice s recorded by the latest `delegateBySig`.
+    function lastDelegateBySigS() external view returns (bytes32) {
+        return lastDelegateBySigJournal.s;
+    }
+    // Mid-call probe for the delegation segment (separate from the deposit probe): when armed, the next
+    // `delegateBySig` asserts the (token, guid) mutex is Settled AND the deposit allowance is already zeroed,
+    // pinning that the delegation fires strictly after the CEI settle write and the Layer-2 approval cleanup.
+    address public delegationProbeStaker;
+    bytes32 public delegationProbeGuid;
+    // Sink for the gas-burn loop (prevents the optimizer from dropping the work).
+    uint256 private _burnScratch;
 
     constructor(address token_) {
         token = token_;
@@ -128,6 +202,97 @@ contract MockStakerYieldVault {
     function setComposeProbe(address staker_, bytes32 guid_) external {
         composeProbeStaker = staker_;
         composeProbeGuid = guid_;
+    }
+
+    /// @notice Configure the EIP-712 domain the mock exposes; signatures in tests must be signed over this value.
+    function setDomainSeparator(bytes32 domainSeparator_) external {
+        domainSeparator = domainSeparator_;
+    }
+
+    /// @notice Set whether `DOMAIN_SEPARATOR` reverts (hostile vault variant for the fail-soft read path).
+    function setDomainSeparatorRevert(bool revert_) external {
+        domainSeparatorRevert = revert_;
+    }
+
+    /// @notice Set whether `DOMAIN_SEPARATOR` returns empty data (hostile variant: the call succeeds, the decode
+    ///         would not).
+    function setDomainSeparatorMalformed(bool malformed_) external {
+        domainSeparatorMalformed = malformed_;
+    }
+
+    /// @notice Set whether `delegateBySig` reverts (hostile vault variant for the fail-soft delegation path).
+    function setDelegateBySigRevert(bool revert_) external {
+        delegateBySigRevert = revert_;
+    }
+
+    /// @notice Set the gas amount the next `delegateBySig` burns before doing anything else.
+    function setDelegateBySigBurnGas(uint256 gasAmount) external {
+        delegateBySigBurnGas = gasAmount;
+    }
+
+    /// @notice Whether the last probed `delegateBySig` observed the CEI `Settled` write already applied.
+    bool public probeObservedSettled;
+    /// @notice Whether the last probed `delegateBySig` observed the deposit allowance already zeroed.
+    bool public probeObservedAllowanceZero;
+
+    /// @notice Arm the delegation mid-call probe (see the field docs above).
+    function setDelegationProbe(address staker_, bytes32 guid_) external {
+        delegationProbeStaker = staker_;
+        delegationProbeGuid = guid_;
+    }
+
+    /// @notice EIP-712 domain the staker reads through a bounded staticcall before verifying the frame signature.
+    /// @dev `domainSeparatorMalformed` returns empty data instead: a typed `try ... returns (bytes32)` cannot catch a
+    ///      return-data decoding error, so this mode pins the staker's explicit length check (empty/short returndata
+    ///      must fail the delegation softly rather than revert the settled compose).
+    function DOMAIN_SEPARATOR() external view returns (bytes32) {
+        require(!domainSeparatorRevert, "DOMAIN_SEPARATOR failed");
+        if (domainSeparatorMalformed) {
+            assembly {
+                return(0, 0)
+            }
+        }
+        return domainSeparator;
+    }
+
+    /// @notice Delegation entry the staker calls through the `IVotes` cast under a bounded gas allowance.
+    /// @dev Mirrors the real vault's observable post-conditions: recovers the signer over the configured domain
+    ///      (only well-formed, staker-pre-verified signatures reach this entry), consumes the signer's nonce, and
+    ///      records the delegation. Switches model hostile variants; the probe pins the call ordering.
+    function delegateBySig(address delegatee, uint256 nonce, uint256 expiry, uint8 v, bytes32 r, bytes32 s) external {
+        delegateBySigCalls++;
+        lastDelegateBySigJournal = DelegateBySigJournal({
+            delegatee: delegatee, v: v, nonce: uint32(nonce), expiry: uint32(expiry), r: r, s: s
+        });
+
+        if (delegateBySigBurnGas > 0) {
+            uint256 start = gasleft();
+            while (start - gasleft() < delegateBySigBurnGas) {
+                _burnScratch += uint256(keccak256(abi.encode(_burnScratch)));
+            }
+        }
+        if (delegateBySigRevert) {
+            revert("delegateBySig failed");
+        }
+        // Ordering probe. The staker forwards only DELEGATION_GAS_CAP here, so this mock entry must fit that
+        // allowance even though it writes more than the real vault does (the real vault writes two slots: `nonces`
+        // and `delegates`; this mock adds a three-slot journal plus counters, so it is strictly heavier). The probe
+        // therefore keeps its reads cheap and the tests arm it on a warm entry.
+        if (delegationProbeStaker != address(0)) {
+            probeObservedSettled = OmnichainMemecoinStakerUpgradeable(delegationProbeStaker)
+                .composeStates(token, delegationProbeGuid) == IComposeState.ComposeState.Settled;
+            probeObservedAllowanceZero = MockERC20(token).allowance(delegationProbeStaker, address(this)) == 0;
+        }
+
+        bytes32 structHash = keccak256(
+            abi.encode(
+                keccak256("Delegation(address delegatee,uint256 nonce,uint256 expiry)"), delegatee, nonce, expiry
+            )
+        );
+        bytes32 digest = keccak256(abi.encodePacked("\x19\x01", domainSeparator, structHash));
+        address signer = ecrecover(digest, v, r, s);
+        nonces[signer] = nonce + 1;
+        delegates[signer] = delegatee;
     }
 
     /// @notice Deposit.
@@ -276,6 +441,10 @@ contract MockInteroperationOFT is MockERC20, IOFT {
     address public lastRefundAddress;
     uint256 public lastSendValue;
     bytes32 public nextGuid = bytes32("stake-guid");
+    // Optional per-byte compose-payload surcharge (0 = disabled, the default): models fee structures that scale
+    // with the wire payload, so tests can prove the 256-byte delegation quote prices above the 64-byte legacy one.
+    // `quoteSend` and `send` share the fee formula, so an exact-fee send priced by quote stays valid.
+    uint256 public composeLengthFeePerByte;
 
     constructor() MockERC20("Memecoin", "MEME", 18) {}
 
@@ -283,6 +452,16 @@ contract MockInteroperationOFT is MockERC20, IOFT {
     /// @param nativeFee See implementation.
     function setQuoteFee(uint256 nativeFee) external {
         quoteFee = MessagingFee({nativeFee: nativeFee, lzTokenFee: 0});
+    }
+
+    /// @notice Enable the per-byte compose-payload surcharge (see the field docs).
+    function setComposeLengthFeePerByte(uint256 perByte) external {
+        composeLengthFeePerByte = perByte;
+    }
+
+    /// @dev Shared fee formula: base quote plus the optional per-byte surcharge on the compose payload length.
+    function _quotedNativeFee(uint256 composeMsgLength) internal view returns (uint256) {
+        return quoteFee.nativeFee + composeLengthFeePerByte * composeMsgLength;
     }
 
     /// @notice Oft version.
@@ -336,9 +515,8 @@ contract MockInteroperationOFT is MockERC20, IOFT {
         view
         returns (MessagingFee memory fee)
     {
-        sendParam;
         payInLzToken;
-        fee = quoteFee;
+        fee = MessagingFee({nativeFee: _quotedNativeFee(sendParam.composeMsg.length), lzTokenFee: 0});
     }
 
     /// @notice Send.
@@ -352,12 +530,13 @@ contract MockInteroperationOFT is MockERC20, IOFT {
         payable
         returns (MessagingReceipt memory receipt, OFTReceipt memory oftReceipt)
     {
+        uint256 expectedNativeFee = _quotedNativeFee(sendParam.composeMsg.length);
         if (
-            fee.nativeFee != quoteFee.nativeFee || fee.lzTokenFee != quoteFee.lzTokenFee
-                || msg.value != quoteFee.nativeFee
+            fee.nativeFee != expectedNativeFee || fee.lzTokenFee != quoteFee.lzTokenFee
+                || msg.value != expectedNativeFee
         ) {
             revert InvalidQuotedSendFee(
-                quoteFee.nativeFee, quoteFee.lzTokenFee, fee.nativeFee, fee.lzTokenFee, msg.value
+                expectedNativeFee, quoteFee.lzTokenFee, fee.nativeFee, fee.lzTokenFee, msg.value
             );
         }
 

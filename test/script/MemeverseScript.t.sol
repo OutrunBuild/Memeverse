@@ -1517,19 +1517,20 @@ contract MemeverseScriptTest is Test {
     }
 
     // Mirror of testDeployYieldDispatcherPinsConstructorArgEncoding for the interoperation. Same
-    // motivation but stronger: _deployMemeverseOmnichainInteroperation packs six constructor args by
+    // motivation but stronger: _deployMemeverseOmnichainInteroperation packs seven constructor args by
     // type-erased abi.encode, so a parameter reorder or type swap compiles cleanly and silently bakes
     // wrong immutables. Byte-equality alone cannot catch arg-order drift, so the captured bytes are also
-    // executed and ALL six constructor args are read back to detect any reorder or count change.
+    // executed and ALL seven constructor args are read back to detect any reorder or count change.
     function testDeployMemeverseOmnichainInteroperationPinsConstructorArgEncoding() external {
         // owner comes from setUp (setDeploymentAddresses wired owner = address(script)); owner is passed
         // as the first constructor arg and is the only input not exposed via a script storage slot, so it
         // is reused directly rather than re-set.
         address expectedOwner = address(script);
-        // Gas limits come from the script's staking-route constants (450000 / 1250000); mirror them
-        // exactly so the byte-equality check would fail if either constant were edited.
+        // Gas limits come from the script's staking-route constants (450000 / 1250000 / 1500000); mirror
+        // them exactly so the byte-equality check would fail if any constant were edited.
         uint128 oftReceiveGasLimit = 450000;
         uint128 omnichainStakingGasLimit = 1250000;
+        uint128 omnichainStakingDelegationGasLimit = 1500000;
 
         MockScriptOutrunDeployer deployer = new MockScriptOutrunDeployer();
         script.setOutrunDeployerForTest(address(deployer));
@@ -1549,7 +1550,8 @@ contract MemeverseScriptTest is Test {
                     address(launcher),
                     STAKER,
                     oftReceiveGasLimit,
-                    omnichainStakingGasLimit
+                    omnichainStakingGasLimit,
+                    omnichainStakingDelegationGasLimit
                 )
             )
         );
@@ -1571,6 +1573,10 @@ contract MemeverseScriptTest is Test {
         assertEq(MemeverseOmnichainInteroperation(deployed).OMNICHAIN_MEMECOIN_STAKER(), STAKER);
         assertEq(MemeverseOmnichainInteroperation(deployed).oftReceiveGasLimit(), oftReceiveGasLimit);
         assertEq(MemeverseOmnichainInteroperation(deployed).omnichainStakingGasLimit(), omnichainStakingGasLimit);
+        assertEq(
+            MemeverseOmnichainInteroperation(deployed).omnichainStakingDelegationGasLimit(),
+            omnichainStakingDelegationGasLimit
+        );
         assertEq(MemeverseOmnichainInteroperation(deployed).owner(), expectedOwner);
     }
 

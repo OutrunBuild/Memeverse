@@ -8,6 +8,7 @@ import {OFTComposeMsgCodec} from "@layerzerolabs/oft-evm/contracts/libs/OFTCompo
 import {VmSafe} from "forge-std/Vm.sol";
 
 import {OmnichainMemecoinStakerUpgradeable} from "../../src/interoperation/OmnichainMemecoinStakerUpgradeable.sol";
+import {IOmnichainMemecoinStaker} from "../../src/interoperation/interfaces/IOmnichainMemecoinStaker.sol";
 import {IComposeState} from "../../src/common/types/IComposeState.sol";
 import {IMemeverseOFTEnum} from "../../src/common/types/IMemeverseOFTEnum.sol";
 import {Memecoin} from "../../src/token/Memecoin.sol";
@@ -284,6 +285,245 @@ contract LzComposeGasBenchmark is ComposerEndpointFixture {
         // + ~40% regression margin; it also holds a fixed safety gap below the 1250000 compose budget, mirroring the fixed-gap
         // constraint the deposit ceiling pins.
         assertLt(gasUsed, 99_000, "staker fallback lzCompose gas ceiling exceeded");
+    }
+
+    // --- Delegation-branch helpers (real MemecoinYieldVault EIP-712 domain + Delegation struct) ---
+
+    uint256 internal constant BENCH_DELEGATION_PK = uint256(keccak256("bench-delegation-signer-key"));
+    // Warm branch delegatee: given an existing checkpoint during warm-up so the measured delegation only pays the
+    // receiver-side vote move against warm slots. Cold branch uses a never-touched delegatee.
+    address internal constant DELEGATEE_WARM = address(0x3E1E);
+    address internal constant DELEGATEE_COLD = address(0x4E1E);
+
+    /// @dev The delegation vault's EIP-712 domain separator, rebuilt from the ERC-5267 metadata (the documented
+    ///      frontend construction path) — same digest the staker's self-verification recovers against.
+    function _benchDelegationDigest(address vaultAddr, address delegatee, uint256 nonce, uint256 expiry)
+        internal
+        view
+        returns (bytes32)
+    {
+        (, string memory name, string memory version, uint256 chainId, address verifyingContract,,) =
+            MemecoinYieldVault(vaultAddr).eip712Domain();
+        bytes32 domainSeparator = keccak256(
+            abi.encode(
+                keccak256("EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)"),
+                keccak256(bytes(name)),
+                keccak256(bytes(version)),
+                chainId,
+                verifyingContract
+            )
+        );
+        bytes32 structHash = keccak256(
+            abi.encode(
+                keccak256("Delegation(address delegatee,uint256 nonce,uint256 expiry)"), delegatee, nonce, expiry
+            )
+        );
+        return keccak256(abi.encodePacked("\x19\x01", domainSeparator, structHash));
+    }
+
+    /// @dev A full 256-byte delegation compose message naming `vaultAddr`, signed by `signerPk`.
+    function _benchDelegationMessage(
+        uint256 amount,
+        address vaultAddr,
+        address delegatee,
+        uint256 nonce,
+        uint256 expiry,
+        uint256 signerPk
+    ) internal view returns (bytes memory) {
+        (uint8 v, bytes32 r, bytes32 s) = vm.sign(signerPk, _benchDelegationDigest(vaultAddr, delegatee, nonce, expiry));
+        // The frame receiver must be the signer itself: the staker only submits a delegation whose recovered signer
+        // equals the frame's receiver, so a mismatched receiver would silently measure the failed branch.
+        address receiver = vm.addr(signerPk);
+        bytes memory frame = abi.encode(receiver, vaultAddr, delegatee, nonce, expiry, v, r, s);
+        return OFTComposeMsgCodec.encode(
+            1, 40106, amount, abi.encodePacked(OFTComposeMsgCodec.addressToBytes32(receiver), frame)
+        );
+    }
+
+    /// @notice Staker delegation branch (256-byte frame): deposit branch (real vault pull + share mint) plus the
+    ///         fail-soft delegation segment (domain read + EIP-712 digest + non-reverting recovery + bounded
+    ///         `delegateBySig`). The heaviest staker path. Executor budget:
+    ///         `STAKING_DELEGATION_COMPOSE_GAS_LIMIT` = 1500000 (deploy script constant; shares the
+    ///         legacy route's 450000 `oftReceiveGasLimit` receive side).
+    /// @dev Vault warmed by a prior deposit (`_warmStakerVault`) plus a second holder delegated to the measured
+    ///      delegatee so its vote checkpoint exists (warm), matching a live production vault.
+    function test_Gas_StakerDelegationBranch() public {
+        _warmStakerVault();
+        // Second holder delegated to the measured delegatee: the delegatee's vote checkpoint is warm, so the
+        // measured delegation pays only the receiver-side move at warm prices.
+        memecoin.mint(address(this), 1 ether);
+        memecoin.approve(address(vault), 1 ether);
+        vault.deposit(1 ether, address(0x9999));
+        vm.prank(address(0x9999));
+        vault.delegate(DELEGATEE_WARM);
+
+        uint256 amount = 100 ether;
+        memecoin.mint(address(staker), amount);
+        bytes memory message = _benchDelegationMessage(
+            amount, address(vault), DELEGATEE_WARM, 0, block.timestamp + 1 hours, BENCH_DELEGATION_PK
+        );
+        bytes32 guid = _nextGuid();
+
+        vm.prank(address(memecoin));
+        MockMessagingComposerEndpoint(LOCAL_ENDPOINT).sendCompose(address(staker), guid, 0, message);
+
+        vm.expectEmit(true, true, true, true);
+        emit IOmnichainMemecoinStaker.OmnichainMemecoinDelegated(
+            guid, address(memecoin), address(vault), vm.addr(BENCH_DELEGATION_PK), DELEGATEE_WARM
+        );
+        uint256 gasBefore = gasleft();
+        MockMessagingComposerEndpoint(LOCAL_ENDPOINT)
+            .lzCompose(address(memecoin), address(staker), guid, 0, message, "");
+        uint256 gasUsed = gasBefore - gasleft();
+
+        assertEq(uint256(staker.composeStates(address(memecoin), guid)), uint256(IComposeState.ComposeState.Settled));
+        assertEq(vault.delegates(vm.addr(BENCH_DELEGATION_PK)), DELEGATEE_WARM, "warm delegation executed");
+        emit log_named_uint("GAS staker lzCompose delegation branch (endpoint.lzCompose body)", gasUsed);
+        assertLt(gasUsed, 300_000, "staker delegation lzCompose gas ceiling exceeded");
+    }
+
+    /// @notice Cold-state measurement only (no ceiling assertion): a brand-new vault clone, first deposit, a
+    ///         never-touched delegatee, and the signer's first nonce write — the worst-case first-touch delegation
+    ///         delivery that the deploy-script budget must absorb. Reports the whole `lzCompose` body gas and, on a
+    ///         second fresh clone (deposit first so the vote checkpoint writes are real), the isolated cold
+    ///         `delegateBySig` external-call gas that the staker's `DELEGATION_GAS_CAP` must bound.
+    /// @dev Same measurement window as the warm branches (endpoint hash-check + sentinel write excluded). The
+    ///      isolated `delegateBySig` bracket runs from the test frame, so it lacks the staker's forward hop — the
+    ///      number is a lower-bound component for the cap decision, the composed `lzCompose` figure is the budget input.
+    function test_Gas_StakerDelegationBranchCold() public {
+        // Whole-body cold measurement: fresh vault clone, first deposit, fresh delegatee, first nonce write.
+        MemecoinYieldVault coldVaultImpl = new MemecoinYieldVault();
+        MemecoinYieldVault coldVault = MemecoinYieldVault(Clones.clone(address(coldVaultImpl)));
+        coldVault.initialize("Cold Vault", "cMEME", address(memecoin), 1e18);
+
+        uint256 amount = 100 ether;
+        memecoin.mint(address(staker), amount);
+        bytes memory message = _benchDelegationMessage(
+            amount, address(coldVault), DELEGATEE_COLD, 0, block.timestamp + 1 hours, BENCH_DELEGATION_PK
+        );
+        bytes32 guid = _nextGuid();
+
+        vm.prank(address(memecoin));
+        MockMessagingComposerEndpoint(LOCAL_ENDPOINT).sendCompose(address(staker), guid, 0, message);
+
+        uint256 gasBefore = gasleft();
+        MockMessagingComposerEndpoint(LOCAL_ENDPOINT)
+            .lzCompose(address(memecoin), address(staker), guid, 0, message, "");
+        uint256 gasUsed = gasBefore - gasleft();
+
+        assertEq(uint256(staker.composeStates(address(memecoin), guid)), uint256(IComposeState.ComposeState.Settled));
+        assertEq(coldVault.delegates(vm.addr(BENCH_DELEGATION_PK)), DELEGATEE_COLD, "cold delegation executed");
+        emit log_named_uint("GAS staker cold delegation lzCompose (fresh vault, first deposit, first nonce)", gasUsed);
+
+        // Isolated cold `delegateBySig`: fresh clone, one seed deposit (so the checkpoint writes carry real votes),
+        // then the direct call bracketed by gasleft().
+        MemecoinYieldVault sigVault = MemecoinYieldVault(Clones.clone(address(coldVaultImpl)));
+        sigVault.initialize("Cold Sig Vault", "cSIG", address(memecoin), 1e18);
+        memecoin.mint(address(this), 1 wei);
+        memecoin.approve(address(sigVault), 1 wei);
+        sigVault.deposit(1 wei, address(this));
+        bytes32 digest = _benchDelegationDigest(address(sigVault), DELEGATEE_COLD, 0, block.timestamp + 1 hours);
+        (uint8 v, bytes32 r, bytes32 s) = vm.sign(BENCH_DELEGATION_PK, digest);
+        uint256 sigGasBefore = gasleft();
+        sigVault.delegateBySig(DELEGATEE_COLD, 0, block.timestamp + 1 hours, v, r, s);
+        uint256 sigGas = sigGasBefore - gasleft();
+        assertEq(sigVault.delegates(vm.addr(BENCH_DELEGATION_PK)), DELEGATEE_COLD, "cold delegateBySig executed");
+        emit log_named_uint("GAS cold delegateBySig external call (direct, with seed deposit)", sigGas);
+    }
+
+    /// @notice Worst-case `delegateBySig` measurement: the single storage-heaviest branch of the vault's
+    ///         `_delegate` path, run in isolation on a fresh vault clone so every write is first-touch.
+    /// @dev This is the cap-setting measurement, not a throughput number. The write set of
+    ///      `OutrunVotesInit.delegateBySig` is fixed, so the worst case is enumerable: first `_useCheckedNonce`
+    ///      write, first `_delegatee[account]` write, and BOTH checkpoint traces pushing a new entry in the same
+    ///      call — the old delegate is `address(0)` (genesis, so `_push` on the mint trace) and the new delegatee
+    ///      has never been seen (so `_push` on its trace). The isolated bracket lacks the staker's forward hop and
+    ///      is therefore a lower bound on the in-compose cost; the recorded figure is used as the cap basis, with
+    ///      the margin covering the forward hop and EIP-150 reservation.
+    function test_Gas_DelegateBySigWorstCase() public {
+        MemecoinYieldVault impl = new MemecoinYieldVault();
+        MemecoinYieldVault vault = MemecoinYieldVault(Clones.clone(address(impl)));
+        vault.initialize("Worst Case Vault", "wCASE", address(memecoin), 1e18);
+
+        // Real voting units so both traces carry a non-zero move; the signer is freshly derived so its nonce,
+        // delegatee slot and both checkpoint traces are all first-touch.
+        uint256 signerPk = uint256(keccak256("bench-worst-case-signer"));
+        address signer = vm.addr(signerPk);
+        uint256 amount = 100 ether;
+        memecoin.mint(signer, amount);
+        vm.prank(signer);
+        memecoin.approve(address(vault), amount);
+        vm.prank(signer);
+        vault.deposit(amount, signer);
+
+        // A delegatee that has never participated: `_delegateCheckpoints[delegatee]` is empty, so `_moveDelegateVotes`
+        // appends a new entry instead of overwriting an existing one.
+        address freshDelegatee = address(0xDEC0DE);
+        assertEq(vault.delegates(signer), address(0), "fixture: undelegated");
+        bytes32 digest = _benchDelegationDigest(address(vault), freshDelegatee, 0, block.timestamp + 1 hours);
+        (uint8 v, bytes32 r, bytes32 s) = vm.sign(signerPk, digest);
+
+        uint256 gasBefore = gasleft();
+        vault.delegateBySig(freshDelegatee, 0, block.timestamp + 1 hours, v, r, s);
+        uint256 gasUsed = gasBefore - gasleft();
+
+        assertEq(vault.delegates(signer), freshDelegatee, "worst-case delegation executed");
+        assertEq(vault.nonces(signer), 1, "nonce consumed once");
+        emit log_named_uint(
+            "GAS delegateBySig WORST CASE (first nonce + first delegatee slot + both traces pushed)", gasUsed
+        );
+    }
+
+    /// @notice Second delegation branch: the account is ALREADY delegated to one address and moves to another one
+    ///         whose checkpoint trace already exists. This is the other heavy shape — both traces are updated rather
+    ///         than appended, so it must not exceed the worst-case cap basis recorded above.
+    function test_Gas_DelegateBySigRedelegation() public {
+        MemecoinYieldVault impl = new MemecoinYieldVault();
+        MemecoinYieldVault vault = MemecoinYieldVault(Clones.clone(address(impl)));
+        vault.initialize("Redelegate Vault", "rDELEG", address(memecoin), 1e18);
+
+        uint256 signerPk = uint256(keccak256("bench-redelegation-signer"));
+        address signer = vm.addr(signerPk);
+        uint256 amount = 100 ether;
+        memecoin.mint(signer, amount);
+        vm.prank(signer);
+        memecoin.approve(address(vault), amount);
+        vm.prank(signer);
+        vault.deposit(amount, signer);
+
+        // Each step lands in its own second: OZ Checkpoints overwrite in place when the clock is unchanged, so
+        // same-second steps would measure a cheap overwrite instead of the append the worst-case basis describes.
+        address firstDelegatee = address(0xA11CE);
+        address secondDelegatee = address(0xB0B);
+        bytes32 firstDigest = _benchDelegationDigest(address(vault), firstDelegatee, 0, block.timestamp + 1 hours);
+        (uint8 v1, bytes32 r1, bytes32 s1) = vm.sign(signerPk, firstDigest);
+        vault.delegateBySig(firstDelegatee, 0, block.timestamp + 1 hours, v1, r1, s1);
+
+        vm.warp(block.timestamp + 1);
+        uint256 otherPk = uint256(keccak256("bench-redelegation-other"));
+        address other = vm.addr(otherPk);
+        memecoin.mint(other, 1 ether);
+        vm.prank(other);
+        memecoin.approve(address(vault), 1 ether);
+        vm.prank(other);
+        vault.deposit(1 ether, other);
+        bytes32 otherDigest = _benchDelegationDigest(address(vault), secondDelegatee, 0, block.timestamp + 1 hours);
+        (uint8 v2, bytes32 r2, bytes32 s2) = vm.sign(otherPk, otherDigest);
+        vm.prank(other);
+        vault.delegateBySig(secondDelegatee, 0, block.timestamp + 1 hours, v2, r2, s2);
+
+        vm.warp(block.timestamp + 1);
+        bytes32 digest = _benchDelegationDigest(address(vault), secondDelegatee, 1, block.timestamp + 1 hours);
+        (uint8 v, bytes32 r, bytes32 s) = vm.sign(signerPk, digest);
+        uint256 gasBefore = gasleft();
+        vault.delegateBySig(secondDelegatee, 1, block.timestamp + 1 hours, v, r, s);
+        uint256 gasUsed = gasBefore - gasleft();
+
+        assertEq(vault.delegates(signer), secondDelegatee, "redelegation executed");
+        emit log_named_uint("GAS delegateBySig REDELEGATION (A -> B, both traces updated)", gasUsed);
+        // Redellegation updates existing entries, so it must stay below the append basis recorded by
+        // `test_Gas_DelegateBySigWorstCase` (98,531): the cap is sized on the more expensive append branch.
+        assertLt(gasUsed, 98_531, "redelegation must stay below the worst-case append basis");
     }
 
     // -----------------------------------------------------------------------------------------------

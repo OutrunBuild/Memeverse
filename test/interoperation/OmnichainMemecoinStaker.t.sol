@@ -3,6 +3,7 @@ pragma solidity ^0.8.35;
 
 import {Vm} from "forge-std/Vm.sol";
 import {OFTComposeMsgCodec} from "@layerzerolabs/oft-evm/contracts/libs/OFTComposeMsgCodec.sol";
+import {Clones} from "@openzeppelin/contracts/proxy/Clones.sol";
 import {ERC1967Proxy} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol";
 import {Initializable} from "@openzeppelin/contracts-upgradeable/proxy/utils/Initializable.sol";
 
@@ -10,6 +11,8 @@ import {OFTComposeSettleVerify} from "../../src/common/omnichain/OFTComposeSettl
 import {IOmnichainMemecoinStaker} from "../../src/interoperation/interfaces/IOmnichainMemecoinStaker.sol";
 import {IComposeState} from "../../src/common/types/IComposeState.sol";
 import {IMemecoinYieldVault} from "../../src/yield/interfaces/IMemecoinYieldVault.sol";
+import {Memecoin} from "../../src/token/Memecoin.sol";
+import {MemecoinYieldVault} from "../../src/yield/MemecoinYieldVault.sol";
 import {OmnichainMemecoinStakerUpgradeable} from "../../src/interoperation/OmnichainMemecoinStakerUpgradeable.sol";
 import {ReentrancyGuardTransient} from "@openzeppelin/contracts/utils/ReentrancyGuardTransient.sol";
 import {OutrunOwnable} from "../../src/common/access/OutrunOwnable.sol";
@@ -792,6 +795,36 @@ contract OmnichainMemecoinStakerTest is ComposerEndpointFixture {
         assertEq(uint256(staker.composeStates(address(memecoin), guid)), uint256(IComposeState.ComposeState.Released));
     }
 
+    /// @notice A stuck 256-byte delegation frame is releasable by its beneficiary like any other frame: the release
+    ///         path reads only the first word as receiver and drops the trailing delegation words, so the beneficiary
+    ///         recovers the bare tokens and the delegation never executes.
+    /// @dev This is the documented fail-soft trade-off for this frame class, and it carries a consequence worth
+    ///      pinning: the release consumes no nonce, because the signature is only consumed when `delegateBySig`
+    ///      actually runs. A settled delegation frame therefore leaves the authorization reusable — which is safe
+    ///      (the same signer authorizing the same delegatee is idempotent) but must not be mistaken for one-shot.
+    function testSettlePendingComposeReleasesDelegationFrameToBeneficiary() external {
+        bytes32 guid = bytes32("delegation-settle");
+        uint256 amount = 3 ether;
+        memecoin.mint(address(staker), amount);
+
+        // A well-formed 256-byte delegation frame that never reached `lzCompose`.
+        bytes memory message = _validDelegationMessage(amount);
+        endpoint.setQueue(address(memecoin), address(staker), guid, 0, keccak256(message));
+
+        address beneficiary = delegationReceiver();
+        vm.prank(beneficiary);
+        vm.expectEmit(true, true, true, true);
+        emit IOmnichainMemecoinStaker.StakingComposeSettled(guid, address(memecoin), beneficiary, amount);
+        staker.settlePendingCompose(address(memecoin), guid, message);
+
+        assertEq(memecoin.balanceOf(beneficiary), amount, "bare tokens released to the beneficiary");
+        assertEq(uint256(staker.composeStates(address(memecoin), guid)), uint256(IComposeState.ComposeState.Released));
+        // The delegation never ran: no vault interaction and the signer's nonce is still untouched.
+        assertEq(yieldVault.delegateBySigCalls(), 0, "no delegation on the release path");
+        assertEq(yieldVault.nonces(beneficiary), 0, "release consumes no nonce");
+        assertEq(yieldVault.delegates(beneficiary), address(0), "no delegation recorded");
+    }
+
     /// @notice Release path rejects a receiver word whose high 96 bits are non-zero (dirty-high), instead of letting
     ///         `uint160` silently truncate it into a forged address. The payload otherwise satisfies the >=32 guard and
     ///         the `msg.sender == receiver` auth, so only the dirty-high check blocks release.
@@ -1483,5 +1516,861 @@ contract OmnichainMemecoinStakerTest is ComposerEndpointFixture {
         // The whole outer call reverted, so the Settled write rolled back: the guid is still resolvable.
         assertEq(uint256(staker.composeStates(address(memecoin), guid)), uint256(IComposeState.ComposeState.None));
         assertEq(memecoin.balanceOf(address(staker)), amount);
+    }
+
+    // -------------------------------------------------------------------------------------------
+    // 256-byte delegation frames (fail-soft delegation segment)
+    // -------------------------------------------------------------------------------------------
+
+    uint256 internal constant DELEGATION_PK = uint256(keccak256("staker-delegation-signer-key"));
+    uint256 internal constant ATTACKER_PK = uint256(keccak256("staker-delegation-attacker-key"));
+    address internal constant DELEGATEE = address(0xDADA);
+    uint256 internal constant DELEGATION_NONCE = 3;
+    uint256 internal constant DELEGATION_EXPIRY_OFFSET = 1 hours;
+    // secp256k1 group order divided by two — the canonical (non-malleable) upper bound for `s`.
+    uint256 internal constant SECP256K1_N_DIV_2 = 0x7FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF5D576E7357A4501DDFE92F46681B20A0;
+
+    /// @notice The address recovered from `DELEGATION_PK` (the frame receiver in every happy-path frame).
+    function _delegationSigner() internal view returns (address) {
+        return vm.addr(DELEGATION_PK);
+    }
+
+    /// @notice The frame receiver used by the delegation tests: the recovered signer itself, so a happy-path frame
+    ///         satisfies the staker's signer == receiver anchor.
+    function delegationReceiver() internal view returns (address) {
+        return _delegationSigner();
+    }
+
+    /// @notice The delegation expiry used by happy-path frames (strictly in the future; the mock vault does not
+    ///         enforce it, the real-vault suite below does).
+    function _delegationExpiry() internal view returns (uint256) {
+        return block.timestamp + DELEGATION_EXPIRY_OFFSET;
+    }
+
+    /// @notice EIP-712 digest the mock vault's configured domain binds: same construction as the staker's
+    ///         self-verification (domain separator read from the vault + Delegation struct hash). The receiver is
+    ///         not part of the struct — the staker anchors the digest to the frame's receiver via the recovered
+    ///         signer comparison, which is exactly what the forged-frame test below exercises.
+    function _delegationDigest(address vaultAddr, address delegatee, uint256 nonce, uint256 expiry)
+        internal
+        view
+        returns (bytes32)
+    {
+        bytes32 structHash = keccak256(
+            abi.encode(
+                keccak256("Delegation(address delegatee,uint256 nonce,uint256 expiry)"), delegatee, nonce, expiry
+            )
+        );
+        return keccak256(abi.encodePacked("\x19\x01", MockStakerYieldVault(vaultAddr).domainSeparator(), structHash));
+    }
+
+    /// @notice Builds a full delegation compose message from explicit signature components — both the happy path
+    ///         (vm.sign output) and every hand-crafted failure shape use this single layout helper.
+    function _delegationMessage(
+        uint256 amount,
+        address receiver,
+        address vaultAddr,
+        address delegatee,
+        uint256 nonce,
+        uint256 expiry,
+        uint8 v,
+        bytes32 r,
+        bytes32 s
+    ) internal pure returns (bytes memory) {
+        bytes memory frame = abi.encode(receiver, vaultAddr, delegatee, nonce, expiry, v, r, s);
+        return OFTComposeMsgCodec.encode(
+            1, 101, amount, abi.encodePacked(OFTComposeMsgCodec.addressToBytes32(receiver), frame)
+        );
+    }
+
+    /// @notice A valid, self-consistent delegation frame: signed by the receiver over the mock vault's domain.
+    function _validDelegationMessage(uint256 amount) internal view returns (bytes memory) {
+        bytes32 digest = _delegationDigest(address(yieldVault), DELEGATEE, DELEGATION_NONCE, _delegationExpiry());
+        (uint8 v, bytes32 r, bytes32 s) = vm.sign(DELEGATION_PK, digest);
+        return _delegationMessage(
+            amount, delegationReceiver(), address(yieldVault), DELEGATEE, DELEGATION_NONCE, _delegationExpiry(), v, r, s
+        );
+    }
+
+    /// @notice Post-conditions shared by every delegation outcome (success and each fail-soft shape): the deposit
+    ///         fully landed, the guid resolved to Settled, the vault saw the expected number of `delegateBySig`
+    ///         invocations (the reverting/OOG sub-calls roll their own counter increment back), and the beneficiary can
+    ///         no longer release the settled guid (`AlreadyResolved`).
+    function _assertDelegationSettledOutcome(bytes32 guid, bytes memory message, uint256 amount, uint256 expectedCalls)
+        internal
+    {
+        _assertDelegationSettledOutcome(guid, message, amount, expectedCalls, amount);
+    }
+
+    /// @notice Same post-conditions, but with an explicit expected cumulative vault balance — needed by looped cases
+    ///         that settle several frames against one vault, where the vault balance accumulates across iterations.
+    function _assertDelegationSettledOutcome(
+        bytes32 guid,
+        bytes memory message,
+        uint256 amount,
+        uint256 expectedCalls,
+        uint256 expectedVaultBalance
+    ) internal {
+        assertEq(uint256(staker.composeStates(address(memecoin), guid)), uint256(IComposeState.ComposeState.Settled));
+        assertEq(yieldVault.lastDepositAmount(), amount, "deposit must have landed for the delegation outcome");
+        assertEq(memecoin.balanceOf(address(yieldVault)), expectedVaultBalance, "vault pulled the bridged memecoin");
+        assertEq(yieldVault.delegateBySigCalls(), expectedCalls, "delegateBySig call count");
+
+        endpoint.setQueue(address(memecoin), address(staker), guid, 0, keccak256(message));
+        vm.prank(delegationReceiver());
+        vm.expectRevert(IOmnichainMemecoinStaker.AlreadyResolved.selector);
+        staker.settlePendingCompose(address(memecoin), guid, message);
+    }
+
+    /// @notice Happy path: a well-formed 256-byte frame settles the deposit AND executes the frame's signed
+    ///         delegation exactly once with the frame's arguments. Event order: `OmnichainMemecoinDelegated` strictly
+    ///         before `OmnichainMemecoinStakingProcessed` (consecutive expectEmit calls assert sequence).
+    function testDelegationFrameExecutesDelegateBySigAndPreservesOrder() external {
+        bytes32 guid = bytes32("delegation-happy");
+        uint256 amount = 5 ether;
+        memecoin.mint(address(staker), amount);
+
+        bytes32 digest = _delegationDigest(address(yieldVault), DELEGATEE, DELEGATION_NONCE, _delegationExpiry());
+        (uint8 v, bytes32 r, bytes32 s) = vm.sign(DELEGATION_PK, digest);
+        bytes memory message = _delegationMessage(
+            amount, delegationReceiver(), address(yieldVault), DELEGATEE, DELEGATION_NONCE, _delegationExpiry(), v, r, s
+        );
+
+        // Arm the vault-side ordering probe: the delegation external call must observe the CEI `Settled` write and the
+        // already-zeroed deposit allowance, pinning "delegation strictly after settlement".
+        yieldVault.setDelegationProbe(address(staker), guid);
+
+        vm.expectEmit(true, true, true, true);
+        emit IOmnichainMemecoinStaker.OmnichainMemecoinDelegated(
+            guid, address(memecoin), address(yieldVault), delegationReceiver(), DELEGATEE
+        );
+        vm.expectEmit(true, true, true, true);
+        emit IOmnichainMemecoinStaker.OmnichainMemecoinStakingProcessed(
+            guid, address(memecoin), address(yieldVault), delegationReceiver(), amount
+        );
+        vm.prank(LOCAL_ENDPOINT);
+        staker.lzCompose(address(memecoin), guid, message, address(0), "");
+
+        assertEq(yieldVault.delegateBySigCalls(), 1, "delegateBySig must be called exactly once");
+        assertEq(yieldVault.lastDelegateBySigDelegatee(), DELEGATEE);
+        assertEq(yieldVault.lastDelegateBySigNonce(), DELEGATION_NONCE);
+        assertEq(yieldVault.lastDelegateBySigExpiry(), _delegationExpiry());
+        assertEq(yieldVault.lastDelegateBySigV(), v);
+        assertEq(yieldVault.lastDelegateBySigR(), r);
+        assertEq(yieldVault.lastDelegateBySigS(), s);
+        assertEq(yieldVault.delegates(_delegationSigner()), DELEGATEE, "delegation recorded for the recovered signer");
+        // Ordering: the probed call observed the CEI `Settled` write and the already-zeroed deposit allowance.
+        assertTrue(yieldVault.probeObservedSettled(), "delegation must run after the Settled write");
+        assertTrue(yieldVault.probeObservedAllowanceZero(), "delegation must run after the allowance is zeroed");
+        _assertDelegationSettledOutcome(guid, message, amount, 1);
+    }
+
+    /// @notice A frame signed by a third party (not the frame's receiver) must NOT delegate: the staker's recovery
+    ///         yields signer != receiver and the delegation fails softly.
+    function testDelegationFailedWhenSignerIsNotReceiver() external {
+        bytes32 guid = bytes32("delegation-wrong-signer");
+        uint256 amount = 4 ether;
+        memecoin.mint(address(staker), amount);
+
+        // Signed by the attacker's key over the same Delegation struct (the struct does not include the receiver).
+        bytes32 digest = _delegationDigest(address(yieldVault), DELEGATEE, DELEGATION_NONCE, _delegationExpiry());
+        (uint8 v, bytes32 r, bytes32 s) = vm.sign(ATTACKER_PK, digest);
+        bytes memory message = _delegationMessage(
+            amount, delegationReceiver(), address(yieldVault), DELEGATEE, DELEGATION_NONCE, _delegationExpiry(), v, r, s
+        );
+
+        vm.expectEmit(true, true, true, true);
+        emit IOmnichainMemecoinStaker.OmnichainMemecoinDelegationFailed(
+            guid, address(memecoin), address(yieldVault), delegationReceiver()
+        );
+        vm.expectEmit(true, true, true, true);
+        emit IOmnichainMemecoinStaker.OmnichainMemecoinStakingProcessed(
+            guid, address(memecoin), address(yieldVault), delegationReceiver(), amount
+        );
+        vm.prank(LOCAL_ENDPOINT);
+        staker.lzCompose(address(memecoin), guid, message, address(0), "");
+
+        _assertDelegationSettledOutcome(guid, message, amount, 0);
+    }
+
+    /// @notice `r == 0` (the precompile returns the zero address) must fail the delegation WITHOUT reverting the
+    ///         compose — the non-reverting recovery primitive folds it into signer != receiver.
+    function testDelegationFailedWhenRIsZeroDoesNotRevert() external {
+        bytes32 guid = bytes32("delegation-r-zero");
+        uint256 amount = 4 ether;
+        memecoin.mint(address(staker), amount);
+
+        bytes memory message = _delegationMessage(
+            amount,
+            delegationReceiver(),
+            address(yieldVault),
+            DELEGATEE,
+            DELEGATION_NONCE,
+            _delegationExpiry(),
+            27,
+            bytes32(0),
+            bytes32(uint256(0x1234))
+        );
+
+        vm.expectEmit(true, true, true, true);
+        emit IOmnichainMemecoinStaker.OmnichainMemecoinDelegationFailed(
+            guid, address(memecoin), address(yieldVault), delegationReceiver()
+        );
+        vm.expectEmit(true, true, true, true);
+        emit IOmnichainMemecoinStaker.OmnichainMemecoinStakingProcessed(
+            guid, address(memecoin), address(yieldVault), delegationReceiver(), amount
+        );
+        vm.prank(LOCAL_ENDPOINT);
+        staker.lzCompose(address(memecoin), guid, message, address(0), "");
+
+        _assertDelegationSettledOutcome(guid, message, amount, 0);
+    }
+
+    /// @notice A well-shaped but cryptographically unfounded signature (valid v, low s, arbitrary r) must also fail
+    ///         softly: the precompile may return the zero address or an unrelated address — either outcome converges
+    ///         to signer != receiver, never to a compose revert.
+    function testDelegationFailedWhenSignatureIsUnfoundedDoesNotRevert() external {
+        bytes32 guid = bytes32("delegation-unfounded");
+        uint256 amount = 4 ether;
+        memecoin.mint(address(staker), amount);
+
+        bytes memory message = _delegationMessage(
+            amount,
+            delegationReceiver(),
+            address(yieldVault),
+            DELEGATEE,
+            DELEGATION_NONCE,
+            _delegationExpiry(),
+            28,
+            bytes32(uint256(0xDEADBEEF)),
+            bytes32(uint256(0x1234)) // low s, passes the canonical-s check
+        );
+
+        vm.expectEmit(true, true, true, true);
+        emit IOmnichainMemecoinStaker.OmnichainMemecoinDelegationFailed(
+            guid, address(memecoin), address(yieldVault), delegationReceiver()
+        );
+        vm.expectEmit(true, true, true, true);
+        emit IOmnichainMemecoinStaker.OmnichainMemecoinStakingProcessed(
+            guid, address(memecoin), address(yieldVault), delegationReceiver(), amount
+        );
+        vm.prank(LOCAL_ENDPOINT);
+        staker.lzCompose(address(memecoin), guid, message, address(0), "");
+
+        _assertDelegationSettledOutcome(guid, message, amount, 0);
+    }
+
+    /// @notice A non-canonical `s` (secp256k1n/2 + 1, the first rejected value) fails the delegation softly.
+    function testDelegationFailedWhenSAboveHalfOrder() external {
+        bytes32 guid = bytes32("delegation-s-high");
+        uint256 amount = 4 ether;
+        memecoin.mint(address(staker), amount);
+
+        bytes memory message = _delegationMessage(
+            amount,
+            delegationReceiver(),
+            address(yieldVault),
+            DELEGATEE,
+            DELEGATION_NONCE,
+            _delegationExpiry(),
+            27,
+            bytes32(uint256(0x11)),
+            bytes32(SECP256K1_N_DIV_2 + 1)
+        );
+
+        vm.expectEmit(true, true, true, true);
+        emit IOmnichainMemecoinStaker.OmnichainMemecoinDelegationFailed(
+            guid, address(memecoin), address(yieldVault), delegationReceiver()
+        );
+        vm.expectEmit(true, true, true, true);
+        emit IOmnichainMemecoinStaker.OmnichainMemecoinStakingProcessed(
+            guid, address(memecoin), address(yieldVault), delegationReceiver(), amount
+        );
+        vm.prank(LOCAL_ENDPOINT);
+        staker.lzCompose(address(memecoin), guid, message, address(0), "");
+
+        _assertDelegationSettledOutcome(guid, message, amount, 0);
+    }
+
+    /// @notice A `v` word outside {27, 28} — including boundary values 0 / 26 / 29 and a dirty-high-bit v word —
+    ///         fails the delegation softly before the vault is ever called.
+    function testDelegationFailedWhenVIsOutOfRangeOrDirty() external {
+        uint256 amount = 4 ether;
+        // Four bad-v shapes in one loop: each frame settles its own 4-ether deposit, so the staker must hold 4x.
+        memecoin.mint(address(staker), amount * 4);
+
+        uint256[4] memory badVRaws = [uint256(0), 26, 29, uint256(27) | (1 << 255)];
+        for (uint256 i = 0; i < badVRaws.length; i++) {
+            bytes32 guid = keccak256(abi.encodePacked("delegation-v-", badVRaws[i]));
+            // Hand-packed frame: the v word carries the raw (possibly dirty) value `abi.encode(uint8)` would mask.
+            bytes memory frame = abi.encodePacked(
+                bytes32(uint256(uint160(delegationReceiver()))),
+                bytes32(uint256(uint160(address(yieldVault)))),
+                bytes32(uint256(uint160(DELEGATEE))),
+                bytes32(DELEGATION_NONCE),
+                bytes32(_delegationExpiry()),
+                bytes32(badVRaws[i]),
+                bytes32(uint256(0x11)),
+                bytes32(uint256(0x22))
+            );
+            bytes memory message = OFTComposeMsgCodec.encode(
+                1, 101, amount, abi.encodePacked(OFTComposeMsgCodec.addressToBytes32(delegationReceiver()), frame)
+            );
+
+            vm.expectEmit(true, true, true, true);
+            emit IOmnichainMemecoinStaker.OmnichainMemecoinDelegationFailed(
+                guid, address(memecoin), address(yieldVault), delegationReceiver()
+            );
+            vm.expectEmit(true, true, true, true);
+            emit IOmnichainMemecoinStaker.OmnichainMemecoinStakingProcessed(
+                guid, address(memecoin), address(yieldVault), delegationReceiver(), amount
+            );
+            vm.prank(LOCAL_ENDPOINT);
+            staker.lzCompose(address(memecoin), guid, message, address(0), "");
+
+            _assertDelegationSettledOutcome(guid, message, amount, 0, amount * (i + 1));
+        }
+    }
+
+    /// @notice A dirty-high-bit delegatee word (would truncate into a forged target) fails the delegation softly
+    ///         before the vault is called.
+    function testDelegationFailedWhenDelegateeWordDirty() external {
+        bytes32 guid = bytes32("delegation-delegatee-dirty");
+        uint256 amount = 4 ether;
+        memecoin.mint(address(staker), amount);
+
+        bytes memory frame = abi.encodePacked(
+            bytes32(uint256(uint160(delegationReceiver()))),
+            bytes32(uint256(uint160(address(yieldVault)))),
+            bytes32(uint256(uint160(DELEGATEE)) | (1 << 200)), // dirty high bits
+            bytes32(DELEGATION_NONCE),
+            bytes32(_delegationExpiry()),
+            bytes32(uint256(27)),
+            bytes32(uint256(0x11)),
+            bytes32(uint256(0x22))
+        );
+        bytes memory message = OFTComposeMsgCodec.encode(
+            1, 101, amount, abi.encodePacked(OFTComposeMsgCodec.addressToBytes32(delegationReceiver()), frame)
+        );
+
+        vm.expectEmit(true, true, true, true);
+        emit IOmnichainMemecoinStaker.OmnichainMemecoinDelegationFailed(
+            guid, address(memecoin), address(yieldVault), delegationReceiver()
+        );
+        vm.expectEmit(true, true, true, true);
+        emit IOmnichainMemecoinStaker.OmnichainMemecoinStakingProcessed(
+            guid, address(memecoin), address(yieldVault), delegationReceiver(), amount
+        );
+        vm.prank(LOCAL_ENDPOINT);
+        staker.lzCompose(address(memecoin), guid, message, address(0), "");
+
+        _assertDelegationSettledOutcome(guid, message, amount, 0);
+    }
+
+    /// @notice A vault whose `delegateBySig` reverts must fail the delegation softly: the bounded call's catch
+    ///         absorbs the revert and the settled deposit stays intact (the vault's counter increment rolls back
+    ///         with its own revert, so the observed call count stays 0).
+    function testDelegationFailedWhenVaultDelegateBySigReverts() external {
+        bytes32 guid = bytes32("delegation-vault-revert");
+        uint256 amount = 4 ether;
+        memecoin.mint(address(staker), amount);
+
+        bytes memory message = _validDelegationMessage(amount);
+        yieldVault.setDelegateBySigRevert(true);
+
+        vm.expectEmit(true, true, true, true);
+        emit IOmnichainMemecoinStaker.OmnichainMemecoinDelegationFailed(
+            guid, address(memecoin), address(yieldVault), delegationReceiver()
+        );
+        vm.expectEmit(true, true, true, true);
+        emit IOmnichainMemecoinStaker.OmnichainMemecoinStakingProcessed(
+            guid, address(memecoin), address(yieldVault), delegationReceiver(), amount
+        );
+        vm.prank(LOCAL_ENDPOINT);
+        staker.lzCompose(address(memecoin), guid, message, address(0), "");
+
+        _assertDelegationSettledOutcome(guid, message, amount, 0);
+    }
+
+    /// @notice A vault whose `delegateBySig` burns far more gas than the staker's `DELEGATION_GAS_CAP` allowance
+    ///         OOGs inside the bounded call: the 63/64 forwarding rule guarantees the catch fires, the compose
+    ///         settles, and the failure is reported by event — never a compose revert.
+    function testDelegationFailedWhenVaultDelegateBySigOOGs() external {
+        bytes32 guid = bytes32("delegation-vault-oog");
+        uint256 amount = 4 ether;
+        memecoin.mint(address(staker), amount);
+
+        bytes memory message = _validDelegationMessage(amount);
+        // Far beyond the cap the staker forwards (63/64 leaves the callee at most its allowance).
+        yieldVault.setDelegateBySigBurnGas(staker.DELEGATION_GAS_CAP() * 10);
+
+        vm.expectEmit(true, true, true, true);
+        emit IOmnichainMemecoinStaker.OmnichainMemecoinDelegationFailed(
+            guid, address(memecoin), address(yieldVault), delegationReceiver()
+        );
+        vm.expectEmit(true, true, true, true);
+        emit IOmnichainMemecoinStaker.OmnichainMemecoinStakingProcessed(
+            guid, address(memecoin), address(yieldVault), delegationReceiver(), amount
+        );
+        vm.prank(LOCAL_ENDPOINT);
+        staker.lzCompose(address(memecoin), guid, message, address(0), "");
+
+        _assertDelegationSettledOutcome(guid, message, amount, 0);
+    }
+
+    /// @notice A vault whose `DOMAIN_SEPARATOR()` reverts must fail the delegation softly — the domain read is part
+    ///         of the fail-soft segment and the vault is never reached with a delegation call.
+    function testDelegationFailedWhenDomainSeparatorReverts() external {
+        bytes32 guid = bytes32("delegation-ds-revert");
+        uint256 amount = 4 ether;
+        memecoin.mint(address(staker), amount);
+
+        bytes memory message = _validDelegationMessage(amount);
+        yieldVault.setDomainSeparatorRevert(true);
+
+        vm.expectEmit(true, true, true, true);
+        emit IOmnichainMemecoinStaker.OmnichainMemecoinDelegationFailed(
+            guid, address(memecoin), address(yieldVault), delegationReceiver()
+        );
+        vm.expectEmit(true, true, true, true);
+        emit IOmnichainMemecoinStaker.OmnichainMemecoinStakingProcessed(
+            guid, address(memecoin), address(yieldVault), delegationReceiver(), amount
+        );
+        vm.prank(LOCAL_ENDPOINT);
+        staker.lzCompose(address(memecoin), guid, message, address(0), "");
+
+        _assertDelegationSettledOutcome(guid, message, amount, 0);
+    }
+
+    /// @notice A hostile vault whose `DOMAIN_SEPARATOR()` succeeds but returns EMPTY data must also fail the
+    ///         delegation softly. A typed `try ... returns (bytes32)` would not catch the resulting decode error and
+    ///         the whole `lzCompose` would revert, rolling back the settled deposit and pinning the queue; the
+    ///         low-level read with an explicit returndata-length guard is what keeps this class fail-soft.
+    function testDelegationFailedWhenDomainSeparatorReturnsNoData() external {
+        bytes32 guid = bytes32("delegation-ds-empty");
+        uint256 amount = 4 ether;
+        memecoin.mint(address(staker), amount);
+
+        bytes memory message = _validDelegationMessage(amount);
+        yieldVault.setDomainSeparatorMalformed(true);
+
+        vm.expectEmit(true, true, true, true);
+        emit IOmnichainMemecoinStaker.OmnichainMemecoinDelegationFailed(
+            guid, address(memecoin), address(yieldVault), delegationReceiver()
+        );
+        vm.expectEmit(true, true, true, true);
+        emit IOmnichainMemecoinStaker.OmnichainMemecoinStakingProcessed(
+            guid, address(memecoin), address(yieldVault), delegationReceiver(), amount
+        );
+        vm.prank(LOCAL_ENDPOINT);
+        staker.lzCompose(address(memecoin), guid, message, address(0), "");
+
+        _assertDelegationSettledOutcome(guid, message, amount, 0);
+    }
+
+    /// @notice Forged frame: the deployed vault + a receiver word naming the victim + the attacker's own signature.
+    ///         The victim still receives the shares (the deposit is receiver-anchored), no delegation happens, and
+    ///         the frame resolves with `DelegationFailed` — the signature anchoring (recovered signer == receiver)
+    ///         is what blocks the attacker from delegating the victim's voting power.
+    function testForgedFrameDepositsToVictimWithoutDelegating() external {
+        bytes32 guid = bytes32("delegation-forged");
+        uint256 amount = 4 ether;
+        address victim = address(0x21CE);
+        memecoin.mint(address(staker), amount);
+
+        // The attacker signs with their own key over the standard Delegation struct; the frame names the victim.
+        bytes32 digest = _delegationDigest(address(yieldVault), DELEGATEE, DELEGATION_NONCE, _delegationExpiry());
+        (uint8 v, bytes32 r, bytes32 s) = vm.sign(ATTACKER_PK, digest);
+        bytes memory message = _delegationMessage(
+            amount, victim, address(yieldVault), DELEGATEE, DELEGATION_NONCE, _delegationExpiry(), v, r, s
+        );
+
+        vm.expectEmit(true, true, true, true);
+        emit IOmnichainMemecoinStaker.OmnichainMemecoinDelegationFailed(
+            guid, address(memecoin), address(yieldVault), victim
+        );
+        vm.expectEmit(true, true, true, true);
+        emit IOmnichainMemecoinStaker.OmnichainMemecoinStakingProcessed(
+            guid, address(memecoin), address(yieldVault), victim, amount
+        );
+        vm.prank(LOCAL_ENDPOINT);
+        staker.lzCompose(address(memecoin), guid, message, address(0), "");
+
+        // The victim received the shares (deposit anchored to the frame's receiver), nothing delegated.
+        assertEq(yieldVault.lastDepositReceiver(), victim, "shares minted to the frame's receiver");
+        assertEq(yieldVault.delegateBySigCalls(), 0, "no delegation for a third-party signature");
+        assertEq(uint256(staker.composeStates(address(memecoin), guid)), uint256(IComposeState.ComposeState.Settled));
+    }
+
+    /// @notice A 256-byte frame whose vault word names an undeployed address takes the existing bare-token fallback
+    ///         and reports the delegation segment as failed with `yieldVault = address(0)`.
+    function testDelegationFrameWithAbsentVaultReleasesAndEmitsFailed() external {
+        bytes32 guid = bytes32("delegation-no-vault");
+        uint256 amount = 4 ether;
+        memecoin.mint(address(staker), amount);
+
+        bytes memory message = _delegationMessage(
+            amount,
+            delegationReceiver(),
+            address(0x1234),
+            DELEGATEE,
+            DELEGATION_NONCE,
+            _delegationExpiry(),
+            27,
+            bytes32(uint256(0x11)),
+            bytes32(uint256(0x22))
+        );
+
+        vm.expectEmit(true, true, true, true);
+        emit IOmnichainMemecoinStaker.OmnichainMemecoinDelegationFailed(
+            guid, address(memecoin), address(0), delegationReceiver()
+        );
+        vm.expectEmit(true, true, true, true);
+        emit IOmnichainMemecoinStaker.OmnichainMemecoinStakingProcessed(
+            guid, address(memecoin), address(0x1234), delegationReceiver(), amount
+        );
+        vm.prank(LOCAL_ENDPOINT);
+        staker.lzCompose(address(memecoin), guid, message, address(0), "");
+
+        // Fallback release to the receiver, no vault interaction, slot terminal.
+        assertEq(memecoin.balanceOf(delegationReceiver()), amount);
+        assertEq(uint256(staker.composeStates(address(memecoin), guid)), uint256(IComposeState.ComposeState.Settled));
+    }
+
+    /// @notice On a 256-byte frame the two shared words keep their exact 64-byte-frame clean-bit rules: a dirty
+    ///         receiver word is consumed with `ComposeRejected` (no delegation call, no delegation events, no
+    ///         deposit); a dirty vault word is treated as vault-absent (bare release + `DelegationFailed` with
+    ///         yieldVault = 0).
+    function testDelegationFrameSharedWordRules() external {
+        uint256 amount = 3 ether;
+        memecoin.mint(address(staker), amount * 2);
+
+        // Dirty receiver word: consumed, funds stay in staker custody, no delegation attempt.
+        bytes32 rejectedGuid = bytes32("delegation-dirty-receiver");
+        bytes memory frame = abi.encodePacked(
+            bytes32(uint256(uint160(delegationReceiver())) | (1 << 160)),
+            bytes32(uint256(uint160(address(yieldVault)))),
+            bytes32(uint256(uint160(DELEGATEE))),
+            bytes32(DELEGATION_NONCE),
+            bytes32(_delegationExpiry()),
+            bytes32(uint256(27)),
+            bytes32(uint256(0x11)),
+            bytes32(uint256(0x22))
+        );
+        bytes memory rejectedMessage = OFTComposeMsgCodec.encode(
+            1, 101, amount, abi.encodePacked(OFTComposeMsgCodec.addressToBytes32(delegationReceiver()), frame)
+        );
+        vm.expectEmit(true, true, true, true);
+        emit IComposeState.ComposeRejected(rejectedGuid, address(memecoin), amount);
+        vm.prank(LOCAL_ENDPOINT);
+        staker.lzCompose(address(memecoin), rejectedGuid, rejectedMessage, address(0), "");
+        assertEq(
+            uint256(staker.composeStates(address(memecoin), rejectedGuid)), uint256(IComposeState.ComposeState.Settled)
+        );
+        assertEq(memecoin.balanceOf(address(staker)), amount * 2, "consumed without settlement: funds stay in custody");
+        assertEq(yieldVault.delegateBySigCalls(), 0);
+        assertEq(yieldVault.lastDepositAmount(), 0, "no deposit for a rejected frame");
+
+        // Dirty vault word: vault-absent fallback + DelegationFailed(yieldVault = address(0)).
+        bytes32 dirtyVaultGuid = bytes32("delegation-dirty-vault");
+        bytes memory frame2 = abi.encodePacked(
+            bytes32(uint256(uint160(delegationReceiver()))),
+            bytes32(uint256(uint160(address(yieldVault))) | (1 << 200)),
+            bytes32(uint256(uint160(DELEGATEE))),
+            bytes32(DELEGATION_NONCE),
+            bytes32(_delegationExpiry()),
+            bytes32(uint256(27)),
+            bytes32(uint256(0x11)),
+            bytes32(uint256(0x22))
+        );
+        bytes memory dirtyVaultMessage = OFTComposeMsgCodec.encode(
+            1, 101, amount, abi.encodePacked(OFTComposeMsgCodec.addressToBytes32(delegationReceiver()), frame2)
+        );
+        vm.expectEmit(true, true, true, true);
+        emit IOmnichainMemecoinStaker.OmnichainMemecoinDelegationFailed(
+            dirtyVaultGuid, address(memecoin), address(0), delegationReceiver()
+        );
+        vm.expectEmit(true, true, true, true);
+        emit IOmnichainMemecoinStaker.OmnichainMemecoinStakingProcessed(
+            dirtyVaultGuid, address(memecoin), address(0), delegationReceiver(), amount
+        );
+        vm.prank(LOCAL_ENDPOINT);
+        staker.lzCompose(address(memecoin), dirtyVaultGuid, dirtyVaultMessage, address(0), "");
+        assertEq(memecoin.balanceOf(delegationReceiver()), amount, "bare release to the receiver");
+        assertEq(yieldVault.delegateBySigCalls(), 0);
+    }
+
+    /// @notice Only the two documented inner lengths (64 legacy, 256 delegation) are valid: 65 / 255 / 257 byte
+    ///         inner payloads revert `MalformedComposeMsg` and the CEI Settled write rolls back (slot stays None).
+    function test_RevertWhen_InnerFrameLengthIsNot64Or256() external {
+        uint256 amount = 1 ether;
+        memecoin.mint(address(staker), amount);
+
+        // Inner lengths around the two valid sizes: 65 (one byte short of legacy), 255 (one byte short of a
+        // delegation frame), 257 (one byte long). The length guard runs before any word is read, so a zero-filled
+        // payload of the exact length is sufficient. `OFTComposeMsgCodec.encode` prepends the 44-byte header and the
+        // 32-byte composeFrom word, so the encode payload is `32 + innerLength`.
+        uint256[3] memory innerLengths = [uint256(65), 255, 257];
+        for (uint256 i = 0; i < innerLengths.length; i++) {
+            bytes32 guid = keccak256(abi.encodePacked("bad-length-", innerLengths[i]));
+            bytes memory message =
+                OFTComposeMsgCodec.encode(1, 101, amount, abi.encodePacked(bytes32(0), new bytes(innerLengths[i])));
+            assertEq(message.length - 76, innerLengths[i], "fixture: inner length");
+
+            vm.prank(LOCAL_ENDPOINT);
+            vm.expectRevert(IComposeState.MalformedComposeMsg.selector);
+            staker.lzCompose(address(memecoin), guid, message, address(0), "");
+
+            assertEq(uint256(staker.composeStates(address(memecoin), guid)), uint256(IComposeState.ComposeState.None));
+        }
+    }
+
+    /// @notice A resolved delegation guid cannot be re-composed (`AlreadyResolved`), and after a beneficiary release
+    ///         a late endpoint re-delivery of the same delegation frame is absorbed as a released no-op (existing
+    ///         single-resolution semantics hold for delegation frames too).
+    function testDelegationFrameSingleResolutionAndLateDeliveryNoOp() external {
+        bytes32 guid = bytes32("delegation-replay");
+        uint256 amount = 3 ether;
+        memecoin.mint(address(staker), amount);
+
+        bytes memory message = _validDelegationMessage(amount);
+        vm.prank(LOCAL_ENDPOINT);
+        staker.lzCompose(address(memecoin), guid, message, address(0), "");
+        assertEq(uint256(staker.composeStates(address(memecoin), guid)), uint256(IComposeState.ComposeState.Settled));
+
+        vm.prank(LOCAL_ENDPOINT);
+        vm.expectRevert(IOmnichainMemecoinStaker.AlreadyResolved.selector);
+        staker.lzCompose(address(memecoin), guid, message, address(0), "");
+
+        // Release path: the beneficiary settles a stuck delegation frame first, then a late endpoint delivery of
+        // the same frame is absorbed as a no-op — no second payout, slot stays Released.
+        bytes32 releasedGuid = bytes32("delegation-released");
+        memecoin.mint(address(staker), amount);
+        bytes memory message2 = _validDelegationMessage(amount);
+        endpoint.setQueue(address(memecoin), address(staker), releasedGuid, 0, keccak256(message2));
+        vm.prank(delegationReceiver());
+        staker.settlePendingCompose(address(memecoin), releasedGuid, message2);
+        uint256 receiverBalanceAfterRelease = memecoin.balanceOf(delegationReceiver());
+
+        // The release path already consumed the queue entry via setQueue (same guid): a late endpoint delivery is
+        // modelled by calling lzCompose directly, which must observe `Released` and absorb the message as a no-op.
+        vm.prank(address(memecoin));
+        endpoint.lzCompose(address(memecoin), address(staker), releasedGuid, 0, message2, "");
+
+        assertEq(
+            uint256(staker.composeStates(address(memecoin), releasedGuid)), uint256(IComposeState.ComposeState.Released)
+        );
+        assertEq(memecoin.balanceOf(delegationReceiver()), receiverBalanceAfterRelease, "late delivery moved nothing");
+    }
+}
+
+/// @title OmnichainMemecoinStakerDelegationRealVaultTest
+/// @notice Delegation-frame integration against the REAL `MemecoinYieldVault` (clone), mirroring the gas benchmark's
+///         fixtures. The digest is built from `vault.eip712Domain()` (name/version/chainId/verifyingContract) — not
+///         from a `DOMAIN_SEPARATOR()` read — so the suite pins the frontend contract: a signature constructed the
+///         way the documented domain metadata describes verifies identically on-chain.
+contract OmnichainMemecoinStakerDelegationRealVaultTest is ComposerEndpointFixture {
+    OmnichainMemecoinStakerUpgradeable internal staker;
+    Memecoin internal memecoin;
+    MemecoinYieldVault internal vault;
+
+    address internal constant DELEGATEE = address(0xDADA);
+    uint256 internal constant RECEIVER_PK = uint256(keccak256("real-vault-receiver-key"));
+    uint256 internal constant ATTACKER_PK = uint256(keccak256("real-vault-attacker-key"));
+    uint256 internal constant DELEGATION_AMOUNT = 10 ether;
+
+    /// @notice The frame receiver, derived from `RECEIVER_PK` so it can produce its own signatures.
+    address internal receiver;
+
+    function setUp() external {
+        staker = _deployStaker(address(this), LOCAL_ENDPOINT);
+
+        // The memecoin OFT constructor binds the LayerZero endpoint; etch the composer mock onto LOCAL_ENDPOINT
+        // first so that binding resolves (same fixture step the gas benchmark performs).
+        _etchComposer();
+
+        Memecoin memecoinImpl = new Memecoin(LOCAL_ENDPOINT);
+        memecoin = Memecoin(Clones.clone(address(memecoinImpl)));
+        memecoin.initialize("Memecoin", "MEME", address(this), address(this));
+
+        MemecoinYieldVault vaultImpl = new MemecoinYieldVault();
+        vault = MemecoinYieldVault(Clones.clone(address(vaultImpl)));
+        // V = 1e18 virtual buffer (V > 0 required); shares mint 1:1 at the genesis rate.
+        vault.initialize("Verse 1 Vault", "vMEME", address(memecoin), 1e18);
+
+        receiver = vm.addr(RECEIVER_PK);
+    }
+
+    /// @notice The vault's EIP-712 domain separator rebuilt from the ERC-5267 metadata (`eip712Domain`), exercising
+    ///         the documented frontend construction path instead of trusting a live `DOMAIN_SEPARATOR()` return.
+    function _vaultDomainSeparator() internal view returns (bytes32) {
+        (, string memory name, string memory version, uint256 chainId, address verifyingContract,,) =
+            vault.eip712Domain();
+        return keccak256(
+            abi.encode(
+                keccak256("EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)"),
+                keccak256(bytes(name)),
+                keccak256(bytes(version)),
+                chainId,
+                verifyingContract
+            )
+        );
+    }
+
+    /// @notice The EIP-712 digest for the vault's `Delegation(address,uint256,uint256)` struct at (nonce, expiry).
+    function _delegationDigest(uint256 nonce, uint256 expiry) internal view returns (bytes32) {
+        bytes32 structHash = keccak256(
+            abi.encode(
+                keccak256("Delegation(address delegatee,uint256 nonce,uint256 expiry)"), DELEGATEE, nonce, expiry
+            )
+        );
+        return keccak256(abi.encodePacked("\x19\x01", _vaultDomainSeparator(), structHash));
+    }
+
+    /// @notice A full 256-byte delegation frame naming the receiver, signed by `signerPk` over the vault domain.
+    function _delegationMessage(uint256 nonce, uint256 expiry, uint256 signerPk)
+        internal
+        view
+        returns (bytes memory message, uint8 v, bytes32 r, bytes32 s)
+    {
+        (v, r, s) = vm.sign(signerPk, _delegationDigest(nonce, expiry));
+        bytes memory frame = abi.encode(receiver, address(vault), DELEGATEE, nonce, expiry, v, r, s);
+        message = OFTComposeMsgCodec.encode(
+            1, 101, DELEGATION_AMOUNT, abi.encodePacked(OFTComposeMsgCodec.addressToBytes32(receiver), frame)
+        );
+    }
+
+    /// @notice A valid receiver-signed frame on the real vault: the delegation lands (delegates/getVotes/nonces all
+    ///         move exactly as a direct `delegateBySig` would), shares are minted to the receiver, and the delegated
+    ///         votes equal the receiver's asset-denominated voting units at the genesis rate. Event order:
+    ///         `OmnichainMemecoinDelegated` strictly before `OmnichainMemecoinStakingProcessed`.
+    function testRealVaultDelegationFrameDelegatesAndActivatesVotes() external {
+        memecoin.mint(address(staker), DELEGATION_AMOUNT);
+        uint256 expiry = block.timestamp + 1 hours;
+        (bytes memory message,,,) = _delegationMessage(0, expiry, RECEIVER_PK);
+        bytes32 guid = bytes32("real-delegation-happy");
+
+        vm.expectEmit(true, true, true, true);
+        emit IOmnichainMemecoinStaker.OmnichainMemecoinDelegated(
+            guid, address(memecoin), address(vault), receiver, DELEGATEE
+        );
+        vm.expectEmit(true, true, true, true);
+        emit IOmnichainMemecoinStaker.OmnichainMemecoinStakingProcessed(
+            guid, address(memecoin), address(vault), receiver, DELEGATION_AMOUNT
+        );
+        vm.prank(LOCAL_ENDPOINT);
+        staker.lzCompose(address(memecoin), guid, message, address(0), "");
+
+        assertEq(vault.balanceOf(receiver), DELEGATION_AMOUNT, "shares minted to the frame receiver");
+        assertEq(vault.delegates(receiver), DELEGATEE, "receiver delegated to the frame delegatee");
+        assertGt(vault.getVotes(DELEGATEE), 0, "voting power activated");
+        assertEq(
+            vault.getVotes(DELEGATEE), vault.balanceOf(receiver), "votes are asset-denominated at the genesis rate"
+        );
+        assertEq(vault.nonces(receiver), 1, "the frame's nonce (0) was consumed");
+    }
+
+    /// @notice An already-expired-at-execution signature fails the delegation softly: the real vault's
+    ///         `VotesExpiredSignature` revert lands in the bounded call's catch, the shares are still minted, and no
+    ///         delegation happened.
+    /// @dev The real vault accepts an expiry equal to the current timestamp (its check reverts only when
+    ///      `block.timestamp > expiry`), so the fail-soft expiry boundary here is strictly-past expiry; the
+    ///      inclusive boundary is pinned separately below.
+    function testRealVaultDelegationFrameExpiredAtExecutionFailsSoftly() external {
+        memecoin.mint(address(staker), DELEGATION_AMOUNT);
+        uint256 expiry = block.timestamp - 1;
+        (bytes memory message,,,) = _delegationMessage(0, expiry, RECEIVER_PK);
+        bytes32 guid = bytes32("real-delegation-expired");
+
+        vm.expectEmit(true, true, true, true);
+        emit IOmnichainMemecoinStaker.OmnichainMemecoinDelegationFailed(
+            guid, address(memecoin), address(vault), receiver
+        );
+        vm.expectEmit(true, true, true, true);
+        emit IOmnichainMemecoinStaker.OmnichainMemecoinStakingProcessed(
+            guid, address(memecoin), address(vault), receiver, DELEGATION_AMOUNT
+        );
+        vm.prank(LOCAL_ENDPOINT);
+        staker.lzCompose(address(memecoin), guid, message, address(0), "");
+
+        assertGt(vault.balanceOf(receiver), 0, "shares minted despite the expired delegation");
+        assertEq(vault.delegates(receiver), address(0), "no delegation recorded");
+        assertEq(vault.nonces(receiver), 0, "the failed call consumed no nonce");
+    }
+
+    /// @notice Boundary pin: an expiry equal to the current block timestamp is still accepted by the real vault
+    ///         (`block.timestamp > expiry` is the only revert condition), so the delegation succeeds — the
+    ///         governance-chain expiry boundary is inclusive, unlike the source-chain entry's strict-future gate.
+    function testRealVaultDelegationFrameExpiryBoundaryIsInclusiveOnVault() external {
+        memecoin.mint(address(staker), DELEGATION_AMOUNT);
+        uint256 expiry = block.timestamp;
+        (bytes memory message,,,) = _delegationMessage(0, expiry, RECEIVER_PK);
+        bytes32 guid = bytes32("real-delegation-expiry-boundary");
+
+        vm.expectEmit(true, true, true, true);
+        emit IOmnichainMemecoinStaker.OmnichainMemecoinDelegated(
+            guid, address(memecoin), address(vault), receiver, DELEGATEE
+        );
+        vm.prank(LOCAL_ENDPOINT);
+        staker.lzCompose(address(memecoin), guid, message, address(0), "");
+
+        assertEq(vault.delegates(receiver), DELEGATEE, "boundary-expiry delegation executed");
+    }
+
+    /// @notice A nonce already consumed out-of-band (direct `delegateBySig` with the same signature) fails the
+    ///     delegation softly: the vault's nonce check reverts inside the bounded call, shares still mint.
+    function testRealVaultDelegationFrameWithConsumedNonceFailsSoftly() external {
+        memecoin.mint(address(staker), DELEGATION_AMOUNT);
+        uint256 expiry = block.timestamp + 1 hours;
+        (bytes memory message, uint8 v, bytes32 r, bytes32 s) = _delegationMessage(0, expiry, RECEIVER_PK);
+        bytes32 guid = bytes32("real-delegation-nonce-used");
+
+        // Consume nonce 0 out-of-band with the identical signature.
+        vault.delegateBySig(DELEGATEE, 0, expiry, v, r, s);
+        assertEq(vault.nonces(receiver), 1, "fixture: nonce consumed");
+
+        vm.expectEmit(true, true, true, true);
+        emit IOmnichainMemecoinStaker.OmnichainMemecoinDelegationFailed(
+            guid, address(memecoin), address(vault), receiver
+        );
+        vm.expectEmit(true, true, true, true);
+        emit IOmnichainMemecoinStaker.OmnichainMemecoinStakingProcessed(
+            guid, address(memecoin), address(vault), receiver, DELEGATION_AMOUNT
+        );
+        vm.prank(LOCAL_ENDPOINT);
+        staker.lzCompose(address(memecoin), guid, message, address(0), "");
+
+        assertGt(vault.balanceOf(receiver), 0, "shares minted despite the used nonce");
+        assertEq(vault.delegates(receiver), DELEGATEE, "delegation state comes from the out-of-band call only");
+    }
+
+    /// @notice A third-party signature over a frame naming the real vault and a victim receiver: shares mint to the
+    ///     victim, the delegation fails softly (recovered signer != receiver), no votes move.
+    function testRealVaultDelegationFrameThirdPartySignatureFailsSoftly() external {
+        memecoin.mint(address(staker), DELEGATION_AMOUNT);
+        uint256 expiry = block.timestamp + 1 hours;
+        // Signed by the attacker, but the frame's receiver word names the victim receiver.
+        bytes32 digest = _delegationDigest(0, expiry);
+        (uint8 v, bytes32 r, bytes32 s) = vm.sign(ATTACKER_PK, digest);
+        bytes memory frame = abi.encode(receiver, address(vault), DELEGATEE, uint256(0), expiry, v, r, s);
+        bytes memory message = OFTComposeMsgCodec.encode(
+            1, 101, DELEGATION_AMOUNT, abi.encodePacked(OFTComposeMsgCodec.addressToBytes32(receiver), frame)
+        );
+        bytes32 guid = bytes32("real-delegation-third-party");
+
+        vm.expectEmit(true, true, true, true);
+        emit IOmnichainMemecoinStaker.OmnichainMemecoinDelegationFailed(
+            guid, address(memecoin), address(vault), receiver
+        );
+        vm.expectEmit(true, true, true, true);
+        emit IOmnichainMemecoinStaker.OmnichainMemecoinStakingProcessed(
+            guid, address(memecoin), address(vault), receiver, DELEGATION_AMOUNT
+        );
+        vm.prank(LOCAL_ENDPOINT);
+        staker.lzCompose(address(memecoin), guid, message, address(0), "");
+
+        assertGt(vault.balanceOf(receiver), 0, "shares minted to the frame receiver");
+        assertEq(vault.delegates(receiver), address(0), "no delegation for a third-party signature");
+        assertEq(vault.nonces(receiver), 0, "no nonce consumed");
     }
 }

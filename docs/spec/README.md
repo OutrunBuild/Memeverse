@@ -118,6 +118,8 @@
 | INV-26 资产计价投票 checkpoint 三 trace 配对 | [invariants.md](invariants.md) | 三条 trace 任意历史 timepoint 配对一致 |
 | INV-27 GenesisCredit 暂停开关不变量 | [invariants.md](invariants.md) | owner-only pause/unpause 全挡 ERC20 状态变更（transfer/claim/burn/OFT），错误事件复用 OZ Pausable |
 | INV-28 主池 memecoin 供给侧上限 | [invariants.md](invariants.md) | bootstrap 供给上限 + 唯一净增铸入口 → 主池 uAsset 腿结构性下限，settle 覆盖率不被市场交易推破 |
+| INV-31 跨链 staking 委托失败不回滚、不阻塞质押结算 | [invariants.md](invariants.md) | 委托失败 fail-soft，质押结算终态不变 `[代码已证]` |
+| INV-32 staker 仅以帧内 receiver 自己签名的授权提交委托 | [invariants.md](invariants.md) | 签名者 == receiver 才 `delegateBySig` `[代码已证]` |
 
 ### 2.3 权限边界
 
@@ -152,6 +154,7 @@
 | exact fee（精确费用） | [INV-06](invariants.md) | msg.value 精确匹配报价 |
 | compose replay 防护 | [INV-10](invariants.md) | OFT compose 回调 replay 防护 |
 | LayerZero OApp/OFT 集成边界 | [layerzero-oapp-oft.md §4](interoperation/layerzero-oapp-oft.md) | OApp/OFT 集成边界 |
+| 跨链 staking 委托 compose 帧 | [layerzero-oapp-oft.md §3.6](interoperation/layerzero-oapp-oft.md) | 64/256 字节帧格式、源链 fail-fast、治理链 fail-soft 委托 `[代码已证]` |
 
 ### 2.7 governance custody
 

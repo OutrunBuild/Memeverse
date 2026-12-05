@@ -67,7 +67,7 @@ OFT 遵循官方 LayerZero OFTCore 语义：`_lzReceive` mint 即终态 + `endpo
  - 异链治理：调用 `IOFT.send(...)` 远程发送，目标链由 LayerZero endpoint 调用 `YieldDispatcherUpgradeable.lzCompose(...)`
 - Memecoin staking：
  - 本链治理：直接 deposit 到 yieldVault
- - 异链治理：OFT 发送到 `OmnichainMemecoinStakerUpgradeable`，compose 后 deposit/transfer
+ - 异链治理：OFT 发送到 `OmnichainMemecoinStakerUpgradeable`，compose 后 deposit/transfer（带委托的 256 字节帧 `[代码已证]`，见 §3.6）
 
 `[代码已证]`
 
@@ -94,6 +94,44 @@ OFT 遵循官方 LayerZero OFTCore 语义：`_lzReceive` mint 即终态 + `endpo
 - 管理面分叉：`GenesisCredit` 的 pause 为全挡——paused 时源端 `lib/devtools/packages/oft-evm/contracts/OFT.sol::_debit` burn 与目的端 `lib/devtools/packages/oft-evm/contracts/OFT.sol::_credit` mint 双向 revert（OZ `ERC20Pausable._update` 是 `_transfer`/`_mint`/`_burn` 公共 `_update` 收口上的 `whenNotPaused` 门，`GenesisCredit.sol::_update` 经 `super` 派发到它），即桥接双向皆停；owner 由 `GenesisCredit.sol` 构造器显式 `Ownable(delegate_)` 注入（plain 合约、无 initialize），与仓内栈 token initialize 时 owner == launcher 的形态不同。
 
 `[代码已证]`
+
+### 3.6 跨链 staking 委托 compose 帧（staking delegation）
+
+背景：远端 staking 的 compose 帧现仅 `abi.encode(receiver, yieldVault)`（64 字节），治理链 staker 只完成 vault deposit，铸造份额不带委托——vault 份额票权为 opt-in，`delegate` 仅持有人本人可激活。vault 已实现 `OutrunVotesInit.sol::delegateBySig(delegatee, nonce, expiry, v, r, s)`（EIP-712 `Delegation(address delegatee,uint256 nonce,uint256 expiry)`，ECDSA，nonce 与 permit 共享）。本节为该委托设计的唯一权威（canonical home）；摘要与运维视图见 [interoperation-details.md §4](interoperation-details.md) 与 [operations.md §3.5/§3.13.1/§3.13.2](../../operations.md)，引用不重述。
+
+**帧格式**（治理链 `lzCompose` 接受的内层 payload，即 76 字节 OFT compose header 之后的部分）：
+
+| 内层长度 | 布局 | 语义 |
+| --- | --- | --- |
+| 64 字节（legacy） | `abi.encode(receiver, yieldVault)` | 既有帧，无委托，行为不变 |
+| 256 字节（委托帧） | `abi.encode(receiver, yieldVault, delegatee, nonce, expiry, v, r, s)` | 携带 receiver 已签名的委托授权；固定布局、无动态类型，word 按固定偏移原样读取（偏移相对完整 OFT compose 帧，含 76 字节 header）：receiver `[76:108]`、yieldVault `[108:140]`、delegatee `[140:172]`、nonce `[172:204]`、expiry `[204:236]`、v `[236:268]`、r `[268:300]`、s `[300:332]` |
+
+其余长度仍 revert `MalformedComposeMsg`。`[代码已证]`
+
+**源链入口**（`MemeverseOmnichainInteroperation`）：
+
+- `memecoinStakingWithDelegation(memecoin, receiver, amount, delegatee, nonce, expiry, signature)`（payable）：与 `memecoinStaking` 除 compose 载荷（256 字节委托帧）与 compose gas 预算（下条的独立 `omnichainStakingDelegationGasLimit`）外完全同构的免许可入口——同一路由查找、LayerZero options、exact-fee 规则、零截断 dust 前置守卫、余数同交易退款与 `OmnichainMemecoinStaking` 事件。
+- 源链 fail-fast（先于任何 token 移动）：`signature` 必须 65 字节（`InvalidSignatureLength`）、`v` 必须 27 或 28（`InvalidSignatureV`）、`expiry` 必须大于 `block.timestamp`（`DelegationExpired`），外加既有非零输入检查。
+- 同链路由 revert `DelegationRequiresRemoteRoute`（同链持有人直接对 vault `delegate`，无需签名）。
+- `quoteMemecoinStakingWithDelegation(memecoin, receiver, amount)`：按 256 字节 payload 报价；同链路由与 send 同检查、同样 revert `DelegationRequiresRemoteRoute`（报价只对实际可发起的发送定价）。既有 `memecoinStaking` / `quoteMemecoinStaking` 不变（仍 64 字节帧；quote 同链返回 0 的既有行为不变）。
+- 独立 compose gas 预算：新状态 `uint128 public omnichainStakingDelegationGasLimit` 仅用于委托路径的 compose options；由构造器末位新增参数注入默认值（部署脚本基准常量 `MemeverseScript.s.sol::STAKING_DELEGATION_COMPOSE_GAS_LIMIT`），仅 owner 可经新 `setDelegationGasLimit(uint128)` 调整（必须 > 0，emit `SetDelegationGasLimit`）。既有 `setGasLimits`、`oftReceiveGasLimit` 与 `omnichainStakingGasLimit` 不变，legacy 路径费用不变。`[代码已证]`
+
+**治理链处理**（`OmnichainMemecoinStakerUpgradeable.sol::lzCompose`）：接受内层 64 或 256 字节。256 字节帧的处理顺序：
+
+1. 既有 deposit 落地在前（防御栈不变：CEI 单次解析互斥、精确授权与清零、token↔vault 绑定）。`receiver` 与 `yieldVault` 两个 word 沿用与 64 字节帧完全相同的干净位规则：`receiver` word 高位脏 → `ComposeRejected` 消费并直接返回，不进入委托段、不发任何委托事件；`yieldVault` word 高位脏 → 视同 vault 缺失，走第 5 步的 fallback；两 word 均干净才可能进入委托段，第 3 步的「签名者 == `receiver`」比较使用截断后的干净 `receiver` 地址。
+2. deposit 成功后，staker 先自行校验原始委托 word：`delegatee` word 高 160 位必须为零、`v` word 必须恰为 27 或 28、`s` word 不得超过 `secp256k1n / 2`——任一不满足即不委托。随后 staker 用**不 revert 的恢复原语**自行恢复签名者：OZ `ECDSA.tryRecover`，任何 recover error 与 `address(0)` 结果（如 `r == 0` 或不成立的三元组）一律收敛为「签名者 ≠ `receiver`」。staker 自行验签处不得使用会 revert 的 OZ `ECDSA.recover`——它在预编译返回零地址时 revert `ECDSAInvalidSignature`，会把本应 fail-soft 的无效签名变成整笔 compose 回滚。
+3. 恢复签名者必须等于 `receiver`（digest 由 vault 的 `IERC20Permit.DOMAIN_SEPARATOR()` 与 `Delegation` typehash 构造）——不等则不委托；相等则 `IVotes(yieldVault).delegateBySig(delegatee, nonce, expiry, v, r, s)`，该调用在 try/catch 内、以常量 `DELEGATION_GAS_CAP` 的有界 gas 津贴执行；`delegateBySig` 内部的 OZ `ECDSA.recover`（会 revert）与 expiry / nonce 检查都落在这个 try/catch 之内。`DOMAIN_SEPARATOR()` 的外部读取同样不得让 compose 回滚：包在 try/catch 内，读取失败按委托失败处理。
+4. fail-soft：任何委托失败——签名无效/过期、nonce 已用、签名者 ≠ `receiver`、委托 word 畸形（如 delegatee word 高位脏、v word 非 27/28）、津贴内 OOG——都不回滚、不阻塞已完成的质押结算，emit `OmnichainMemecoinDelegationFailed(bytes32 indexed guid, address indexed memecoin, address yieldVault, address indexed receiver)`；成功 emit `OmnichainMemecoinDelegated(bytes32 indexed guid, address indexed memecoin, address yieldVault, address indexed receiver, address delegatee)`。两事件先于同帧的 `OmnichainMemecoinStakingProcessed` 发出。
+5. vault 缺失（既有 fallback）：与今日一致释放裸币给 receiver、不委托，随后 emit `OmnichainMemecoinDelegationFailed`（`yieldVault` 报 `address(0)`），再 emit `OmnichainMemecoinStakingProcessed`。
+
+`settlePendingCompose` 不变（仍为受益人本人的裸币释放路径）。staker 仅以帧内 receiver 自己签名的授权提交委托——不验签不委托、验签人必须是 receiver。`[代码已证]`
+
+**接口与部署**：
+
+- `IMemeverseOmnichainInteroperation` 新增上述两函数、错误 `InvalidSignatureLength` / `InvalidSignatureV` / `DelegationExpired` / `DelegationRequiresRemoteRoute` 与事件 `SetDelegationGasLimit`；`IOmnichainMemecoinStaker` 新增 `OmnichainMemecoinDelegated` / `OmnichainMemecoinDelegationFailed` 两事件与帧描述；`IMemecoinYieldVault` 不改——staker 经 vault 已实现的 OZ 接口触达既有函数：`IVotes.delegateBySig`（`@openzeppelin/contracts/governance/utils/IVotes.sol`，与 `OutrunVotesInit.sol::delegateBySig` 同签名）与 `IERC20Permit.DOMAIN_SEPARATOR`（`@openzeppelin/contracts/token/ERC20/extensions/IERC20Permit.sol`）。
+- 部署脚本 `MemeverseScript.s.sol` 新增命名常量 `STAKING_DELEGATION_COMPOSE_GAS_LIMIT` 与新构造器实参。interoperation 为构造器部署（非可升级），该行为以新部署代际发布；**升级顺序规则：任何源链发送 256 字节帧之前，治理链 staker 必须先完成升级/重部署**——旧 staker 对非 64 字节帧 revert `MalformedComposeMsg`，消息滞留 endpoint 队列直到受益人经 `settlePendingCompose` 释放。`[代码已证]`
+- staker 侧改动不新增存储槽：`outrun.storage.OmnichainMemecoinStaker` ERC-7201 命名空间的布局不变（`localEndpoint` 与 `composeStates` 两个字段原样），UUPS 升级布局安全；`DELEGATION_GAS_CAP`、`secp256k1n / 2` 与 `Delegation` typehash 均为常量、不占存储。`[代码已证]`
+- 实现位置：`src/interoperation/MemeverseOmnichainInteroperation.sol::memecoinStakingWithDelegation` / `::quoteMemecoinStakingWithDelegation` / `::setDelegationGasLimit` / `::_remoteStake` / `::_buildStakingSendParam`；`src/interoperation/OmnichainMemecoinStakerUpgradeable.sol::lzCompose` / `::_delegateAfterDeposit`；常量 `OmnichainMemecoinStakerUpgradeable.sol::DELEGATION_GAS_CAP`、`MemeverseScript.s.sol::STAKING_DELEGATION_COMPOSE_GAS_LIMIT`。`[代码已证]`
 
 ## 4. 安全与执行约束
 

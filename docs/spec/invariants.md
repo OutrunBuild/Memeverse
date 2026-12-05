@@ -316,6 +316,20 @@ settlementUAsset >= previewPTToUAsset(PT.totalSupply())
 - 价值：确定性必败的注册投递有确定结局（事件 + 退款 + 包清除），可修复失败保留重投救援；用户与运维可按事件与 reason 区分两类失败并据此选择救援动作。
 - 主要真源：[docs/spec/verse/registration-details.md §8/§9](verse/registration-details.md)，[docs/operations.md §3.1/§3.1.1](../operations.md)，[docs/spec/events.md §2.1](events.md)
 
+### INV-31 跨链 staking 委托失败不回滚、不阻塞质押结算 `[代码已证]`
+
+- 约束：治理链 `OmnichainMemecoinStakerUpgradeable.sol::lzCompose` 处理 256 字节委托帧时，委托段（签名者恢复与 `delegateBySig`）的任何失败——签名无效（含 `r == 0` 等恢复结果为零地址）/过期、nonce 已用、恢复签名者 ≠ `receiver`、委托 word 畸形（delegatee word 高位脏、v word 非 27/28、s word 超 `secp256k1n / 2`）、vault `DOMAIN_SEPARATOR()` 读取失败、委托段 gas 津贴（常量 `DELEGATION_GAS_CAP`）内 OOG——都不得 revert 整笔 compose、不得阻塞已完成的 vault deposit（或 vault 缺失 fallback 的裸币释放）：质押结算保持终态（`Settled`）、endpoint 队列收敛，仅 emit `OmnichainMemecoinDelegated` / `OmnichainMemecoinDelegationFailed` 之一；`settlePendingCompose` 语义不变。`[代码已证]`
+- 价值：委托是增值副作用而非结算前置条件——跨链消息活性不因委托失败降级，资金面与委托面解耦。
+- 去重关系：完整处理顺序、帧布局与 fail-soft 机制唯一权威见 [docs/spec/interoperation/layerzero-oapp-oft.md §3.6](interoperation/layerzero-oapp-oft.md)；本条与 INV-25（compose 单次解析互斥）叠加——互斥锁语义不变，本条只约束互斥结算成功之后的委托段行为。
+- 主要锚点：`src/interoperation/OmnichainMemecoinStakerUpgradeable.sol::lzCompose`，`src/interoperation/interfaces/IOmnichainMemecoinStaker.sol`（`OmnichainMemecoinDelegated` / `OmnichainMemecoinDelegationFailed`）
+
+### INV-32 staker 仅以帧内 receiver 自己签名的授权提交委托 `[代码已证]`
+
+- 约束：`OmnichainMemecoinStakerUpgradeable.sol::lzCompose` 只在 EIP-712 恢复签名者等于帧内 `receiver`（digest 由 vault 的 `IERC20Permit.DOMAIN_SEPARATOR()` 与 `Delegation(address,uint256,uint256)` typehash 构造）时才调用 `delegateBySig`；staker 先自行校验原始委托 word（`delegatee` word 高位干净、`v` ∈ {27, 28}、`s` ≤ `secp256k1n / 2`），再以不 revert 的恢复原语（`ECDSA.tryRecover`）恢复签名者——任何 recover error 与 `address(0)` 结果（如 `r == 0`）一律收敛为 `signer != receiver`（不委托、emit `OmnichainMemecoinDelegationFailed`），自行验签处不使用会 revert 的 `ECDSA.recover`。staker 不为任何第三方代持或代发起委托，也不接受非 receiver 签名的授权。`[代码已证]`
+- 价值：跨链帧由免许可 OFT send 构造、帧内地址不可信，「签名者 == receiver」校验把委托去向的决定权唯一锚定在被质押资金的接收人自身。
+- 去重关系：帧格式与源链 fail-fast 唯一权威见 [docs/spec/interoperation/layerzero-oapp-oft.md §3.6](interoperation/layerzero-oapp-oft.md)；与 INV-26 正交——本条约束委托授权来源，INV-26 约束委托之外的 checkpoint 配对一致性（`delegateBySig` 仅写 `_delegateCheckpoints`、不改资产值，不触碰 INV-26 配对面）。
+- 主要锚点：`src/interoperation/OmnichainMemecoinStakerUpgradeable.sol::lzCompose`，`src/common/token/extensions/governance/OutrunVotesInit.sol::delegateBySig`（vault 侧既有实现）
+
 ## 3. 确定性边界
 
 - 高确定性：以上带 `[代码已证]` 标签的不变量有函数级源码锚点；普通动态 Swap 的 INV-22 锚点为 `OrdinarySwapMath`、`SwapFacet`、`DynamicFeeFacet`、Lens bridge 与相应测试。其余 `[目标规范]` 条目须待对应源码和测试落地后再升级证据标签。

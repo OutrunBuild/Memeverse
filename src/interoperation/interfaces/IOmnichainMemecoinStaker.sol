@@ -10,6 +10,32 @@ interface IOmnichainMemecoinStaker is IComposeState, ILayerZeroComposer {
         bytes32 indexed guid, address indexed memecoin, address indexed yieldVault, address receiver, uint256 amount
     );
 
+    /// @notice Emitted when a 256-byte delegation frame's vault deposit succeeded and the frame's signed delegation
+    ///         was submitted to the vault (`delegateBySig`) successfully, activating the receiver's voting power for
+    ///         `delegatee`. Always precedes the same frame's `OmnichainMemecoinStakingProcessed`.
+    /// @param guid LayerZero compose guid.
+    /// @param memecoin Bridged memecoin address.
+    /// @param yieldVault Vault the deposit landed in and the delegation was submitted to.
+    /// @param receiver Deposit beneficiary; the recovered signature signer (the only authorized delegator).
+    /// @param delegatee Governance address that received the receiver's vault voting power.
+    event OmnichainMemecoinDelegated(
+        bytes32 indexed guid, address indexed memecoin, address yieldVault, address indexed receiver, address delegatee
+    );
+
+    /// @notice Emitted when a 256-byte delegation frame's delegation segment failed for any reason (invalid or
+    ///         expired signature, used nonce, recovered signer != receiver, malformed delegation word, vault
+    ///         `DOMAIN_SEPARATOR()` read failure, or out-of-gas within the bounded delegation gas allowance) or when
+    ///         the vault is absent (fallback bare-token release; `yieldVault` reported as `address(0)`). The staking
+    ///         settlement itself is unaffected — fail-soft. Always precedes the same frame's
+    ///         `OmnichainMemecoinStakingProcessed`.
+    /// @param guid LayerZero compose guid.
+    /// @param memecoin Bridged memecoin address.
+    /// @param yieldVault Vault the delegation was attempted against (`address(0)` for the vault-absent fallback).
+    /// @param receiver Deposit beneficiary the delegation would have been anchored to.
+    event OmnichainMemecoinDelegationFailed(
+        bytes32 indexed guid, address indexed memecoin, address yieldVault, address indexed receiver
+    );
+
     /// @notice Emitted when a stuck staking compose payload is settled because `lzCompose` never executed.
     event StakingComposeSettled(
         bytes32 indexed guid, address indexed memecoin, address indexed receiver, uint256 amount
@@ -41,18 +67,25 @@ interface IOmnichainMemecoinStaker is IComposeState, ILayerZeroComposer {
 
     /// @dev `MalformedComposeMsg` (declared in `IComposeState`) reverts on invalid schema shape. The two
     ///      entrypoints are intentionally asymmetric:
-    ///      - `lzCompose` (the entry/staking path) must read both `receiver` and `yieldVault`, so it requires an exact
-    ///        64-byte `(address, address)` composeMsg and reverts this error on any other length. The 64-byte check
-    ///        bounds the shape only: a 64-byte frame with dirty-high-bit words does not revert this error —
-    ///        `lzCompose` consumes it with `ComposeRejected` (dirty receiver word) or releases it via the
-    ///        vault-absent fallback (dirty vault word). Frames shorter than the 76-byte compose header
-    ///        (`message.length < 76`) are also rejected with this error, by the header-integrity guard —
-    ///        `lzCompose`'s own `message.length >= 76` check, and `verifySettle`'s identical guard on the release
-    ///        path — before any codec slice can run; the 64-byte check above is the inner-schema guard only.
+    ///      - `lzCompose` (the entry/staking path) must read both `receiver` and `yieldVault`, so it requires the
+    ///        inner composeMsg to be exactly 64 bytes (legacy `(address, address)` frame) or 256 bytes (delegation
+    ///        frame `abi.encode(receiver, yieldVault, delegatee, nonce, expiry, v, r, s)` — the trailing six words
+    ///        carry the receiver's signed delegation authorization, read at fixed offsets) and reverts this error on
+    ///        any other length. The length check bounds the shape only: a well-lengthed frame with dirty-high-bit
+    ///        words does not revert this error — `lzCompose` consumes it with `ComposeRejected` (dirty receiver
+    ///        word) or releases it via the vault-absent fallback (dirty vault word). Frames shorter than the 76-byte
+    ///        compose header (`message.length < 76`) are also rejected with this error, by the header-integrity
+    ///        guard — `lzCompose`'s own `message.length >= 76` check, and `verifySettle`'s identical guard on the
+    ///        release path — before any codec slice can run; the inner length check above is the inner-schema guard
+    ///        only.
     ///      - `settlePendingCompose` (the release path) only needs the beneficiary and always pushes via
     ///        `_transferOut`, never touching `yieldVault`, so it accepts any composeMsg of at least one 32-byte word
     ///        and reads only the first word as `receiver`, discarding trailing bytes. This lets the beneficiary
-    ///        recover a self-stranded malformed (non-64 but >=32 byte) payload rather than trap it permanently.
+    ///        recover a self-stranded malformed (non-{64,256} but >=32 byte) payload rather than trap it permanently.
+    ///        Releasing a stuck delegation frame therefore settles the tokens only: the delegation segment never runs,
+    ///        so no `delegateBySig` is submitted and the signer's nonce is not consumed. The authorization stays
+    ///        reusable, which is safe for the same (signer, delegatee) pair but means a settled delegation frame is
+    ///        not the one-shot form of that signature.
     ///      Remaining revert cases on the release path: a frame shorter than the 76-byte compose header (rejected by
     ///      `verifySettle`'s header-integrity guard before the 32-byte check), composeMsg shorter than 32 bytes (no
     ///      receiver word to read), or a receiver word whose high 96 bits are non-zero (would truncate into a forged

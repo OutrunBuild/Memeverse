@@ -95,6 +95,15 @@ contract MemeverseScript is BaseScript {
     uint128 internal constant DISPATCH_LZ_RECEIVE_GAS_LIMIT = 500000;
     uint128 internal constant DISPATCH_LZ_COMPOSE_GAS_LIMIT = 500000;
 
+    // Delegation staking route: a third independent holder for `memecoinStakingWithDelegation` sends —
+    // same receive side as the legacy staking route above (shared `STAKING_LZ_RECEIVE_GAS_LIMIT`),
+    // but its own compose budget because the compose body adds the delegation segment (self EIP-712
+    // verification + bounded `delegateBySig`). Cold-state benchmark (fresh vault clone, first deposit,
+    // first nonce/checkpoint writes): the deposit+delegation `lzCompose` body measured
+    // 371,197 gas (Ethereum Sepolia fork); 1500000 = that footprint headroom + executor prologue + the
+    // EIP-150 63/64 forwarding loss on the capped `delegateBySig` call (staker-side cap 200000).
+    uint128 internal constant STAKING_DELEGATION_COMPOSE_GAS_LIMIT = 1500000;
+
     // Mirrored deploy salt seeds of DeployMemeverseHookProxy.s.sol (hook stack artifacts). Kept in
     // byte-exact sync so the predict batch can compute the hook-stack addresses up front; the hook
     // PROXY itself is intentionally absent — its address encodes Uniswap v4 hook permission bits,
@@ -1760,7 +1769,8 @@ contract MemeverseScript is BaseScript {
                 MEMEVERSE_LAUNCHER,
                 OMNICHAIN_MEMECOIN_STAKER,
                 STAKING_LZ_RECEIVE_GAS_LIMIT,
-                STAKING_LZ_COMPOSE_GAS_LIMIT
+                STAKING_LZ_COMPOSE_GAS_LIMIT,
+                STAKING_DELEGATION_COMPOSE_GAS_LIMIT
             )
         );
 

@@ -442,8 +442,8 @@ contract LzComposeGasBenchmark is ComposerEndpointFixture {
     ///      the margin covering the forward hop and EIP-150 reservation.
     function test_Gas_DelegateBySigWorstCase() public {
         MemecoinYieldVault impl = new MemecoinYieldVault();
-        MemecoinYieldVault vault = MemecoinYieldVault(Clones.clone(address(impl)));
-        vault.initialize("Worst Case Vault", "wCASE", address(memecoin), 1e18);
+        MemecoinYieldVault benchVault = MemecoinYieldVault(Clones.clone(address(impl)));
+        benchVault.initialize("Worst Case Vault", "wCASE", address(memecoin), 1e18);
 
         // Real voting units so both traces carry a non-zero move; the signer is freshly derived so its nonce,
         // delegatee slot and both checkpoint traces are all first-touch.
@@ -452,23 +452,23 @@ contract LzComposeGasBenchmark is ComposerEndpointFixture {
         uint256 amount = 100 ether;
         memecoin.mint(signer, amount);
         vm.prank(signer);
-        memecoin.approve(address(vault), amount);
+        memecoin.approve(address(benchVault), amount);
         vm.prank(signer);
-        vault.deposit(amount, signer);
+        benchVault.deposit(amount, signer);
 
         // A delegatee that has never participated: `_delegateCheckpoints[delegatee]` is empty, so `_moveDelegateVotes`
         // appends a new entry instead of overwriting an existing one.
         address freshDelegatee = address(0xDEC0DE);
-        assertEq(vault.delegates(signer), address(0), "fixture: undelegated");
-        bytes32 digest = _benchDelegationDigest(address(vault), freshDelegatee, 0, block.timestamp + 1 hours);
+        assertEq(benchVault.delegates(signer), address(0), "fixture: undelegated");
+        bytes32 digest = _benchDelegationDigest(address(benchVault), freshDelegatee, 0, block.timestamp + 1 hours);
         (uint8 v, bytes32 r, bytes32 s) = vm.sign(signerPk, digest);
 
         uint256 gasBefore = gasleft();
-        vault.delegateBySig(freshDelegatee, 0, block.timestamp + 1 hours, v, r, s);
+        benchVault.delegateBySig(freshDelegatee, 0, block.timestamp + 1 hours, v, r, s);
         uint256 gasUsed = gasBefore - gasleft();
 
-        assertEq(vault.delegates(signer), freshDelegatee, "worst-case delegation executed");
-        assertEq(vault.nonces(signer), 1, "nonce consumed once");
+        assertEq(benchVault.delegates(signer), freshDelegatee, "worst-case delegation executed");
+        assertEq(benchVault.nonces(signer), 1, "nonce consumed once");
         emit log_named_uint(
             "GAS delegateBySig WORST CASE (first nonce + first delegatee slot + both traces pushed)", gasUsed
         );
@@ -479,47 +479,47 @@ contract LzComposeGasBenchmark is ComposerEndpointFixture {
     ///         than appended, so it must not exceed the worst-case cap basis recorded above.
     function test_Gas_DelegateBySigRedelegation() public {
         MemecoinYieldVault impl = new MemecoinYieldVault();
-        MemecoinYieldVault vault = MemecoinYieldVault(Clones.clone(address(impl)));
-        vault.initialize("Redelegate Vault", "rDELEG", address(memecoin), 1e18);
+        MemecoinYieldVault benchVault = MemecoinYieldVault(Clones.clone(address(impl)));
+        benchVault.initialize("Redelegate Vault", "rDELEG", address(memecoin), 1e18);
 
         uint256 signerPk = uint256(keccak256("bench-redelegation-signer"));
         address signer = vm.addr(signerPk);
         uint256 amount = 100 ether;
         memecoin.mint(signer, amount);
         vm.prank(signer);
-        memecoin.approve(address(vault), amount);
+        memecoin.approve(address(benchVault), amount);
         vm.prank(signer);
-        vault.deposit(amount, signer);
+        benchVault.deposit(amount, signer);
 
         // Each step lands in its own second: OZ Checkpoints overwrite in place when the clock is unchanged, so
         // same-second steps would measure a cheap overwrite instead of the append the worst-case basis describes.
         address firstDelegatee = address(0xA11CE);
         address secondDelegatee = address(0xB0B);
-        bytes32 firstDigest = _benchDelegationDigest(address(vault), firstDelegatee, 0, block.timestamp + 1 hours);
+        bytes32 firstDigest = _benchDelegationDigest(address(benchVault), firstDelegatee, 0, block.timestamp + 1 hours);
         (uint8 v1, bytes32 r1, bytes32 s1) = vm.sign(signerPk, firstDigest);
-        vault.delegateBySig(firstDelegatee, 0, block.timestamp + 1 hours, v1, r1, s1);
+        benchVault.delegateBySig(firstDelegatee, 0, block.timestamp + 1 hours, v1, r1, s1);
 
         vm.warp(block.timestamp + 1);
         uint256 otherPk = uint256(keccak256("bench-redelegation-other"));
         address other = vm.addr(otherPk);
         memecoin.mint(other, 1 ether);
         vm.prank(other);
-        memecoin.approve(address(vault), 1 ether);
+        memecoin.approve(address(benchVault), 1 ether);
         vm.prank(other);
-        vault.deposit(1 ether, other);
-        bytes32 otherDigest = _benchDelegationDigest(address(vault), secondDelegatee, 0, block.timestamp + 1 hours);
+        benchVault.deposit(1 ether, other);
+        bytes32 otherDigest = _benchDelegationDigest(address(benchVault), secondDelegatee, 0, block.timestamp + 1 hours);
         (uint8 v2, bytes32 r2, bytes32 s2) = vm.sign(otherPk, otherDigest);
         vm.prank(other);
-        vault.delegateBySig(secondDelegatee, 0, block.timestamp + 1 hours, v2, r2, s2);
+        benchVault.delegateBySig(secondDelegatee, 0, block.timestamp + 1 hours, v2, r2, s2);
 
         vm.warp(block.timestamp + 1);
-        bytes32 digest = _benchDelegationDigest(address(vault), secondDelegatee, 1, block.timestamp + 1 hours);
+        bytes32 digest = _benchDelegationDigest(address(benchVault), secondDelegatee, 1, block.timestamp + 1 hours);
         (uint8 v, bytes32 r, bytes32 s) = vm.sign(signerPk, digest);
         uint256 gasBefore = gasleft();
-        vault.delegateBySig(secondDelegatee, 1, block.timestamp + 1 hours, v, r, s);
+        benchVault.delegateBySig(secondDelegatee, 1, block.timestamp + 1 hours, v, r, s);
         uint256 gasUsed = gasBefore - gasleft();
 
-        assertEq(vault.delegates(signer), secondDelegatee, "redelegation executed");
+        assertEq(benchVault.delegates(signer), secondDelegatee, "redelegation executed");
         emit log_named_uint("GAS delegateBySig REDELEGATION (A -> B, both traces updated)", gasUsed);
         // Redellegation updates existing entries, so it must stay below the append basis recorded by
         // `test_Gas_DelegateBySigWorstCase` (98,531): the cap is sized on the more expensive append branch.

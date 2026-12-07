@@ -165,8 +165,7 @@ contract DeployMemeverseHookProxy is BaseScript {
         _requireNoZeroAddress(address(outrunDeployer));
         _requirePoolManagerCode(poolManager);
 
-        DeploymentResult memory result =
-            _executeDeployment(outrunDeployer, deployer, poolManager, hookOwner, hookTreasury, hookLauncher, nonce);
+        result = _executeDeployment(outrunDeployer, deployer, poolManager, hookOwner, hookTreasury, hookLauncher, nonce);
         // Machine-readable pins for deploy-all.sh backfill (MEMEVERSE_UNISWAP_HOOK).
         console.log("MemeverseUniswapHook deployed on %s", result.hookProxy);
         console.log("MemeverseUniswapHookImplementation deployed on %s", result.hookImplementation);

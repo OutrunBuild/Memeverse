@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: UNLICENSED
+/* solhint-disable one-contract-per-file */
 // solhint-disable no-console
 pragma solidity ^0.8.35;
+
+// The probe and both entrypoints share one byte-identical wire shape so the hub quote and the spoke
+// send charge exactly the same fee; splitting the file would let the shapes drift apart.
 
 import {Script, console2} from "forge-std/Script.sol";
 
@@ -8,7 +12,7 @@ import {IMemeverseRegistrar, IMemeverseRegistrationCenter} from "../src/verse/in
 
 /// @notice Shared probe shape: LayerZero prices bytes, not contents, so step 1 (quote on the hub)
 ///         and step 2 (send on the spoke) must build byte-identical shapes for the fee to be exact.
-contract _RemoteRegisterProbe {
+contract RemoteRegisterProbe {
     function _ids() internal pure returns (uint32[] memory ids) {
         ids = new uint32[](3);
         ids[0] = 84532;
@@ -38,7 +42,7 @@ contract _RemoteRegisterProbe {
 /// @notice Step 1: run on the HUB chain, prints the center's fan-out fee for the probe param.
 ///         uniqueId/endTime/unlockTime are hub-generated at execution; placeholders keep the
 ///         encoded length identical, so the quote matches what _omnichainSend will charge.
-contract QuoteHubFanOutFee is Script, _RemoteRegisterProbe {
+contract QuoteHubFanOutFee is Script, RemoteRegisterProbe {
     function run() external {
         address center = vm.envAddress("MEMEVERSE_REGISTRATION_CENTER");
         address uusd = vm.envAddress("UUSD");
@@ -79,7 +83,7 @@ contract QuoteHubFanOutFee is Script, _RemoteRegisterProbe {
 ///           forge script script/RemoteRegister.s.sol:QuoteHubFanOutFee --rpc-url <hub>
 ///           HUB_FANOUT_FEE=<step-1 output> forge script script/RemoteRegister.s.sol:RemoteRegister \
 ///               --rpc-url <spoke> --broadcast
-contract RemoteRegister is Script, _RemoteRegisterProbe {
+contract RemoteRegister is Script, RemoteRegisterProbe {
     function run() external {
         address registrar = vm.envAddress("MEMEVERSE_REGISTRAR");
         address uusd = vm.envAddress("UUSD");

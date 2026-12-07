@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0
+/* solhint-disable one-contract-per-file */
 pragma solidity ^0.8.35;
+
+// WithdrawPlanner stays in this file: plan(...) takes fixed-array lengths that must be file-local literal
+// constants, so moving the library out would duplicate MAX_REDEEM_REQUESTS and let the two values drift.
 
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 

@@ -243,14 +243,17 @@ contract MemeverseOmnichainInteroperation is IMemeverseOmnichainInteroperation, 
         MessagingFee memory messagingFee = IOFT(memecoin).quoteSend(sendParam, false);
         if (msg.value != messagingFee.nativeFee) revert InvalidLzFee(messagingFee.nativeFee, msg.value);
 
+        // solhint-disable check-send-result
+        // Range form: the forge-lint directive owns the line directly above the send, and both linters anchor
+        // `disable-next-line` to exactly the next line.
         (
             MessagingReceipt memory rec,
             OFTReceipt memory oftReceipt
             // The send destination is the launcher-route memecoin's own OFT (not an arbitrary address), the value is
             // the exact quoted fee, and the refund address is the caller — the protocol staking shape.
-            // solhint-disable-next-line check-send-result
             // forge-lint: disable-next-line(arbitrary-send-eth)
         ) = IOFT(memecoin).send{value: messagingFee.nativeFee}(sendParam, messagingFee, sender);
+        // solhint-enable check-send-result
 
         // `_debit` burnt the truncated `amountSentLD`; the remainder (`amount - amountSentLD`, the part `_removeDust`
         // dropped) was pulled in by `_transferIn` but never burnt, so refund it here — nothing strands. The refund uses

@@ -15,7 +15,7 @@ pragma solidity ^0.8.35;
 import {Script} from "forge-std/Script.sol";
 import {console2} from "forge-std/console2.sol";
 import {OptionsBuilder} from "@layerzerolabs/oapp-evm/contracts/oapp/libs/OptionsBuilder.sol";
-import {IOFT, SendParam} from "@layerzerolabs/oft-evm/contracts/interfaces/IOFT.sol";
+import {IOFT, SendParam, MessagingReceipt} from "@layerzerolabs/oft-evm/contracts/interfaces/IOFT.sol";
 import {MessagingFee} from "@layerzerolabs/oapp-evm/contracts/oapp/OAppSender.sol";
 
 interface IERC20Lite {
@@ -94,9 +94,13 @@ contract LzCreditSmoke is Script {
             oftCmd: ""
         });
         MessagingFee memory fee = IOFT(credit).quoteSend(sp, false);
-        IOFT(credit).send{value: fee.nativeFee}(sp, fee, owner);
+        // The guid is the operator's only handle for polling this async delivery; the send result is the
+        // MessagingReceipt (not a bool), so capturing it is the real result check.
+        // solhint-disable-next-line check-send-result
+        (MessagingReceipt memory receipt,) = IOFT(credit).send{value: fee.nativeFee}(sp, fee, owner);
         vm.stopBroadcast();
         console2.log("LZ_SMOKE_SENT credit=%s destEid=%d to=%s", credit, destEid, owner);
         console2.log("LZ_SMOKE_SENT amount=%d nativeFee=%d", amount, fee.nativeFee);
+        console2.log("LZ_SMOKE_SENT guid=%s", vm.toString(receipt.guid));
     }
 }

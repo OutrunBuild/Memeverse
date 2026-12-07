@@ -825,16 +825,16 @@ contract MemeverseRegistrationCenterTest is Test {
 
         for (uint256 i = 0; i < retryableSelectors.length; ++i) {
             bytes4 selector = retryableSelectors[i];
-            IMemeverseRegistrationCenter.RegistrationParam memory param = _localOnlyRegistrationParam();
-            param.symbol = string.concat("RTRY", vm.toString(i));
-            bytes memory message = abi.encode(REMOTE_SENDER, param);
+            IMemeverseRegistrationCenter.RegistrationParam memory loopParam = _localOnlyRegistrationParam();
+            loopParam.symbol = string.concat("RTRY", vm.toString(i));
+            bytes memory loopMessage = abi.encode(REMOTE_SENDER, loopParam);
 
             registrar.setLocalRegistrationRevertData(abi.encodePacked(selector), true);
             vm.recordLogs();
             vm.prank(address(endpoint));
             (bool ok, bytes memory ret) = address(center).call{value: 0.1 ether}(
                 abi.encodeCall(
-                    center.lzReceive, (_registrarOrigin(uint64(i + 1)), bytes32("guid"), message, address(0), "")
+                    center.lzReceive, (_registrarOrigin(uint64(i + 1)), bytes32("guid"), loopMessage, address(0), "")
                 )
             );
 
@@ -850,10 +850,10 @@ contract MemeverseRegistrationCenterTest is Test {
             registrar.setLocalRegistrationRevertData("", false);
             vm.prank(address(endpoint));
             center.lzReceive{value: 0.1 ether}(
-                _registrarOrigin(uint64(i + 1)), bytes32("guid"), message, address(0), ""
+                _registrarOrigin(uint64(i + 1)), bytes32("guid"), loopMessage, address(0), ""
             );
-            assertEq(registrar.lastSymbol(), param.symbol, "the cleared packet must register on re-delivery");
-            (,, uint192 nonce) = center.symbolRegistry(param.symbol);
+            assertEq(registrar.lastSymbol(), loopParam.symbol, "the cleared packet must register on re-delivery");
+            (,, uint192 nonce) = center.symbolRegistry(loopParam.symbol);
             assertEq(nonce, 1);
         }
 

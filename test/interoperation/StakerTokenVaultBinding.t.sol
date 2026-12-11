@@ -21,7 +21,7 @@ import {ForgedComposeToken} from "../mocks/interoperation/ForgedComposeToken.sol
 
 /// @dev Attacker-controlled vault whose `asset()` is attacker-chosen, used to exercise the token-vault binding
 ///      from the vault side. Mirrors the real vault's deposit pull (`IERC20(asset).transferFrom(msg.sender, ...)`):
-///      it pulls only the delivered fake token, so it can never reach the staker's real memecoin — post-fix the
+///      it pulls only the delivered fake token, so it can never reach the staker's real memecoin — the
 ///      exact approval lands on the fake token, and the real token is never approved to it.
 contract EvilVault {
     ForgedComposeToken public immutable token;
@@ -88,12 +88,12 @@ contract PartialPullVault {
     }
 }
 
-/// @dev Regression test (post-fix): the deposit branch of `lzCompose` binds the delivered token to the
+/// @dev Regression test: the deposit branch of `lzCompose` binds the delivered token to the
 ///      vault's underlying asset (`require(IMemecoinYieldVault(yieldVault).asset() == memecoin,
 ///      TokenVaultMismatch())`) before any approval or deposit. A forged (fake token, real vault) compose — queued
 ///      under the attacker's own token via the permissionless composer `sendCompose` and driven through
-///      `lzCompose` — reverts at the binding with no fund movement, even when a standing max allowance (the
-///      pre-fix state) would otherwise let the real vault pull the staker's real memecoin and mint shares to the
+///      `lzCompose` — reverts at the binding with no fund movement, even when a standing max allowance
+///      would otherwise let the real vault pull the staker's real memecoin and mint shares to the
 ///      attacker. Genuine (real memecoin, real vault) composes still deposit and mint shares.
 ///      The forged-compose regression below merges both defense faces in one test: the binding-layer isolation
 ///      (standing max allowance on the REAL vault) and the exact-approval-layer stranded-funds context — the
@@ -259,7 +259,7 @@ contract StakerTokenVaultBindingTest is ComposerEndpointFixture {
     /// @notice Merged regression — binding-layer isolation + exact-approval-layer stranded context. A forged
     ///         (fake token, fresh guid) compose driven through the permissionless composer must revert with
     ///         TokenVaultMismatch at the token-vault binding — before any approval or deposit — on both vault
-    ///         faces: the REAL vault (binding face: a standing max allowance, the pre-fix state, is pre-restored
+    ///         faces: the REAL vault (binding face: a standing max allowance is pre-restored
     ///         so the vault COULD pull real funds if the binding were missing) and an attacker vault lying that
     ///         its `asset()` is the real memecoin (exact-approval face: the victim's funds stranded via the real
     ///         OFT bridge are the drain target, and no allowance may appear on the REAL memecoin). After both
@@ -285,7 +285,7 @@ contract StakerTokenVaultBindingTest is ComposerEndpointFixture {
         );
         assertEq(memecoin.balanceOf(address(staker)), stranded, "victim funds credited to the staker and stranded");
 
-        // ---- Isolation face (binding layer): restore the pre-fix standing max allowance on the REAL memecoin ----
+        // ---- Isolation face (binding layer): restore the standing max allowance on the REAL memecoin ----
         // The exact-approve is deliberately neutralized: if the token-vault binding were missing, the real
         // vault's deposit pull could consume this allowance and drain the staker's custody balance. The forged
         // pairing must revert at the require anyway, proving the binding alone closes the hole.
@@ -376,7 +376,7 @@ contract StakerTokenVaultBindingTest is ComposerEndpointFixture {
     }
 
     /// @notice Closure case (b): an attacker vault that PASSES the token-vault binding (asset() == fake token).
-    ///         Post-fix the deposit branch approves only the DELIVERED (fake) token to it and the vault's pull
+    ///         The deposit branch approves only the DELIVERED (fake) token to it and the vault's pull
     ///         operates entirely in fake-token space: the REAL memecoin is never approved (allowance stays 0) and
     ///         the staker's real balance is untouched, even though the forged deposit completes and settles.
     function testForgedComposeEvilVaultPullsOnlyFakeToken() external {

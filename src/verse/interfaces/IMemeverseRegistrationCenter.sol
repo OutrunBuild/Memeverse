@@ -114,10 +114,10 @@ interface IMemeverseRegistrationCenter {
 
     /**
      * @notice Replaces the registrar pointer used by registration fan-out and inbound origin checks.
-     * @dev Owner-only deadlock-unlock path (the registrar was previously constructor-baked). Inbound
-     *      re-pointing must be paired with `setPeer` for each relevant eid: the OApp base enforces the
-     *      peer check before `_lzReceive`, so until the peer is updated, inbound messages from the new
-     *      registrar fail closed at the peer check (`OnlyPeer`), while messages from the OLD origin
+     * @dev Owner-only deadlock-unlock path (the registrar pointer is owner-settable; the constructor
+     *      seeds it). Inbound re-pointing must be paired with `setPeer` for each relevant eid: the OApp
+     *      base enforces the peer check before `_lzReceive`, so until the peer is updated, inbound messages
+     *      from the new registrar fail closed at the peer check (`OnlyPeer`), while messages from the old origin
      *      still pass it and die at `_lzReceive`'s storage-pointer origin check (`PermissionDenied`),
      *      burning LayerZero retry gas until the pairing completes — monitor both errors. The
      *      local-chain callback follows the storage pointer alone.

@@ -579,8 +579,8 @@ contract MemeverseLauncherUpgradeable layout at erc7201("outrun.storage.Memevers
     ///      the caller's own asset — pausing this path would trap liquidity holders in an emergency. Protocol
     ///      pathways (polSplitter / polend) also rely on this remaining unpaused for settlement. The burn itself
     ///      is executed by this proxy on the caller's behalf via the POL allowance, not by the caller directly.
-    ///      Deprecated: the 3-arg overload keeps zero-slippage unwrap which is sandwichable. New callers must use
-    ///      the 6-arg overload with slippage protection; this overload now reverts on `unwrap==true`.
+    ///      Deprecated: the 3-arg overload would expose a zero-slippage unwrap, which is sandwichable. Use the
+    ///      6-arg overload with slippage protection; this overload reverts on `unwrap==true`.
     function redeemMemecoinLiquidity(uint256 verseId, uint256 amountInPOL, bool unwrap)
         external
         override

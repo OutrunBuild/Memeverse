@@ -1373,7 +1373,7 @@ contract YieldDispatcherTest is ComposerEndpointFixture {
         uint256 custody = 100 ether; // real token in the dispatcher's custody (in-flight bridged credit)
         token.mint(address(dispatcher), custody);
 
-        // ---- Isolation setup: restore the pre-fix standing max allowance on the REAL memecoin ----
+        // ---- Isolation setup: restore the standing max allowance on the REAL memecoin ----
         // Neutralizes the exact-approval layer: if the token↔vault binding were missing, the real vault's
         // accumulateYields pull could consume this allowance and drain the dispatcher's custody balance. The forged
         // pairing must revert at the require anyway, proving the binding alone closes the hole.
@@ -1996,7 +1996,8 @@ contract YieldDispatcherTest is ComposerEndpointFixture {
 ///         pins the recovery promise ("non-zero amount but token unregistered →
 ///         NonTreasuryToken → register via governance → retry, recoverable") on the real pull-then-validate stack.
 ///         The unit-level MockDispatcherGovernor has no `_treasuryTokens` registry, so the NonTreasuryToken failure
-///         mode and the register-then-retry round trip were previously inexpressible on the dispatcher path.
+///         mode and the register-then-retry round trip are not expressible on the unit-level mock; this suite
+///         exercises them on the real dispatcher path.
 contract YieldDispatcherRealGovernorIntegrationTest is ComposerEndpointFixture {
     address internal constant ALICE = address(0xA11CE);
     address internal constant LAUNCHER = address(0x2222);

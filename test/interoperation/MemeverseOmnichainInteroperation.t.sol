@@ -221,9 +221,8 @@ contract MemeverseOmnichainInteroperationTest is Test {
 
     /// @notice Regression guard for the sub-`decimalConversionRate` truncation.
     /// @dev `_removeDust` truncates `amountLD / rate * rate`; for an 18-decimal memecoin (rate = 1e12) any
-    ///      `0 < amount < 1e12` collapses to `amountReceivedLD = 0`. Before the fix this would silently pull the
-    ///      dust into the router, send a zero-amount compose (zero position, full LZ fee), and strand the dust.
-    ///      The router now rejects it with `DustAmount` BEFORE `_transferIn`, so the caller's balance is untouched.
+    ///      `0 < amount < 1e12` collapses to `amountReceivedLD = 0`. The router rejects it with `DustAmount`
+    ///      BEFORE `_transferIn`, so the caller's balance is untouched.
     function testMemecoinStakingRemotePathRejectsSubConversionRateAmount() external {
         _setRemoteVerse(address(yieldVault));
         memecoin.setQuoteFee(0.4 ether);

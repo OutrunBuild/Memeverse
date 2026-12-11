@@ -510,7 +510,7 @@ contract GovernanceCycleIncentivizerUpgradeable layout at erc7201("outrun.storag
     /**
      * @notice Unregisters a treasury token from the active cycle configuration.
      * @dev Also clears current-cycle accounting and unregisters the reward token if necessary. The token also
-     * leaves the finalize roll-back loop, so an unclaimed reward reserve left in an earlier cycle is no longer
+     * leaves the finalize roll-back loop, so an unclaimed reward reserve left in an earlier cycle is not
      * rolled forward at finalize; once its claim window closes it stays stranded in storage with no claim or view
      * path. Re-registration re-seeds the ledger at `max(G - R, 0)` (G = governor custody balance, R = the
      * previous-cycle unclaimed reserve at re-registration time), restoring ledger coverage of the custody balance.

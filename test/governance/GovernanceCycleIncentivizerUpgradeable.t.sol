@@ -592,7 +592,7 @@ contract GovernanceCycleIncentivizerUpgradeableTest is Test {
     /// @dev Regression: finalize allocated rewardTokens/rewards to the full registered length but only
     /// filled the first `j` slots, so trailing address(0)/0 entries reached storage and the event, making
     /// isRewardToken(cycle, address(0)) return true. A reward token with zero treasury income is skipped
-    /// (j < rewardLength), a path the pre-fix tests never exercised.
+    /// (j < rewardLength), a path the other tests do not exercise.
     function testFinalizeTruncatesGhostEntriesWhenRewardTokenHasNoIncome() external {
         tokenA.mint(address(governor), 100 ether);
         vm.startPrank(address(governor));
@@ -609,7 +609,7 @@ contract GovernanceCycleIncentivizerUpgradeableTest is Test {
         vm.warp(block.timestamp + 90 days);
         incentivizer.finalizeCurrentCycle();
 
-        // Key regression: no ghost address(0) entry in the frozen reward list (pre-fix this returned true).
+        // Key regression: the frozen reward list has no ghost address(0) entry.
         assertFalse(incentivizer.isRewardToken(1, address(0)));
 
         // Only the actually-distributed token (tokenA) is listed; zero-income tokenB is skipped.
@@ -632,8 +632,8 @@ contract GovernanceCycleIncentivizerUpgradeableTest is Test {
     }
 
     /// @notice Test finalize with no accumulated votes produces an empty reward list, not address(0) ghosts.
-    /// @dev Regression: with totalVotes == 0 every reward token is skipped (j == 0), so the pre-fix
-    /// code wrote rewardTokenList = [address(0)] into the frozen cycle and emitted it in CycleFinalized.
+    /// @dev Regression: with totalVotes == 0 every reward token is skipped (j == 0), so finalize must write
+    /// an empty reward list, not [address(0)], into the frozen cycle and CycleFinalized.
     function testFinalizeTruncatesGhostEntriesWhenCycleHasNoVotes() external {
         tokenA.mint(address(governor), 100 ether);
         vm.startPrank(address(governor));
@@ -645,7 +645,7 @@ contract GovernanceCycleIncentivizerUpgradeableTest is Test {
         vm.warp(block.timestamp + 90 days);
         incentivizer.finalizeCurrentCycle();
 
-        // Key regression: no ghost address(0) entry in the frozen reward list (pre-fix this returned true).
+        // Key regression: the frozen reward list has no ghost address(0) entry.
         assertFalse(incentivizer.isRewardToken(1, address(0)));
 
         // The frozen list is empty (j == 0); cycleInfo reads the stored rewardTokenList directly.

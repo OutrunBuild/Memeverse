@@ -1036,8 +1036,8 @@ contract MemecoinYieldVaultTest is Test {
 
     /// @notice Asset denomination lets a sub-threshold staker cross proposalThreshold after yield.
     /// @dev Deposits 60 raw shares (below an abstract 100-ether threshold), then yields so the
-    ///      asset-denominated votes clear it. Pre-fix `getVotes` returned raw shares (60),
-    ///      failing the threshold assertion — the denomination lift, not the share count, crosses it.
+    ///      asset-denominated votes clear it. Raw shares (60) fail the threshold; the denomination lift,
+    ///      not the share count, crosses it.
     ///      Amounts are calibrated for V=100: votes = shares * (totalAssets + V) / (totalSupply + V).
     function testProposalThresholdAndAccountVotesUseSameUnit() external {
         vm.prank(ATTACKER);
@@ -1054,7 +1054,7 @@ contract MemecoinYieldVaultTest is Test {
         vault.accumulateYields(200 ether);
 
         uint256 accountVotes = vault.getVotes(ATTACKER);
-        // Load-bearing: pre-fix getVotes == 60 (raw shares) would fail; only asset denomination clears 100.
+        // Load-bearing: raw shares (60) would fail; only asset denomination clears 100.
         assertGt(accountVotes, 100 ether, "asset-denominated votes cross threshold after yield");
         assertGt(accountVotes, 60 ether, "votes exceed raw shares");
     }
@@ -1820,8 +1820,8 @@ contract MemecoinYieldVaultTest is Test {
     /// @dev Deploys a fresh compose-vault clone and a real (upgradeable) YieldDispatcherUpgradeable over the mock composer
     ///      endpoint etched onto `0x9999`. The dispatcher is deployed as impl + ERC1967Proxy + initialize and the
     ///      vault is wired to the proxy address: post-upgrade the dispatcher has no immutables (its addresses live
-    ///      in ERC-7201 storage set by initialize), so the prior etch-onto-a-fixed-address pattern no longer works
-    ///      (`vm.etch` copies only code, not storage). Returns the deployed `dispatcherAddr`.
+    ///      in ERC-7201 storage set by initialize), so `vm.etch` cannot reproduce its storage state (`vm.etch`
+    ///      copies only code); deploy and initialize the proxy instead. Returns the deployed `dispatcherAddr`.
     function _deployComposeVaultWithDispatcher(address asset_)
         internal
         returns (MemecoinYieldVault composeVault, address dispatcherAddr, address endpointAddr)

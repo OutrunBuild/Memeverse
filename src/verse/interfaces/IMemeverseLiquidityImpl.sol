@@ -47,9 +47,9 @@ interface IMemeverseLiquidityImpl {
     ///      is the original caller (POL burner, LP/refund recipient). POLendUpgradeable also reaches this entry through
     ///      the facade callback ABI. The POL burn is executed by the launcher proxy on the caller's behalf, so the
     ///      caller must first approve the launcher proxy as a POL spender for at least `amountInPOL`;
-    ///      otherwise the call reverts with `ERC20InsufficientAllowance`. The zero-slippage unwrap this overload
-    ///      used to expose is sandwichable; `unwrap == true` now reverts with `SlippageProtectionRequired` to force
-    ///      migration to the 6-arg overload with slippage protection.
+    ///      otherwise the call reverts with `ERC20InsufficientAllowance`. A zero-slippage unwrap is sandwichable;
+    ///      `unwrap == true` reverts with `SlippageProtectionRequired`. Use the 6-arg overload with slippage
+    ///      protection.
     function redeemMemecoinLiquidity(uint256 verseId, uint256 amountInPOL, bool unwrap)
         external
         returns (uint256 amountInLP);

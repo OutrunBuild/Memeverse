@@ -50,8 +50,8 @@ esac
 # not used in .env — forge test auto-loads .env, and a same-named key would break the OutStake
 # guard test's unset assertion) > 1.
 # Capture the explicit env var before sourcing (source unconditionally overwrites shell
-# vars), so a bare manual supplementary deploy no longer silently falls back to nonce=1 and
-# trips the old-generation address guard (hit in practice during the YTFlashSwapRouter redeploy).
+# vars), so a bare manual supplementary deploy uses the explicit nonce and fails closed instead
+# of silently falling back to nonce=1 and tripping the old-generation address guard.
 _explicit_nonce="${DEPLOYMENT_NONCE:-}"
 source "$repo_root/.env"
 export DEPLOYMENT_NONCE="${_explicit_nonce:-${CURRENT_DEPLOYMENT_NONCE:-1}}"

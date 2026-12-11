@@ -1594,8 +1594,8 @@ contract OmnichainMemecoinStakerTest is ComposerEndpointFixture {
 
     /// @notice Post-conditions shared by every delegation outcome (success and each fail-soft shape): the deposit
     ///         fully landed, the guid resolved to Settled, the vault saw the expected number of `delegateBySig`
-    ///         invocations (the reverting/OOG sub-calls roll their own counter increment back), and the beneficiary can
-    ///         no longer release the settled guid (`AlreadyResolved`).
+    ///         invocations (the reverting/OOG sub-calls roll their own counter increment back), and the beneficiary
+    ///         cannot release the settled guid (`AlreadyResolved`).
     function _assertDelegationSettledOutcome(bytes32 guid, bytes memory message, uint256 amount, uint256 expectedCalls)
         internal
     {

@@ -487,8 +487,8 @@ contract MemeverseRegistrationCenterUpgradeable layout at erc7201("outrun.storag
     }
 
     /// @notice Replaces the registrar pointer used by the local fan-out callback and the inbound origin check.
-    /// @dev Only callable by the owner. Deadlock-unlock path: the registrar pointer was previously a
-    ///      constructor-baked immutable, so a broken or key-compromised registrar left the whole
+    /// @dev Only callable by the owner. Deadlock-unlock path: the registrar pointer is owner-settable rather
+    ///      than a constructor-baked immutable, so a broken or key-compromised registrar does not leave the
     ///      cross-chain registration flow deadlocked with redeploy as the only recovery. Coupling with
     ///      `setPeer`: the OApp base enforces `peers[srcEid] == origin.sender` BEFORE `_lzReceive` runs,
     ///      so re-pointing inbound traffic to a new registrar requires pairing this setter with `setPeer`

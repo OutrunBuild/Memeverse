@@ -35,13 +35,12 @@ contract MaliciousIncentivizer is UUPSUpgradeable {
 }
 
 /// @title IncentivizerUpgradeTreasuryDrainTest
-/// @notice Fix coverage. Pre-fix, a simple-majority coalition upgraded the incentivizer (target != governor),
-///         bypassing both the upgrade supermajority (only gated self-calls) and the per-execution treasury
-///         cap (only ran inside `_executeOperations` over registered tokens); the swapped impl then called
-///         `governor.disburseReward` out-of-band, draining ANY token in full. Root A extends the supermajority gate to
-///         incentivizer targets, closing the vector. A residual risk remains: a coalition meeting the supermajority can
-///         still upgrade to a malicious impl that drains custody via `disburseReward`; this is documented (not fixed)
-///         by `test_ResidualRisk_MaliciousSupermajorityStillDrainsViaDisburseReward`.
+/// @notice The upgrade supermajority applies to incentivizer targets (target != governor), not only governor
+///         self-calls, and the per-execution treasury cap only runs inside `_executeOperations` over registered
+///         tokens. A simple-majority coalition therefore cannot upgrade the incentivizer and drain ANY token in
+///         full via `governor.disburseReward` out-of-band. A coalition meeting the supermajority can still
+///         upgrade to a malicious impl that drains custody via `disburseReward`; that is accepted residual risk,
+///         documented by `test_ResidualRisk_MaliciousSupermajorityStillDrainsViaDisburseReward`.
 contract IncentivizerUpgradeTreasuryDrainTest is Test {
     address internal constant ALICE = address(0xA11CE); // simple-majority coalition (51% of cast votes)
     address internal constant BOB = address(0xB0B); // minority against (49%) in simple-majority scenarios
@@ -132,18 +131,16 @@ contract IncentivizerUpgradeTreasuryDrainTest is Test {
     }
 
     // ---------------------------------------------------------------------------------------------
-    // ROOT A — incentivizer-target upgrades now require the supermajority (gate previously only
-    // matched governor self-calls).
+    // Incentivizer-target upgrades require the supermajority, not only governor self-calls.
     // ---------------------------------------------------------------------------------------------
 
-    /// @dev Root A fix: a 51% coalition upgrading the INCENTIVIZER (target != governor) used to bypass the
-    ///      supermajority because the gate only matched governor self-calls. After the fix, an incentivizer target
-    ///      also triggers the supermajority, so this same 51% vote reverts on execution:
+    /// @dev A 51% coalition upgrading the INCENTIVIZER (target != governor) must clear the supermajority.
+    ///      An incentivizer target triggers the supermajority, so this 51% vote reverts on execution:
     ///      forVotes(510)*10000 = 5,100,000 < totalVotes(1000)*6000 = 6,000,000.
     function test_Negative_IncentivizerUpgradeRequiresSupermajority() external {
         MaliciousIncentivizer malicious = new MaliciousIncentivizer();
 
-        // Target = incentivizer (NOT governor). Pre-fix this was a non-self-call that passed on simple majority.
+        // Target = incentivizer (NOT governor); the supermajority gate must reject the simple-majority vote.
         address[] memory targets = new address[](1);
         uint256[] memory values = new uint256[](1);
         bytes[] memory calldatas = new bytes[](1);
@@ -185,7 +182,7 @@ contract IncentivizerUpgradeTreasuryDrainTest is Test {
 
     // ---------------------------------------------------------------------------------------------
     // CONTROL — the SAME 51% coalition targeting the GOVERNOR (self-call) is correctly blocked by the
-    // supermajority. Proves the original gate still works; Root A extends its reach to the incentivizer target.
+    // supermajority. Proves the governor self-call gate still works; the gate also covers the incentivizer target.
     // ---------------------------------------------------------------------------------------------
 
     /// @dev Identical 51% For / 49% Against vote, but target = governor (self-call). The supermajority check fires
@@ -214,7 +211,7 @@ contract IncentivizerUpgradeTreasuryDrainTest is Test {
     }
 
     // ---------------------------------------------------------------------------------------------
-    // RESIDUAL RISK — Root A closes the simple-majority vector by extending the upgrade supermajority to
+    // RESIDUAL RISK — The upgrade supermajority closes the simple-majority vector by covering
     // incentivizer targets. It does NOT, and cannot, defend against a coalition that already meets that supermajority:
     // such a coalition may upgrade the incentivizer to a malicious impl that drains governor custody via
     // `disburseReward` out-of-band. This is an ACCEPTED residual risk (a supermajority coalition is trusted with
@@ -223,22 +220,22 @@ contract IncentivizerUpgradeTreasuryDrainTest is Test {
     // regressed `claimReward` via snapshot/registry drift and is bypassable by a malicious impl forging `metaData()`).
     // ---------------------------------------------------------------------------------------------
 
-    /// @dev RESIDUAL RISK: after Root A, a coalition that clears the 60% supermajority (here
+    /// @dev RESIDUAL RISK: after the gate, a coalition that clears the 60% supermajority (here
     ///      unanimous: ALICE + BOB both For, 1000/1000 >= 60%) can still swap the incentivizer impl to
     ///      `MaliciousIncentivizer`. The malicious impl then calls `governor.disburseReward` with
     ///      `msg.sender == incentivizer proxy`, passing the governor's only-sender check, and drains ANY token in
-    ///      governor custody (registered or not) in full. Root A raised the bar from simple majority to supermajority;
+    ///      governor custody (registered or not) in full. The gate raised the bar from simple majority to supermajority;
     ///      it cannot defend against the supermajority itself, and `disburseReward` intentionally has no token gate.
     ///      This is accepted because a supermajority coalition already controls every treasury-changing proposal.
     function test_ResidualRisk_MaliciousSupermajorityStillDrainsViaDisburseReward() external {
         MaliciousIncentivizer malicious = new MaliciousIncentivizer();
 
-        // Unregistered token in governor custody (e.g. a donation / airdrop). Root A does not protect it once a
+        // Unregistered token in governor custody (e.g. a donation / airdrop). The gate does not protect it once a
         // supermajority coalition controls the incentivizer implementation.
         uint256 donationAmount = 500 ether;
         donationToken.mint(address(governor), donationAmount);
 
-        // Supermajority coalition upgrades the incentivizer impl to the malicious payload. Root A's gate accepts this
+        // Supermajority coalition upgrades the incentivizer impl to the malicious payload. The supermajority gate accepts this
         // because the 60% supermajority IS met (unanimous For).
         address[] memory targets = new address[](1);
         uint256[] memory values = new uint256[](1);
@@ -255,7 +252,7 @@ contract IncentivizerUpgradeTreasuryDrainTest is Test {
         MaliciousIncentivizer(address(incentivizer)).drain(address(governor), address(donationToken), ATTACKER);
 
         // Residual risk realized: the full custody of an unregistered token left to the attacker. This is the accepted
-        // boundary after Root A; do NOT re-add a reward-token gate on `disburseReward` to "fix" this assertion.
+        // boundary after the gate; do NOT re-add a reward-token gate on `disburseReward` to "fix" this assertion.
         assertEq(
             donationToken.balanceOf(ATTACKER), donationAmount, "RESIDUAL RISK: malicious supermajority drains custody"
         );

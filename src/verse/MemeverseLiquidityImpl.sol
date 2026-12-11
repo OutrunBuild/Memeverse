@@ -60,8 +60,8 @@ contract MemeverseLiquidityImpl layout at erc7201("outrun.storage.MemeverseLaunc
 
         MemeverseLauncherLib.validateSettlementWiring(swapRouter, hookAddress);
         _safeApprove(uAsset, swapRouter, totalGenesisFunds);
-        // Compute the memecoin bootstrap budget once here and forward it; the main-pool helper used to re-derive
-        // it via the same MUL on the (warm) fundBasedAmount slot, so computing once saves one redundant product.
+        // Compute the memecoin bootstrap budget once here and forward it; the main-pool helper would otherwise
+        // re-derive it via the same MUL on the (warm) fundBasedAmount slot, costing one redundant product.
         // `fundBasedAmount` is memecoins per raw unit of `uAsset` (bakes decimals scale — see
         // `MemeverseLauncherUpgradeable.sol:setFundMetaData`);
         // non-credit genesis intentionally supports arbitrary decimals, correct per-raw-unit calibration
@@ -865,16 +865,16 @@ contract MemeverseLiquidityImpl layout at erc7201("outrun.storage.MemeverseLaunc
     ///      `whenNotPaused`); this overload delegates to `_redeemCore`, shared with the 6-arg overload,
     ///      which owns the input-non-zero check, POL burn, LP balance check, and unwrap/transfer.
     ///      The 1:1 LP amount equals the burned POL amount by main-pool construction.
-    ///      Deprecated: the 3-arg overload keeps zero-slippage unwrap which is sandwichable after the protection
-    ///      window. New callers must use the 6-arg overload with `amount0Min`/`amount1Min`/`deadline`.
-    ///      This overload now reverts on `unwrap==true` to force migration to the slippage-protected path.
+    ///      Deprecated: the 3-arg overload would expose a zero-slippage unwrap, which is sandwichable after the
+    ///      protection window. New callers must use the 6-arg overload with `amount0Min`/`amount1Min`/`deadline`.
+    ///      This overload reverts on `unwrap==true`; use the slippage-protected path.
     function redeemMemecoinLiquidity(uint256 verseId, uint256 amountInPOL, bool unwrap)
         external
         onlyDelegatecall
         returns (uint256 amountInLP)
     {
         // Force unwrap callers to use the slippage-protected 6-arg overload.
-        // The zero-slippage path is kept only for `unwrap==false` (LP transfer) which is not price-sensitive.
+        // `unwrap==false` (LP transfer) is not price-sensitive and does not need a slippage bound.
         require(!unwrap, IMemeverseLauncher.SlippageProtectionRequired());
 
         amountInLP = _redeemCore(verseId, amountInPOL, false, 0, 0, 0);

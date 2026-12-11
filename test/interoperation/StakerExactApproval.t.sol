@@ -55,7 +55,7 @@ contract SpoofedYieldVault {
 
     /// @notice Attacker-controlled deposit: first tries to pull every memecoin the staker holds; with the
     ///         exact-amount approval that overdraft must revert, leaving only the exact granted `assets` pullable.
-    /// @param assets Amount the staker asked to deposit (the exact approval cap post-fix).
+    /// @param assets Amount the staker asked to deposit (the exact approval cap).
     /// @param receiver Share receiver requested by the staker (recorded only).
     /// @return shares Shares minted to the receiver (the mock mints nothing; the value is unconstrained).
     function deposit(uint256 assets, address receiver) external returns (uint256 shares) {
@@ -63,7 +63,7 @@ contract SpoofedYieldVault {
         lastDepositReceiver = receiver;
         observedAllowance = IERC20(token).allowance(staker, address(this));
         attemptedDrain = IERC20(token).balanceOf(staker);
-        // Post-fix the staker granted only `assets`; pulling the full balance must revert (ERC20InsufficientAllowance).
+        // The staker grants only `assets`; pulling the full balance must revert (ERC20InsufficientAllowance).
         try IERC20(token).transferFrom(staker, attacker, attemptedDrain) {
             revert("F02: overdraft succeeded - fix regressed");
         } catch {
@@ -75,11 +75,11 @@ contract SpoofedYieldVault {
     }
 }
 
-/// @notice Regression test (post-fix): exact-amount approval caps loss to the bridged amount. The staker's
+/// @notice Regression test: exact-amount approval caps loss to the bridged amount. The staker's
 ///         `lzCompose` approves (exactly the bridged amount) and deposits into ANY contract address decoded from
-///         the compose payload, so an attacker can still force a deposit into an attacker contract — but that
-///         contract can now pull at most the amount the attacker bridged, and can no longer drain the staker's
-///         entire memecoin balance, including other users' stranded/pending compose funds. The harness vault LIES
+///         the compose payload, so an attacker can force a deposit into an attacker contract — but that
+///         contract can pull at most the amount the attacker bridged, not the staker's entire memecoin balance
+///         or other users' stranded/pending compose funds. The harness vault LIES
 ///         in `asset()` (reports the real memecoin) to pass the token-vault binding check, so the tests
 ///         exercise the binding + exact-approval defense layers together, as they stack on the
 ///         genuine-bridge attack path.
@@ -183,8 +183,7 @@ contract StakerExactApprovalTest is ComposerEndpointFixture {
         // msg.sender of staker.lzCompose is the composer at LOCAL_ENDPOINT, so the `localEndpoint` check passes.
         // The vault's `asset()` lie (reports the real memecoin) passes the binding check — the delivered
         // token IS the memecoin here — so the attack reaches the exact-approval layer, where the exact-amount approval is
-        // the backstop. Post-fix this succeeds: the vault's overdraft attempt reverts, its exact-amount pull does
-        // not.
+        // the backstop. The vault's overdraft attempt reverts; its exact-amount pull succeeds.
         vm.prank(ATTACKER);
         composer.lzCompose(address(memecoin), address(staker), attackGuid, 0, attackComposeMessage, bytes(""));
 
@@ -257,7 +256,7 @@ contract StakerExactApprovalTest is ComposerEndpointFixture {
     ///         and the staker runs the
     ///         full `lzCompose` path — exact-amount approval of 0, then `deposit(0, receiver)`. A regression that skips
     ///         the approve for zero amounts would leave any stale allowance intact; the pre-seeded residue below
-    ///         (simulating a pre-fix unlimited approval, or a vault that pulled less than granted) makes that
+    ///         (simulating a standing unlimited approval, or a vault that pulled less than granted) makes that
     ///         regression fail loudly. Nothing may move: zero allowance observed and left behind, custody balance
     ///         untouched, compose settled.
     function testZeroAmountComposeGrantsNoAllowance() external {
@@ -270,8 +269,8 @@ contract StakerExactApprovalTest is ComposerEndpointFixture {
         bridgeAndQueue(victimAmount, abi.encode(VICTIM, address(legitVault)), bytes32("victim-guid-zero"), VICTIM);
         assertEq(memecoin.balanceOf(address(staker)), victimAmount, "victim funds stranded in the staker");
 
-        // Pre-existing residual allowance (e.g. granted before the exact-approval fix, or left behind by a vault that
-        // pulled less than it was approved). Post-fix the zero-amount compose must still run `approve(vault, 0)` and
+        // Pre-existing residual allowance (e.g. granted before exact-amount approvals, or left behind by a vault that
+        // pulled less than it was approved). The zero-amount compose must still run `approve(vault, 0)` and
         // wipe it before `deposit`; a "skip approve when amount == 0" regression would preserve it and fail the
         // assertions below.
         vm.prank(address(staker));

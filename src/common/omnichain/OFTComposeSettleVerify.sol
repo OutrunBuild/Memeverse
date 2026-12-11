@@ -7,7 +7,7 @@ import {OFTComposeMsgCodec} from "@layerzerolabs/oft-evm/contracts/libs/OFTCompo
 import {IComposeState} from "../types/IComposeState.sol";
 
 /// @dev Shared delivery + authenticity proof for the two composers' `settlePendingCompose`. Both `YieldDispatcherUpgradeable` and
-///      `OmnichainMemecoinStakerUpgradeable` previously inlined the same verification prefix (endpoint `composeQueue` read,
+///      `OmnichainMemecoinStakerUpgradeable` use the same verification prefix (endpoint `composeQueue` read,
 ///      NotDelivered / AlreadyExecuted / keccak256 binding, amountLD); single-sourcing it here prevents the two
 ///      copies from drifting apart (a one-sided edit of the fund-release authorization gate would create a hole).
 library OFTComposeSettleVerify {

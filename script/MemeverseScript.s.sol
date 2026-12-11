@@ -1415,7 +1415,7 @@ contract MemeverseScript is BaseScript {
         _requireComposeQueueReadable(localEndpoint, "ENDPOINT_COMPOSE_QUEUE_NOT_READY");
 
         require(_readAddress(MEMEVERSE_LAUNCHER, "owner()") == owner, "LAUNCHER_OWNER_NOT_READY");
-        // Production exposes launcher wiring through the aggregate getter, not legacy public fields.
+        // Production exposes launcher wiring through the aggregate getter, not individual public getters.
         IMemeverseLauncher.LauncherContracts memory launcherContracts =
             IMemeverseLauncher(MEMEVERSE_LAUNCHER).getLauncherContracts();
         _requireLauncherWiringReady(launcherContracts);

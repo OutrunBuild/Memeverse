@@ -740,7 +740,7 @@ contract MemeverseScriptTest is Test {
         (address readyRouter, address readyHook) = _configureReadySwap();
         polend.setSettlementDustState(UETH, 0, 1);
         polend.setSettlementDustState(UUSD, 0, 1);
-        // The reserve-missing lever is no longer a readiness failure (the open batch idempotently
+        // The reserve-missing lever is not a readiness failure (the open batch idempotently
         // self-heals it), so break fund metadata instead - still a hard readiness gate.
         launcher.setFundMetaData(UETH, MIN_GREEN_MIN_TOTAL_FUND - 1, MIN_GREEN_FUND_BASED_AMOUNT);
 

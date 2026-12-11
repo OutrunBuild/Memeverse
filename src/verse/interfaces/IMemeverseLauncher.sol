@@ -144,12 +144,12 @@ interface IMemeverseLauncher is IMemeverseOFTEnum, ICrossChainSendErrors {
     }
 
     /// @notice Returns all launcher-configured contract addresses in a single call.
-    /// @dev Aggregates the previously separate address getters; intended for off-chain readers.
+    /// @dev Aggregates the address getters; intended for off-chain readers.
     /// @return contracts Launcher contract address bundle.
     function getLauncherContracts() external view returns (LauncherContracts memory contracts);
 
     /// @notice Returns all launcher-configured numeric parameters in a single call.
-    /// @dev Aggregates the previously separate numeric getters; intended for off-chain readers.
+    /// @dev Aggregates the numeric getters; intended for off-chain readers.
     /// @return parameters Launcher numeric parameter bundle.
     function getLauncherParameters() external view returns (LauncherParameters memory parameters);
 
@@ -350,8 +350,8 @@ interface IMemeverseLauncher is IMemeverseOFTEnum, ICrossChainSendErrors {
         returns (uint256 govFee, uint256 memecoinFee, uint256 polFee, uint256 executorReward);
 
     /// @notice Deprecated: redeems memecoin-side LP using POL by transferring LP shares; reverts on `unwrap == true`.
-    /// @dev The zero-slippage unwrap this overload used to expose is sandwichable, so `unwrap == true` now reverts
-    ///      with `SlippageProtectionRequired`; new callers must use the 6-arg overload with slippage protection.
+    /// @dev A zero-slippage unwrap is sandwichable, so `unwrap == true` reverts with `SlippageProtectionRequired`;
+    ///      use the 6-arg overload with slippage protection.
     ///      When `unwrap` is false, transfers LP shares, equivalent to the 6-arg overload with `unwrap == false`.
     /// @param verseId The memeverse id.
     /// @param amountInPOL The POL amount to redeem.

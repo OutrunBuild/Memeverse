@@ -365,14 +365,12 @@ contract MemeverseLauncherPOLendSettlementIntegrationTest is Test, MemeverseLaun
         assertGe(settlementUAsset, requiredBacking, "PT backing covered after redeem");
     }
 
-    /// @notice Verifies the mock PoolManager settle/take fix: a pol->uAsset swap settles the
-    ///         verse without the take() panic (0x11) that previously occurred.
-    /// @dev Before the fix, RealisticSwapManagerHarness.settle() only settled msg.sender's delta,
-    ///      not all deltas for the currency.  The hook's pol fee (accumulated virtually via
-    ///      _accountPoolBalanceDelta during beforeSwap) was never backed by a real transfer, so
-    ///      the hook's later take(pol, ...) panicked with insufficient balance.  The fix makes
-    ///      settle() settle all deltas at once (real PoolManager semantics), so the caller's
-    ///      payment backs the hook's fee and take() succeeds.
+    /// @notice Verifies the mock PoolManager settle/take behavior: a pol->uAsset swap settles the
+    ///         verse without a take() panic (0x11).
+    /// @dev RealisticSwapManagerHarness.settle() settles all deltas for the currency at once
+    ///      (real PoolManager semantics). The hook's pol fee (accumulated virtually via
+    ///      _accountPoolBalanceDelta during beforeSwap) is backed by the caller's payment, so
+    ///      the hook's later take(pol, ...) succeeds.
     ///
     ///      This test drives the real stack (Launcher + POLendUpgradeable + POLSplitterUpgradeable + Hook + Router +
     ///      PoolManager) through a pol->uAsset swap and the Locked->Unlocked settlement.
@@ -390,8 +388,8 @@ contract MemeverseLauncherPOLendSettlementIntegrationTest is Test, MemeverseLaun
         IMemeverseLauncher.Memeverse memory verse = launcher.getMemeverseByVerseId(VERSE_ID);
         address swapper = address(0xABCD);
 
-        // pol->uAsset swap: the operation that previously panicked at the hook's beforeSwap
-        // take(pol).  With the mock settle() fix, the swap succeeds and settlement completes.
+        // pol->uAsset swap: the hook's beforeSwap take(pol) is backed by the caller's payment,
+        // so the swap succeeds and settlement completes.
         vm.prank(launcherProxy);
         MockIntegrationLiquidProof(verse.pol).mint(swapper, 0.5 ether);
         _swapExactInput(swapper, verse.pol, address(uAsset), 0.5 ether);

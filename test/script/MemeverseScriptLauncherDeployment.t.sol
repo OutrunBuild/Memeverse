@@ -573,8 +573,7 @@ contract MemeverseScriptLauncherDeploymentTest is Test {
             UUSD
         );
 
-        // Before the fix this reverted with OwnableUnauthorizedAccount; now bootstrap wiring is
-        // deferred to the owner and the deploy completes.
+        // Bootstrap wiring is deferred to the owner; the deploy completes.
         productionHarness.deployMemeverseLauncherHarness(nonce);
 
         address proxy = outrunDeployer.deployments(address(productionHarness), launcherSalt);

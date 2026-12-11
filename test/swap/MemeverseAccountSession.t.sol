@@ -834,7 +834,7 @@ contract MemeverseAccountSessionRealV4Test is Test, HookStorageHelper {
     ///         (the `else` branch in DynamicFeeFacet), so they do NOT accumulate across principals.
     ///         Once fixed (batch keying changed to a non-rotatable identity), this assertion MUST flip:
     ///         assert instead that "the rotating shards' total accumulation >= the unsharded single-principal
-    ///         accumulation" (or rewrite against the post-fix correct invariant). Until then, this test
+    ///         accumulation" (or rewrite against the correct invariant). Until then, this test
     ///         passing means the bug is still present.
     /// @dev The batch is keyed by params.trader = session-captured activePrincipal = begin's msg.sender, which
     ///      is each fresh principal's own address. Each rotating principal's FIRST swap hits the `else` reset
@@ -895,10 +895,10 @@ contract MemeverseAccountSessionRealV4Test is Test, HookStorageHelper {
     }
 
     // -----------------------------------------------------------------
-    // R4-F06 characterization: end is a voluntary release, not a mandatory close
+    // Characterization: end is a voluntary release, not a mandatory close
     // -----------------------------------------------------------------
 
-    /// @notice R4-F06 characterization: omitting `endAccountSession` on a single-account frame does NOT revert.
+    /// @notice Characterization: omitting `endAccountSession` on a single-account frame does NOT revert.
     ///         The swap still succeeds and is attributed to the caller; `activePrincipal` remains set for the
     ///         remainder of this test frame (the outer transaction), and EIP-1153 transient storage auto-clears
     ///         it when the frame ends. This locks the code's actual behavior: the spec treats `end` as a
@@ -908,7 +908,7 @@ contract MemeverseAccountSessionRealV4Test is Test, HookStorageHelper {
     ///      of `test_multiUserBatchRouterAttributesCallbacksToAAndIsUnsupported`. Within the same Foundry test
     ///      frame `activeAccountSessionPrincipal()` still reads A because transient auto-clear only happens at
     ///      frame (tx) end, not mid-frame.
-    function test_omittedEndOnSingleAccountStillSucceeds_r4f06Characterization() external {
+    function test_omittedEndOnSingleAccountStillSucceedsCharacterization() external {
         vm.prank(address(accountA));
         hook.beginAccountSession();
         vm.prank(address(accountA));
@@ -919,18 +919,18 @@ contract MemeverseAccountSessionRealV4Test is Test, HookStorageHelper {
         assertGt(
             uint256(hook.addressBatchStateOf(address(accountA), poolId).batchStartTs),
             0,
-            "R4-F06 char: swap succeeds even when end is omitted"
+            "char: swap succeeds even when end is omitted"
         );
 
         // Within this test frame the session is still active; transient auto-clear happens at frame (tx) end.
         assertEq(
             hook.activeAccountSessionPrincipal(),
             address(accountA),
-            "R4-F06 char: activePrincipal still set within tx when end omitted"
+            "char: activePrincipal still set within tx when end omitted"
         );
     }
 
-    /// @notice R4-F06 characterization: when `end` is omitted, a later `begin` from another account in the SAME
+    /// @notice Characterization: when `end` is omitted, a later `begin` from another account in the SAME
     ///         transaction reverts with `AccountSessionAlreadyActive`. This is the executable evidence that end
     ///         remains the only clearing entry point within a transaction, so a multi-account serial frame still
     ///         requires the prior account to end before the next can begin.

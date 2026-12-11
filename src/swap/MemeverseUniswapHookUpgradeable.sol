@@ -529,8 +529,8 @@ contract MemeverseUniswapHookUpgradeable layout at erc7201("outrun.storage.Memev
         if (params.to == address(0)) revert ZeroAddress();
         SwapGuardMath.revertIfNativeCurrencyUnsupported(params.currency0, params.currency1);
         // Out-of-order currencies must not be silently re-sorted into the canonical pool (this core API
-        // trusts the caller's ordering): previously the unsorted key mapped to a nonexistent poolId that
-        // reverted `PoolNotInitialized` below, so keep failing closed with the same error here.
+        // trusts the caller's ordering): an unsorted key maps to a nonexistent poolId, so fail closed
+        // with `PoolNotInitialized` here, before the pool lookup.
         if (Currency.unwrap(params.currency0) > Currency.unwrap(params.currency1)) revert PoolNotInitialized();
         PoolKey memory key = MemeversePoolKeyLib.hookPoolKey(
             Currency.unwrap(params.currency0), Currency.unwrap(params.currency1), address(this)
@@ -606,8 +606,8 @@ contract MemeverseUniswapHookUpgradeable layout at erc7201("outrun.storage.Memev
         if (params.recipient == address(0)) revert ZeroAddress();
         SwapGuardMath.revertIfNativeCurrencyUnsupported(params.currency0, params.currency1);
         // Out-of-order currencies must not be silently re-sorted into the canonical pool (this core API
-        // trusts the caller's ordering): previously the unsorted key mapped to a nonexistent poolId that
-        // reverted `PoolNotInitialized` on the getLiquidity check below, so keep failing closed here.
+        // trusts the caller's ordering): an unsorted key maps to a nonexistent poolId, so fail closed
+        // with `PoolNotInitialized` here, matching the getLiquidity check below.
         if (Currency.unwrap(params.currency0) > Currency.unwrap(params.currency1)) revert PoolNotInitialized();
         PoolKey memory key = MemeversePoolKeyLib.hookPoolKey(
             Currency.unwrap(params.currency0), Currency.unwrap(params.currency1), address(this)

@@ -45,6 +45,7 @@ contract RouterSettlementAccountingHandler is Test {
     PoolKey internal key;
 
     uint256 public expectedRegularTreasuryFee;
+    uint256 public successfulSwaps;
 
     constructor(MemeverseUniswapHookUpgradeable _hook, MockERC20 _token0, address _treasury, PoolKey memory _key) {
         hook = _hook;
@@ -97,6 +98,7 @@ contract RouterSettlementAccountingHandler is Test {
         // The expectation is quote-derived (not the observed delta), so the top-level invariant
         // detects cumulative quote/execution drift and treasury funding outside this handler.
         expectedRegularTreasuryFee += quote.estimatedProtocolFeeAmount;
+        ++successfulSwaps;
     }
 
     function _min(uint256 a, uint256 b) internal pure returns (uint256) {
@@ -150,6 +152,7 @@ contract MemeverseSwapRouterSettlementInvariantTest is StdInvariant, Test, HookS
         hook.setPoolInitializer(address(this));
         hook.authorizePoolInitialization(key, SQRT_PRICE_1_1, false);
         manager.initialize(key, SQRT_PRICE_1_1);
+        seedActiveLiquiditySharesForTest(address(hook), key.toId(), address(this), 1e18);
         hook.setProtocolFeeCurrency(key.currency0, true);
 
         accountingHandler = new RouterSettlementAccountingHandler(hook, token0, treasury, key);
@@ -164,6 +167,10 @@ contract MemeverseSwapRouterSettlementInvariantTest is StdInvariant, Test, HookS
         token0.mint(address(accountingHandler), 1_000_000 ether);
 
         targetContract(address(accountingHandler));
+        bytes4[] memory selectors = new bytes4[](2);
+        selectors[0] = RouterSettlementAccountingHandler.regularSwap.selector;
+        selectors[1] = RouterSettlementAccountingHandler.warp.selector;
+        targetSelector(FuzzSelector({addr: address(accountingHandler), selectors: selectors}));
     }
 
     /// @notice Ensures the treasury balance equals the sum of quoted protocol fees accumulated by
@@ -172,6 +179,13 @@ contract MemeverseSwapRouterSettlementInvariantTest is StdInvariant, Test, HookS
     ///      funding outside the handler's swaps fails this invariant.
     function invariant_treasuryAccountingMatchesQuotedFees() external view {
         assertEq(token0.balanceOf(treasury), accountingHandler.expectedRegularTreasuryFee(), "treasury accounting");
+    }
+
+    /// @notice Canary proving the routed swap path is reachable and accrues a non-zero quoted protocol fee.
+    function test_RouterSwapAccountingLifecycleReachable() external {
+        accountingHandler.regularSwap(1 ether);
+        assertGt(accountingHandler.successfulSwaps(), 0, "regular swap not reached");
+        assertGt(accountingHandler.expectedRegularTreasuryFee(), 0, "quoted protocol fee is zero");
     }
 }
 
@@ -186,6 +200,7 @@ contract Permit2AccountingHandler is Test {
     PoolKey internal key;
 
     uint256 public expectedRegularTreasuryFee;
+    uint256 public successfulSwaps;
     uint256 public lastExpectedPermitAmount;
 
     constructor(
@@ -246,6 +261,7 @@ contract Permit2AccountingHandler is Test {
         lastExpectedPermitAmount = amount;
         _assertLastPermitPull(amount);
         assertEq(token0.balanceOf(treasury) - treasuryBefore, quote.estimatedProtocolFeeAmount, "regular fee");
+        ++successfulSwaps;
     }
 
     function _assertLastPermitPull(uint256 amount) internal view {
@@ -325,6 +341,7 @@ contract MemeverseSwapRouterPermit2InvariantTest is StdInvariant, Test, HookStor
         hook.setPoolInitializer(address(this));
         hook.authorizePoolInitialization(key, SQRT_PRICE_1_1, false);
         manager.initialize(key, SQRT_PRICE_1_1);
+        seedActiveLiquiditySharesForTest(address(hook), key.toId(), address(this), 1e18);
         hook.setProtocolFeeCurrency(key.currency0, true);
 
         accountingHandler = new Permit2AccountingHandler(hook, permit2, token0, treasury, key);
@@ -339,6 +356,10 @@ contract MemeverseSwapRouterPermit2InvariantTest is StdInvariant, Test, HookStor
         token0.mint(address(accountingHandler), 1_000_000 ether);
 
         targetContract(address(accountingHandler));
+        bytes4[] memory selectors = new bytes4[](2);
+        selectors[0] = Permit2AccountingHandler.regularSwap.selector;
+        selectors[1] = Permit2AccountingHandler.warp.selector;
+        targetSelector(FuzzSelector({addr: address(accountingHandler), selectors: selectors}));
     }
 
     /// @notice Ensures the treasury balance equals the sum of quoted protocol fees accumulated by
@@ -347,6 +368,13 @@ contract MemeverseSwapRouterPermit2InvariantTest is StdInvariant, Test, HookStor
     ///      funding outside the handler's swaps fails this invariant.
     function invariant_permit2TreasuryAccountingMatchesQuotedFees() external view {
         assertEq(token0.balanceOf(treasury), accountingHandler.expectedRegularTreasuryFee(), "treasury accounting");
+    }
+
+    /// @notice Canary proving the Permit2 routed swap path is reachable and accrues a non-zero quoted protocol fee.
+    function test_Permit2SwapAccountingLifecycleReachable() external {
+        accountingHandler.regularSwap(1 ether);
+        assertGt(accountingHandler.successfulSwaps(), 0, "regular swap not reached");
+        assertGt(accountingHandler.expectedRegularTreasuryFee(), 0, "quoted protocol fee is zero");
     }
 
     /// @notice Test helper for invariant_permit2LastPullMatchesExpectedBudget.

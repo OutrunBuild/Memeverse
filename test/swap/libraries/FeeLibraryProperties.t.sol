@@ -8,6 +8,7 @@ import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
 
 import {FeeMath} from "src/swap/libraries/FeeMath.sol";
 import {DynamicFeeMath} from "src/swap/libraries/DynamicFeeMath.sol";
+import {ReferralMath} from "src/referral/libraries/ReferralMath.sol";
 import {IDynamicFeeFacet} from "src/swap/interfaces/IDynamicFeeFacet.sol";
 
 /// @title FeeLibraryProperties
@@ -185,6 +186,39 @@ contract FeeLibraryProperties is Test {
         assertLe(wad, 1e18, "wad above 1e18");
         if (elapsed == 0) assertEq(wad, 1e18, "endpoint at 0");
         if (elapsed == duration) assertEq(wad, 0, "endpoint at duration");
+    }
+
+    // ---------------------------------------------------------------------------------
+    // FullMath division-heavy bounds (fuzz layer; symbolic bitvector solvers time out)
+    // ---------------------------------------------------------------------------------
+
+    /// @notice A fee below one hundred percent never exceeds the amount it is charged on.
+    function testFuzz_FeeOnAmountNeverExceedsAmount(uint256 amount, uint256 feeBps) external pure {
+        feeBps = bound(feeBps, 0, FeeMath.BPS_BASE);
+        assertLe(FeeMath.feeOnAmount(amount, feeBps), amount, "fee exceeds amount");
+    }
+
+    /// @notice Crystallized LP fees never exceed the balance when per-share growth is at most one Q128 unit.
+    function testFuzz_ClaimableFeeBoundedByBalance(uint256 balance, uint256 feeOffsetSeed, uint256 growthSeed)
+        external
+        pure
+    {
+        uint256 feeOffset = bound(feeOffsetSeed, 0, type(uint256).max - FeeMath.FEE_GROWTH_Q128);
+        uint256 growth = bound(growthSeed, 0, FeeMath.FEE_GROWTH_Q128);
+        uint256 claimable = FeeMath.claimableFee(balance, feeOffset + growth, feeOffset);
+        assertLe(claimable, balance, "claimable fee exceeds balance");
+    }
+
+    /// @notice The referral split never pays a referrer and trader more than the gross protocol fee.
+    function testFuzz_RebatePlusDiscountNeverExceedsProtocolFee(uint256 protocolFee, uint8 tier, uint16 settingBps)
+        external
+        pure
+    {
+        (uint16 rebateBps, uint16 discountBps) = ReferralMath.splitBps(tier, settingBps);
+        uint256 rebate = ReferralMath.shareOfFee(protocolFee, rebateBps);
+        uint256 discount = ReferralMath.shareOfFee(protocolFee, discountBps);
+        assertLe(discount, protocolFee, "discount exceeds protocol fee");
+        assertLe(rebate, protocolFee - discount, "rebate plus discount exceeds protocol fee");
     }
 
     // ---------------------------------------------------------------------------------

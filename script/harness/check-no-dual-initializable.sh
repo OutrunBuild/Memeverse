@@ -31,7 +31,9 @@ set -euo pipefail
 # in-file-rename) paths offline on synthetic fixtures in a temp dir (no forge, no repo mutation).
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$repo_root"
+source "$script_dir/lib/build-info-freshness.sh"
 
 run_walker() {
   python3 - "$@" <<'PYEOF'
@@ -254,25 +256,7 @@ GENEOF
   exit 0
 fi
 
-newest="$(ls -t out/build-info/*.json 2>/dev/null | head -n 1 || true)"
-# Stale inputs: any src/ or lib/ .sol newer than the newest artifact (lib bumps,
-# submodule upgrades), or remappings.txt / foundry.toml newer than it — config
-# changes can alter import resolution without touching src/ mtimes.
-if [[ -z "$newest" ]] \
-  || [[ -n "$(find src lib -name '*.sol' -newer "$newest" -print -quit 2>/dev/null)" ]] \
-  || { [[ -f remappings.txt ]] && [[ remappings.txt -nt "$newest" ]]; } \
-  || { [[ -f foundry.toml ]] && [[ foundry.toml -nt "$newest" ]]; }; then
-  echo "[check-no-dual-initializable] build-info missing or stale — running serialized forge build (may queue)"
-  if ! bash script/harness/forge-serialize.sh build; then
-    echo "[check-no-dual-initializable] CHECKER-ERROR: serialized forge build failed — see wrapper output above (may be an unrelated forge-lint baseline failure)" >&2
-    exit 1
-  fi
-  newest="$(ls -t out/build-info/*.json 2>/dev/null | head -n 1 || true)"
-  if [[ -z "$newest" ]]; then
-    echo "[check-no-dual-initializable] FAIL: no build-info artifacts found after forge build" >&2
-    exit 1
-  fi
-fi
+ensure_fresh_build_info "check-no-dual-initializable" "$repo_root"
 
 mapfile -t build_infos < <(ls -t out/build-info/*.json)
 

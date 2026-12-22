@@ -16,8 +16,11 @@
 - Spec anchor baseline: script/harness/spec-anchors-baseline.json (`version: 2`, `unresolved_anchors` only)
 - Spec baseline growth guard: script/harness/gate.sh verify (`spec_baseline_growth`, override `SPEC_BASELINE_GROWTH_APPROVED=1`)
 - Product Truth truth model: normative by default, with no inline evidence labels; `File.sol::symbol` references are checked mechanically
-- ADR checker: script/harness/check-adr.sh
-- ADR policy configuration: .harness/policy.json `orchestration_rules.adr` (`dir`, `index`, `template`, `local_only`, `required_paths`, `enabled`, `hard_block_on_broken`)
+- ADR store: docs/adr/** (Git-tracked, `local_only: false`, decision-driven)
+- ADR index/guide: docs/adr/README.md
+- ADR template: docs/adr/template.md
+- ADR checker: script/harness/check-adr.sh (lightweight Nygard/MADR checks; ADRs may reference code)
+- ADR policy configuration: .harness/policy.json `orchestration_rules.adr` (`dir`, `index`, `template`, `local_only: false`, `required_paths: []`, `enabled`, `hard_block_on_broken`)
 - Code containment checker: script/harness/check-code-containment.sh
 - Code containment policy configuration: .harness/policy.json `orchestration_rules.code_containment` (`path_patterns`, `forbidden_patterns`, `enabled`, `hard_block_on_broken`)
 - Implementation evidence: docs/IMPLEMENTATION_EVIDENCE.md
@@ -26,14 +29,6 @@
 - Scope-rule generator: script/harness/sync-agent-docs.sh (regenerates `.claude/rules/solidity-*.md` from the nested `src/AGENTS.md`, `script/AGENTS.md`, `test/AGENTS.md`; `--check` verifies no drift)
 - Generated scope rules: `.claude/rules/solidity-contracts.md` (from `src/AGENTS.md`), `.claude/rules/solidity-scripts.md` (from `script/AGENTS.md`), `.claude/rules/solidity-tests.md` (from `test/AGENTS.md`)
 - CI gate entrypoint: script/harness/ci-gate-entrypoint.sh
-
-## Local-only artifacts (gitignored, not version-controlled)
-
-These paths are local-only and are not distributed with the repository; clean clones and CI do not contain them. When the ADR directory is absent, the ADR checker skips validation and the gate emits `adr_status=skipped` instead of enforcing ADR requirements.
-
-- ADR index: docs/adr/README.md
-- ADR template: docs/adr/template.md
-- ADR records: docs/adr/*.md
 
 Mixed `harness_control` + Solidity changed-file sets are legal. The gate reports phase fields for `harness_writer_roles`, `code_writer_roles`, and `code_review_roles`.
 

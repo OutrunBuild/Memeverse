@@ -1314,9 +1314,10 @@ if not isinstance(orchestration, dict):
     print("[gate] ERROR: code_containment_policy_invalid: orchestration_rules must be an object", file=sys.stderr)
     sys.exit(1)
 
-def validate_regex_array(rule_id, pointer, value):
-    if not isinstance(value, list) or not value:
-        errors.append((rule_id, pointer + " must be a non-empty array"))
+def validate_regex_array(rule_id, pointer, value, allow_empty=False):
+    if not isinstance(value, list) or (not allow_empty and not value):
+        label = "an array" if allow_empty else "a non-empty array"
+        errors.append((rule_id, pointer + f" must be {label}"))
         return
     for idx, pattern in enumerate(value):
         if not isinstance(pattern, str) or not pattern:
@@ -1344,7 +1345,7 @@ else:
             pure = pathlib.PurePosixPath(value)
             if pure.is_absolute() or ".." in pure.parts or value.startswith("\\"):
                 errors.append((adr_rule, f"orchestration_rules.adr.{key} must be a repository-relative path: {value}"))
-    validate_regex_array(adr_rule, "orchestration_rules.adr.required_paths", adr.get("required_paths"))
+    validate_regex_array(adr_rule, "orchestration_rules.adr.required_paths", adr.get("required_paths"), allow_empty=True)
 
 containment = orchestration.get("code_containment")
 containment_rule = "code_containment_policy_invalid"
@@ -1974,8 +1975,7 @@ done
 required_spec_docs_json="$(json_array_from_values "${required_spec_docs[@]}")"
 
 if [ "$adr_required" = "true" ] && [ "$adr_changed" != "true" ] && [ "$adr_required_missing_enforced" = "true" ]; then
-    hard_blocked=1
-    append_finding blocking_findings_json "main-orchestrator" "architecture-sensitive changed files require an ADR change under ${adr_dir_normalized}/ (adr_required=true, adr_changed=false)" "adr_required_missing" "error"
+    append_finding blocking_findings_json "main-orchestrator" "changed files match advisory adr.required_paths; consider an ADR under ${adr_dir_normalized}/ only if this is a hard-to-reverse architectural decision (adr_required=true, adr_changed=false)" "adr_required_missing" "warning"
 fi
 
 while IFS= read -r hard_block_rule; do

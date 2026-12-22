@@ -64,7 +64,7 @@
 1. Harness Contract 层（流程 / 路由 / 验证 / 阻断）：`AGENTS.md`、`CLAUDE.md`、`.harness/**`（policy / schemas / runtime / baselines）、`script/harness/**`、`README.md`、`.github/workflows/**`、`.githooks/**`、`.claude/settings.json`、`docs/TRACEABILITY.md`、`docs/VERIFICATION.md`、`docs/SECURITY_AND_APPROVALS.md`。
 2. Product Truth 层（产品应当怎样的当前 approved revision）：`docs/spec/**`（全部）以及 `docs/ARCHITECTURE.md`、`docs/GLOSSARY.md`、`docs/implementation-map.md`、`docs/operations.md`。Product Truth 文档默认是规范性规范，使用 RFC 2119/8174 风格规范语言（必须 / 不得 / 应当 / 可以）；实现事实与验证属于 Implementation Evidence 层，不作为规范正文中的证明徽章。
 3. Implementation Evidence 层（实然证据）：`src/**`、`test/**`、`script/**`（含部署脚本，不含 `script/harness/**`）、CI 结果、gate / 部署命令产物与 `docs/IMPLEMENTATION_EVIDENCE.md`。代码引用只作可追溯性引用（`File.sol::<symbol>` / `*.t.sol::<test>`）。
-4. Decision 层（意图变更）：用户明确指令或批准计划，以及本地私有 `docs/adr/**`（`docs/adr/` 被 `.gitignore` 忽略，不提交、不推送远程，clean clone / CI 不含该目录）中按 §2.4 维护的架构决策记录（ADR）。Decision 只能经规范修订记录进入 Product Truth，不能直接充当产品真源，也不得绕过 Harness Contract；具体载体是按 `.harness/runtime/main-session-contract.md` 的授权证据协议记录的授权来源 + selected spec files + 批准行为，规范修订在变更集中携带该授权记录。
+4. Decision 层（意图变更）：用户明确指令或批准计划，以及纳入 Git 追踪的 `docs/adr/**` 中按 §2.4 维护的架构决策记录（ADR）。Decision 只能经规范修订记录进入 Product Truth，不能直接充当产品真源，也不得绕过 Harness Contract；具体载体是按 `.harness/runtime/main-session-contract.md` 的授权证据协议记录的授权来源 + selected spec files + 批准行为，规范修订在变更集中携带该授权记录。
 
 ### 2.1 按问题域定权威
 
@@ -87,20 +87,17 @@
 
 - 规范规则与实现不一致 = conformance failure。Product Truth 规范默认规范性规范；语义层面的规范-实现不一致由 main session / `spec-reviewer` / review 在派发与验收链路中发现，fail-closed 停止当前工作并记录 conformance failure（记入授权证据 / 文档轮记录），再走下列两条合法出口。
 - 合法出口只有两条：(a) 修实现 / 测试，使其符合当前 approved 规范；(b) Decision 记录意图变更 → 修订规范 → `spec-reviewer` 通过 → 同一变更集内改实现（涉及架构变更时按 §2.4 提交 ADR）。
-- gate 自动阻断其可机检子集（未豁免代码引用 `missing`、`spec_ownership_missing`、`spec_baseline_growth`、`adr_required_missing`（仅本地 ADR store 存在时）等），不裁决语义冲突；不存在「spec 优先」或「src 优先」的自动裁决。
+- gate 自动阻断其可机检子集（未豁免代码引用 `missing`、`spec_ownership_missing`、`spec_baseline_growth` 等），不裁决语义冲突；不存在「spec 优先」或「src 优先」的自动裁决。
 - 代码引用校验失败：命中 baseline 的为 `stale`（存量豁免，不阻断）；未豁免的为 `missing`，gate verify 产生 `spec_anchor_broken` 并使 `spec_anchors_status=fail`（`hard_block_on_broken=true` 时 verdict `fail`；false 时仅 warning）。只有 `current` 引用可作为当前实现事实的可追溯引用；规范陈述不因引用校验失败失效。
 - 规范自相矛盾或不可判定 → invalid spec 阻断，要求改写为可判定规则；语义变更由 Decision 拍板。
 - 文档修订与实现变更在同一变更集；`doc_round` 必须逐项落账 gate 计算的 `required_spec_docs`（update 或带理由 no-update）。
 
 ### 2.4 架构决策记录（ADR）
 
-- 位置、角色与 local-only：`docs/adr/` 存放架构决策记录（ADR，MADR/Nygard 风格），用于记录架构边界、分层、接口/存储/升级模型、重要依赖或跨模块约定等决策的 Context / Decision / Consequences。ADR 是 Decision 层在仓库内的记录，不是 Product Truth 规范，不替代规范正文，也不能绕过 §2.3 的规范修订流程。`docs/adr/` 被 `.gitignore` 忽略，仅本地保留，不提交、不推送到远程；clean clone / CI 不含 ADR 目录，因此 ADR 校验与强制行为在目录缺失时被跳过，clean CI 无法机检强制 ADR 要求，这是已接受的边界。
-- 命名与编号：文件名为 `docs/adr/NNNN-<slug>.md`；`NNNN` 从 `0001` 开始四位连续递增，不跳号、不复用；被取代的 ADR 保留原文件与原编号，不删除。
-- Frontmatter 字段：`id`、`title`、`status`、`date` 为必填；`supersedes`、`superseded_by` 为可选（缺省视为空数组 `[]`）；编号 ADR 仅允许这六个键。`id` 必须为 `ADR-NNNN` 且与文件名四位编号一致；`date` 为真实存在的 `YYYY-MM-DD` 日期；`status` 只能是 `proposed`、`accepted`、`rejected`、`superseded`、`deprecated`；`supersedes` / `superseded_by` 出现时使用 inline 数组（`[]` 或 `["ADR-0001"]`）并在双向保持对称。状态为 `superseded` 时必须带非空 `superseded_by`，目标 ADR 的 `supersedes` 必须包含本源 id；非空 `superseded_by` 仅允许出现在状态为 `superseded` 的 ADR 上，`supersedes` 指向的目标 ADR 状态必须为 `superseded`。
-- 正文必填章节：`## Context`、`## Decision`、`## Consequences`；可另加辅助章节，不得省略这三节。
-- 索引与校验：`docs/adr/README.md` 维护固定列索引表 `| ID | Title | Status | Date | File |`（`supersedes` / `superseded_by` 只存于 frontmatter），与 ADR 文件保持同步；`script/harness/check-adr.sh` 校验 frontmatter/schema、状态枚举、编号连续性、必填章节、取代关系对称、索引同步，并对编号 ADR 文件执行 `code_reference` 校验（禁止源码/脚本/测试文件名、相对路径或代码锚点）。`orchestration_rules.adr.local_only: true` 时，本地 ADR 目录缺失则 checker exit 0 且 JSON 报 `skipped: true`（`checked_adrs=0`、`violations=[]`）；目录存在时才执行上述校验。
-- Gate 与 policy：每次 gate verify 输出 `adr_status`（`pass` / `fail` / `skipped`）；本地目录缺失时为 `skipped`，不产生 `adr_broken`。policy `adr.required_paths` 命中的变更路径若本变更集没有任何 `docs/adr/NNNN-*.md` 新增或更新，仅当本地 ADR 目录存在时 gate 阻断并报告 `adr_required_missing`；clean clone / CI 无本地目录时跳过该要求，无法机检强制。
-- 内容边界与引用方向：ADR 正文只记录决策概念（Context / Decision / Consequences / Alternatives），可引用 `docs/` 下的架构/规范文档与其他 ADR；ADR 间取代关系由 frontmatter 的 `supersedes` / `superseded_by` 与 README 索引表达。编号 ADR 文件不得引用代码：不得出现源码/脚本/测试文件名、相对路径或代码锚点，checker 的 `code_reference` 规则命中即 violation（exit 1）。ADR 不是 spec，不承载行为规范。反向禁止：代码（Solidity NatSpec、行内注释、error string）仍绝不引用 ADR 编号、ADR 路径或 `docs/**` 路径，开源代码注释必须自包含、在区块浏览器上可独立理解；`script/harness/check-code-containment.sh` 机械检查代码注释/字符串是否引用 ADR 或 docs 路径，命中即阻断。
+- 位置、角色与版本控制：`docs/adr/` 纳入 Git 版本控制（`local_only: false`），随代码历史、CI 与审计共享。仅当决策满足 `docs/adr/README.md` 的三问判据（难以回退、存在真实权衡、半年后不看会踩坑）时编写 ADR；日常配置/正则/surface 调整、bug 修复、可逆重构写在 commit message 中。ADR 属 Decision 层记录，不是 Product Truth 规范，也不能绕过 §2.3 的规范修订流程。
+- 轻量化格式：文件名为 `docs/adr/NNNN-<slug>.md`（不允许重号，允许跳号以便清理过时条目）；包含 H1 标题（`# ...`）与非空 `## Context`、`## Decision`、`## Consequences`；可选状态 `proposed | accepted | rejected | superseded | deprecated`（YAML frontmatter 或 `- Status:`）。
+- 校验与 gate：`script/harness/check-adr.sh` 仅校验命名格式、重号、symlink 越界、H1、必填节与已声明状态。`orchestration_rules.adr.required_paths` 默认为空数组；即便配置路径，gate 对 `adr_required_missing` 仅发射非阻断 `warning` 提醒，永不硬阻断。
+- 单向代码隔离：**ADR 可以引用代码**（文件、路径、合约、脚本、符号），保持决策具体可读；反向禁止依然强制：开源 Solidity 注释、NatSpec、error string 不得引用 ADR 编号、ADR 路径或 `docs/**` 路径（由 `script/harness/check-code-containment.sh` 机械强制）。
 
 ## 3. 推荐阅读顺序
 

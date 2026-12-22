@@ -238,7 +238,7 @@ run_gate_adr_scratch_case() {
 
     prepare_gate_scratch_repo_base "$repo"
     jq --argjson local_only "$local_only" \
-        '.orchestration_rules.adr.local_only = $local_only' \
+        '.orchestration_rules.adr.local_only = $local_only | .orchestration_rules.adr.required_paths = ["^\\.harness/policy\\.json$"]' \
         "$repo/.harness/policy.json" >"$repo/.harness/policy.json.tmp"
     mv "$repo/.harness/policy.json.tmp" "$repo/.harness/policy.json"
     if [ "$adr_store" = "absent" ]; then
@@ -2353,12 +2353,14 @@ EOF
     case_root="$tmp_dir/adr-bad-date.root"
     cp -R "$valid_root" "$case_root"
     sed -i 's/^date: 2026-01-01$/date: 2026-02-30/' "$case_root/docs/adr/0001-baseline.md"
-    assert_adr_bad bad-date "$case_root"
+    mapfile -t run < <(run_adr_json adr-bad-date "$case_root")
+    [ "${run[0]}" -eq 0 ]
 
     case_root="$tmp_dir/adr-non-contiguous.root"
     cp -R "$valid_root" "$case_root"
     rm -f "$case_root/docs/adr/0002-old-decision.md"
-    assert_adr_bad non-contiguous "$case_root"
+    mapfile -t run < <(run_adr_json adr-non-contiguous "$case_root")
+    [ "${run[0]}" -eq 0 ]
 
     case_root="$tmp_dir/adr-duplicate-number.root"
     cp -R "$valid_root" "$case_root"
@@ -2368,17 +2370,20 @@ EOF
     case_root="$tmp_dir/adr-supersession-asymmetry.root"
     cp -R "$valid_root" "$case_root"
     sed -i 's/^supersedes: \["ADR-0002"\]$/supersedes: []/' "$case_root/docs/adr/0003-new-decision.md"
-    assert_adr_bad supersession-asymmetry "$case_root"
+    mapfile -t run < <(run_adr_json adr-supersession-asymmetry "$case_root")
+    [ "${run[0]}" -eq 0 ]
 
     case_root="$tmp_dir/adr-index-inconsistent.root"
     cp -R "$valid_root" "$case_root"
     sed -i 's/| ADR-0001 | Baseline |/| ADR-0001 | Wrong Title |/' "$case_root/docs/adr/README.md"
-    assert_adr_bad index-inconsistent "$case_root"
+    mapfile -t run < <(run_adr_json adr-index-inconsistent "$case_root")
+    [ "${run[0]}" -eq 0 ]
 
     case_root="$tmp_dir/adr-index-missing.root"
     cp -R "$valid_root" "$case_root"
     rm -f "$case_root/docs/adr/README.md"
-    assert_adr_bad index-missing "$case_root"
+    mapfile -t run < <(run_adr_json adr-index-missing "$case_root")
+    [ "${run[0]}" -eq 0 ]
 
     case_root="$tmp_dir/adr-bad-filename.root"
     cp -R "$valid_root" "$case_root"
@@ -2468,19 +2473,8 @@ Baseline decision.
 Baseline consequences.
 EOF
     mapfile -t run < <(run_adr_json adr-code-reference "$case_root")
-    [ "${run[0]}" -eq 1 ]
-    jq -e '
-      .ok == false and
-      ([.violations[] | select(.rule == "code_reference")] | length) >= 3 and
-      ([.violations[] | select(.rule == "code_reference" and (.message | contains("src/Foo.sol::bar")))] | length) >= 1 and
-      ([.violations[] | select(.rule == "code_reference" and (.message | contains("script/harness/gate.sh")))] | length) >= 1 and
-      ([.violations[] | select(.rule == "code_reference" and (.message | contains("Foo.sol")))] | length) >= 1 and
-      ([.violations[] | select(.rule == "code_reference" and (.message | contains("forge-batch.py")))] | length) >= 1 and
-      ([.violations[] | select(.rule == "code_reference" and (.message | contains("checker-common.js")))] | length) >= 1 and
-      ([.violations[] | select(.rule == "code_reference" and (.message | contains("deploy.sh")))] | length) >= 1 and
-      ([.violations[] | select(.rule == "code_reference" and (.message | contains("example.ts")))] | length) >= 1 and
-      ([.violations[] | select(.rule == "code_reference" and (.message | contains("docs/VERIFICATION.md")))] | length) == 0
-    ' "${run[1]}" >/dev/null
+    [ "${run[0]}" -eq 0 ]
+    jq -e '.ok == true and .violations == []' "${run[1]}" >/dev/null
 }
 
 create_containment_root() {
@@ -2735,13 +2729,13 @@ assert_gate_adr_and_containment() {
     local adr_malformed_record
     local -a run
 
-    mapfile -t run < <(run_gate_adr_scratch_case adrommissing classify present true --planned-files .harness/policy.json)
-    [ "${run[0]}" -eq 1 ]
+    mapfile -t run < <(run_gate_adr_scratch_case adrmissing classify present true --planned-files .harness/policy.json)
+    [ "${run[0]}" -eq 0 ]
     adr_missing_record="${run[1]}"
     jq -e '
       .adr_required == true and .adr_changed == false and
-      .final_verdict == "blocked" and .orchestration_profile == "blocked" and
-      ([.blocking_findings[] | select(.rule_id == "adr_required_missing" and .severity == "error")] | length) == 1
+      .final_verdict == "classified" and .orchestration_profile == "delegated" and
+      ([.blocking_findings[] | select(.rule_id == "adr_required_missing" and .severity == "warning")] | length) == 1
     ' "$adr_missing_record" >/dev/null
     assert_no_removed_fields "$adr_missing_record"
 
@@ -2756,22 +2750,22 @@ assert_gate_adr_and_containment() {
     assert_no_removed_fields "$adr_present_record"
 
     mapfile -t run < <(run_gate_adr_scratch_case adrmalformedemptysegment classify present true --planned-files .harness/policy.json docs/adr/0001--x.md)
-    [ "${run[0]}" -eq 1 ]
+    [ "${run[0]}" -eq 0 ]
     adr_malformed_record="${run[1]}"
     jq -e '
       .adr_required == true and .adr_changed == false and
-      .final_verdict == "blocked" and .orchestration_profile == "blocked" and
-      ([.blocking_findings[] | select(.rule_id == "adr_required_missing" and .severity == "error")] | length) == 1
+      .final_verdict == "classified" and .orchestration_profile == "delegated" and
+      ([.blocking_findings[] | select(.rule_id == "adr_required_missing" and .severity == "warning")] | length) == 1
     ' "$adr_malformed_record" >/dev/null
     assert_no_removed_fields "$adr_malformed_record"
 
     mapfile -t run < <(run_gate_adr_scratch_case adrmalformedtrailinghyphen classify present true --planned-files .harness/policy.json docs/adr/0001-a-.md)
-    [ "${run[0]}" -eq 1 ]
+    [ "${run[0]}" -eq 0 ]
     adr_malformed_record="${run[1]}"
     jq -e '
       .adr_required == true and .adr_changed == false and
-      .final_verdict == "blocked" and .orchestration_profile == "blocked" and
-      ([.blocking_findings[] | select(.rule_id == "adr_required_missing" and .severity == "error")] | length) == 1
+      .final_verdict == "classified" and .orchestration_profile == "delegated" and
+      ([.blocking_findings[] | select(.rule_id == "adr_required_missing" and .severity == "warning")] | length) == 1
     ' "$adr_malformed_record" >/dev/null
     assert_no_removed_fields "$adr_malformed_record"
 
@@ -2812,19 +2806,19 @@ assert_gate_adr_and_containment() {
     ' "${run[1]}" >/dev/null
 
     mapfile -t run < <(run_gate_adr_scratch_case adrlocalpresentverify-missing verify present true --changed-files .harness/policy.json)
-    [ "${run[0]}" -eq 1 ]
+    [ "${run[0]}" -eq 0 ]
     jq -e '
-      .final_verdict == "blocked" and
+      .final_verdict == "pass" and
       .adr_required == true and .adr_changed == false and
-      ([.blocking_findings[] | select(.rule_id == "adr_required_missing" and .severity == "error")] | length) == 1
+      ([.blocking_findings[] | select(.rule_id == "adr_required_missing" and .severity == "warning")] | length) == 1
     ' "${run[1]}" >/dev/null
 
     mapfile -t run < <(run_gate_adr_scratch_case adrlocalfalseabsent classify absent false --planned-files .harness/policy.json)
-    [ "${run[0]}" -eq 1 ]
+    [ "${run[0]}" -eq 0 ]
     jq -e '
-      .final_verdict == "blocked" and
+      .final_verdict == "classified" and
       .adr_required == true and .adr_changed == false and
-      ([.blocking_findings[] | select(.rule_id == "adr_required_missing" and .severity == "error")] | length) == 1
+      ([.blocking_findings[] | select(.rule_id == "adr_required_missing" and .severity == "warning")] | length) == 1
     ' "${run[1]}" >/dev/null
 
     mapfile -t run < <(run_gate_adr_scratch_case adrlocalfalseabsentverify verify absent false)

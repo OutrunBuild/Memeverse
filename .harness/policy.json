@@ -58,19 +58,8 @@
       "index": "docs/adr/README.md",
       "template": "docs/adr/template.md",
       "hard_block_on_broken": true,
-      "local_only": true,
-      "required_paths": [
-        "^\\.harness/policy\\.json$",
-        "^\\.harness/schemas/.*\\.json$",
-        "^\\.harness/runtime/.*\\.md$",
-        "^script/harness/(gate|check-spec-anchors|check-adr|check-code-containment)\\.sh$",
-        "^script/harness/lib/adr-filename\\.js$",
-        "^script/harness/lib/checker-common\\.js$",
-        "^script/harness/lib/spec-anchors-baseline\\.js$",
-        "^docs/ARCHITECTURE\\.md$",
-        "^docs/adr/README\\.md$",
-        "^docs/adr/template\\.md$"
-      ]
+      "local_only": false,
+      "required_paths": []
     },
     "code_containment": {
       "enabled": true,
@@ -463,6 +452,8 @@
       "^AGENTS\\.md$",
       "^(src|test|script)/AGENTS\\.md$",
       "^CLAUDE\\.md$",
+      "^\\.agents/hooks\\.json$",
+      "^\\.agents/hooks/.*$",
       "^README\\.md$",
       "^\\.claude/agents/.*$",
       "^\\.claude/rules/.*$",

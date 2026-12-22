@@ -23,9 +23,9 @@ Read this file before editing any `.sol` file (all scopes), writing tests or moc
 
 ## Doc-Code Citation Convention
 
-- Documents under `docs/` other than the `review/` subdirectory and the local-only `docs/adr/` store, when they cite code, must cite it in `File.sol::function` or `File.sol` form (e.g. `MemeverseLaunchImpl.sol::_deployAndInitializeVerseTokens`); documents that cite no code are not required to cite code.
+- Documents under `docs/` other than the `review/` subdirectory, when they cite code, must cite it in `File.sol::function` or `File.sol` form (e.g. `MemeverseLaunchImpl.sol::_deployAndInitializeVerseTokens`); documents that cite no code are not required to cite code.
 - Do not write code line numbers in these documents (e.g. `MemeverseLaunchImpl.sol:130-131`): line numbers drift as code evolves and distort doc anchors; function names/symbols are the stable anchors.
-- Numbered ADR files follow the no-code content rule owned by `docs/ARCHITECTURE.md` §2.4: ADR bodies may cite documentation under `docs/` and other ADRs only, never implementation code.
+- ADRs under `docs/adr/` may cite code files, paths, contracts, scripts, and symbols freely so decisions stay concrete and readable (see `docs/ARCHITECTURE.md` §2.4).
 - New or modified documents that cite code must follow this convention; when reviewing these documents, treat violations as minor-level findings.
 
 ## Canonical-Home Restraint

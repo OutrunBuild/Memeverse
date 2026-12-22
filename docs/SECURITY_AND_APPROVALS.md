@@ -79,11 +79,11 @@ GenesisCredit 是 per-uAsset ERC20+OFT 凭证（`leveragedGenesisWithCredit` 用
 - **credit / uAsset decimals 一致性**：credit path 仅支持 `uAsset.decimals() == 18`（`InvalidUAssetDecimals` / `CreditDecimalsMismatch`）；放开到非 18-dec `uAsset` 或改可变 decimals 属于产品规则变化。见 [docs/spec/polend/genesis.md §4.1](spec/polend/genesis.md)。
 - **pause 应急开关（owner 全量冻结）**：`pause` / `unpause` 是 owner-only 全挡开关（OZ `ERC20Pausable`，每链独立）；放开为 permissionless、引入独立 pauser 角色、或缩小全挡范围属于权限边界变化。约束见 [docs/spec/invariants.md INV-27](spec/invariants.md) 与 [docs/operations.md §3.12](operations.md)。
 
-### 4.4 普通 Swap 动态费与 v4 费用边界 `[代码已证]`
+### 4.4 普通 Swap 动态费与 v4 费用边界
 
 已批准规则本体见 [docs/spec/swap/uniswap-v4.md §3.1–§3.2](spec/swap/uniswap-v4.md)（唯一 canonical）与 [INV-22](spec/invariants.md)。审阅判定边界：一次选费只以原始用户请求为输入；必须区分实际核心 delta 与最终用户 delta；跨币种金额不得相加；返佣不得超过本笔实际 protocol fee；四条请求/协议费币腿路径属产品规则；原始价格限制仅决定可执行性、不影响已选 `feeBps`；全范围端点 equality 必须拒绝。审阅不得把 fee-on-fee、自递归、多轮估算或部分成交作为安全修复重新引入；固定费路径与动态路径不能互相替代。v4 LP fee 的源码结构事实（新池初始化为零、当前无 `updateDynamicLPFee`、普通 `beforeSwap` 不返回 fee override）与 PoolManager protocol fee 的外部 controller 边界，不得被“补 runtime / 治理检查”类建议改写。
 
-### 4.5 Smart EOA transient session 审阅边界 `[代码已证]`
+### 4.5 Smart EOA transient session 审阅边界
 
 已批准规则本体见 [docs/spec/access-control.md §3.1](spec/access-control.md)、[docs/ARCHITECTURE.md §4.6](ARCHITECTURE.md) 与 [INV-23](spec/invariants.md)。审阅判定边界：`DynamicFeeFacet` 的执行 trader 必须是 Hook 捕获的 session principal，绝不得使用 `tx.origin` 或 outer submitter；`begin -> Router -> end` 的不可 catch、全成全败 frame 边界，以及 missing session、nested session、missing end、unauthorized end 的拒绝面必须逐项覆盖。Router identity、`hookData`、Universal Router `msgSender`、签名、EIP-712、ERC-1271 与 Router allowlist 都不是本方案的一部分，也不引入 persistent state 或 session Event——把它们作为“加固”重新提出属产品规则变化。
 
@@ -95,7 +95,19 @@ GenesisCredit 是 per-uAsset ERC20+OFT 凭证（`leveragedGenesisWithCredit` 用
 - **真实 `BalanceDelta` 是唯一结算依据**：`FlashDeltaMismatch` 只校验真实 delta 的币种、符号与完整成交结构，绝不比较历史 quote；审阅不得要求 Router 与离线 quote 相等、或把「真实结果偏离历史报价」当 revert 条件。
 - **principal 绑定与 canonical dependency 在资金动作前**：每个入口在任何转账、take、settle、split、merge 前须同时通过 `hook.activeAccountSessionPrincipal() == msg.sender` 与 `getCanonicalSwapDependencies()` 一致性校验（Router 自身接口与 Hook 同名 error 的区分见 yt-flash-swap.md §11）；审阅不得把它们后置到 callback 内或移除。
 - **dust 不可消费、baseline 必须精确恢复、买入 Splitter POL allowance 残留必须为 0、失败原子回滚**：完整约束集见 [INV-24](spec/invariants.md)；审阅不得把「用 Router 自有余额补差」「消费 dust 容忍误差」「残留 allowance」作为修复建议，不得放宽 fail-closed 语义。
-- **与普通 swap 共享费率规则**：底层 PT/POL 腿就是一次普通动态 swap，§4.4 的费率/容量/价格限制/referral 审阅边界完全适用；审阅不得要求 Router 重复收费、二次「修正 swap」或第二套 fee/referral 状态机。
+- **与普通 swap 共享费率规则**：底层 PT/POL 腿就是一次普通动态 swap，§4.4 的费率/容量/价格限制审阅边界完全适用；PT/POL 池不参与推荐返佣与折扣（审阅边界见 §4.7）；审阅不得要求 Router 重复收费、二次「修正 swap」或第二套 fee/referral 状态机。
+
+### 4.7 推荐返佣审阅边界
+
+以下约束推荐返佣（绑定 / 档位 / 返佣与折扣 / 领取，唯一 canonical 见 [docs/spec/referral/README.md](spec/referral/README.md)）的审阅边界。以下是产品规则（代码已实现并有测试覆盖），规则本体只在上述 spec、本文件不复述。全部规则已定稿，审阅不得改写；其中 D1–D6 已于 2026-12-12、D7 已于 2026-12-13 获用户批准（见 [docs/spec/referral/README.md §23.1](spec/referral/README.md)）：
+
+- **信任边界（hook ↔ Registry）**：组件、双向调用面与存储归属见 [docs/spec/referral/README.md §2](spec/referral/README.md)；放开 Registry 侧 `onlyHook` 或 hook 侧 `onlyRegistry` 的调用方校验、在 hook 与 Registry 之间搬移账本 / 返佣 custody 的归属，不得作为安全修复重新提出。
+- **claim 与返佣 custody**：`MemeverseReferralRegistryUpgradeable.sol::claimRebate` 的 CEI 与 custody 不变量见 [docs/spec/referral/README.md §10](spec/referral/README.md)；放宽 CEI 顺序或让 custody 计数与账本脱钩，不得作为安全修复重新提出。
+- **按链独立的代价**：用户换了设备或浏览器、用了不带该地址的其它前端、或集成方保存的地址已过期时，用户在其它链的首笔不会绑定原推荐人；合约不提供补救通道（规则见 [docs/spec/referral/README.md §4.3](spec/referral/README.md)）。
+- **权限**：权限矩阵（含外部 registrar 白名单）见 [docs/spec/referral/README.md §16](spec/referral/README.md)；改写权限归属或 registrar 白名单语义，不得作为安全修复重新提出。
+- **升级与期限延长**：规则见 [docs/spec/referral/README.md §18](spec/referral/README.md)；让期限窗口可缩短、可重置或可补空档，或绕开 UUPS 升级改常量，不得作为安全修复重新提出。
+- **必须升级为决策点的改动（§3）**：分账常量（总让利 / 折扣下限 / 推荐返佣下限 / T2 / T3）、A 的初始值、期限常量、权限与 registrar 白名单、`setHook` 一次性语义、升级与期限延长、外部输入（外部 registrar）、返佣 custody 与 claim 资金流，以及改动 D1、D2、D4–D7 的已批准取值（见 [docs/spec/referral/README.md §23.1](spec/referral/README.md)）：hook `initialize` 签名与部署前置条件（D1）、Router 报价入口不带推荐人地址的报价语义（D2；不带地址的报价对带地址的执行不是保守报价，传了地址必须用 `quoteSwapWithReferrer` 报同一个地址，见 [docs/spec/referral/README.md §12](spec/referral/README.md)）、事件 indexed（D4）、Lens 报价入口与 `SwapQuote` 字段及 `estimatedProtocolFeeAmount` 口径（D5）、四路径折扣落点与 `onReferredSwap` 调用时机（D6）、按笔归因与「绑定只在首笔交易时写一次、之后任何路径不改」（D7）。以上任一项的改动在确认前，reviewer 只能写成风险描述 / 原因 / 后果 / 可选方案 / 待确认决策点。
+- **报价数学的已知偏差（决策点，用户已决定暂不处理）**：报价数学与路径 2 的未打折核心输入回放只回放一段曲线，在跨刻度位图字边界或恰好填满交易者价格限制的池状态下与 v4 核心成交相差几个 wei，见 [docs/spec/referral/README.md §21.3](spec/referral/README.md) 与 §23.3。用户已决定本次推荐返佣任务暂不处理、修复留到之后另行安排；改报价数学不是普通修复，不得作为安全修复直接落地，何时处理、选哪种方式须先由用户另行安排并确认。
 
 ## 5. 审阅输出格式建议
 

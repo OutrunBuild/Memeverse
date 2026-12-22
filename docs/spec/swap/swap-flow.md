@@ -13,9 +13,9 @@
 
 ## 1. 总体交易执行流
 
-Router 调用 PoolManager、PoolManager 回调 Hook 的入口顺序，以及图中普通动态 Swap 的一次选费与最终用户 delta 结算，均为当前实现事实。`[代码已证]` 图中选费入口的静态模式分支（见 §1.1 池费率模式门）已随实现落地，同为 `[代码已证]`。
+Router 调用 PoolManager、PoolManager 回调 Hook 的入口顺序，以及图中普通动态 Swap 的一次选费与最终用户 delta 结算，均为当前实现事实。图中选费入口的静态模式分支（见 §1.1 池费率模式门）已随实现落地，同为当前实现。
 
-### 1.0 Smart EOA transient session 交易流 `[代码已证]`
+### 1.0 Smart EOA transient session 交易流
 
 ```mermaid
 sequenceDiagram
@@ -62,48 +62,25 @@ flowchart TD
 - swap 栈只支持 ERC20/ERC20 pair；native 拒绝规则与收费/币种边界见 [docs/spec/swap/uniswap-v4.md](uniswap-v4.md) §3。
 - 启动期保护通过 Hook 内的 `launch fee window` 费率逻辑体现。
 
-### 1.1 普通动态 Swap 的费用与 delta 流 `[代码已证]`
+### 1.1 普通动态 Swap 的费用与 delta 流
 
 > **非规范流程摘要。** 精确的一次选费、四路径、raw `sqrtPriceLimitX96`、全范围容量、核心/最终用户 delta 与拒绝规则均以 [uniswap-v4.md §3.1–§3.2](uniswap-v4.md) 为唯一 canonical；本节与其发生任何不一致时，以该 canonical 为准。
 
 对流程读者而言，`beforeSwap` 在普通动态路径开始时准备本笔 swap 的费用与核心执行上下文；PoolManager 完成核心 swap 后将实际核心 delta 交给 `afterSwap` 进行后续结算；Hook 调整后的最终用户 delta 返回 Router，由 Router 完成用户侧预算检查并返回结果。固定 fee 与 preorder settlement 不复用此普通动态流程。
 
-**池费率模式门 `[代码已证]`**：`beforeSwap` 的选费入口（`DynamicFeeFacet.sol::prepareSwapFee`）首先读取建池时落盘的每池费率模式 `poolDynamicFeeDisabled[poolId]`。动态费率模式池（主池 `memecoin/uAsset`）按上图一次动态选费；静态费率模式池（三个辅助池 `POL/uAsset`、`PT/uAsset`、`PT/POL`）在入口短路，直接返回静态费率 `max(FEE_BASE_BPS, launchFeeBps(t))`，跳过全部动态分量（adverse per-address、volatility、short）与动态状态读写（volatility anchor 刷新、`addressBatchState` 累积、`updateAfterSwap` 写入）；`DynamicFeeFacet.sol::quote` 与执行同门收敛，保证 preview == 执行。模式由建池参数 `disableDynamicFee`（`MemeverseSwapRouter.sol::createPoolAndAddLiquidity`，launcher-only）一次定型：建池交易内经 `MemeverseUniswapHookUpgradeable.sol::authorizePoolInitialization` 携带授权、`SwapFacet.sol::beforeInitializeLogic` 落盘，无 setter、建池后不可变。
+**池费率模式门**：`beforeSwap` 的选费入口（`DynamicFeeFacet.sol::prepareSwapFee`）首先读取建池时落盘的每池费率模式 `poolDynamicFeeDisabled[poolId]`。动态费率模式池（主池 `memecoin/uAsset`）按上图一次动态选费；静态费率模式池（三个辅助池 `POL/uAsset`、`PT/uAsset`、`PT/POL`）在入口短路，直接返回静态费率 `max(FEE_BASE_BPS, launchFeeBps(t))`，跳过全部动态分量（adverse per-address、volatility、short）与动态状态读写（volatility anchor 刷新、`addressBatchState` 累积、`updateAfterSwap` 写入）；`DynamicFeeFacet.sol::quote` 与执行同门收敛，保证 preview == 执行。模式由建池参数 `disableDynamicFee`（`MemeverseSwapRouter.sol::createPoolAndAddLiquidity`，launcher-only）一次定型：建池交易内经 `MemeverseUniswapHookUpgradeable.sol::authorizePoolInitialization` 携带授权、`SwapFacet.sol::beforeInitializeLogic` 落盘，无 setter、建池后不可变。
 
-### 1.2 返佣资金流（Referral Rebate）
+### 1.2 推荐返佣资金流（Referral）
 
-普通 swap 携带 referrer 且收取 protocol fee 时，SwapFacet 的返佣处理按收费入口分流：满足合并领取条件的 `beforeSwap` 路径直接执行 `_computeRebate` 与 `_settleProtocolFee`，并将 LP fee 与 rebate 合并为一次 `PoolManager.take` 至 hook proxy；其余仍收取 protocol fee 的 `beforeSwap` 分支，以及 `afterSwap` 的 protocol-fee 路径，经 `_collectProtocolFee` 处理，rebate 非零时单独 `take`。rebate custody 在 hook proxy（`address(this)` 在 delegatecall 下为 hook proxy），`pendingRebate` 账本在 Router storage。
+`MemeverseReferralRegistryUpgradeable`（下称 Registry）承载绑定、档位、返佣账本与领取，hook 只做结算、返佣 custody、`payRebate` 与本地 cache；每一笔公开 swap 都读 `hookData` 前 20 字节的推荐人地址——有效时这一笔的推荐人就是该地址，无效时是调用者在该链绑定里的推荐人——绑定只在该链首次公开 swap 写入一次，返佣与折扣只从协议费出。规则正文（这一笔的推荐人、四路径结算资金流、返佣账本与 custody/claim）唯一 canonical 见 [referral/README.md §5、§9、§10](../referral/README.md)，本节只给调用顺序，与其不一致时以该 canonical 为准。
 
-```mermaid
-sequenceDiagram
-    participant S as Swapper
-    participant PM as PoolManager
-    participant H as Hook (Router)
-    participant R as Referrer
+调用顺序（只写顺序；参与条件、金额规则与各步前置条件均见上文所链 canonical）：
 
-    S->>PM: swap(..., hookData=encodePacked(referrer))
-    PM->>H: beforeSwap / afterSwap
-    H->>H: entry shell delegatecall SwapFacet，_computeRebate 算 rebate，_settleProtocolFee 记账+emit 先于 treasury take
-    Note over H: toTreasury = protocolFee - rebate<br/>LP fee 留在 hook<br/>beforeSwap 主路径(lpFee>0 && protocolFee>0 && effSupply!=0)：LP fee take 与 rebate take 合并为一次 take(currencyIn, address(this), lpFee+rebate)，同币种同收款人合并，省一次 PoolManager take + 一次 ERC20 transfer；afterSwap / beforeSwap 边界仍各独立 take（rebate 由 _collectProtocolFee 内 take）
-    H->>H: 内联 pendingRebate[referrer][currency] += rebate + emit ReferralRebateAccrued（effect：写 hook storage，无 facet→facet delegatecall，无 PoolManager 调用）
-    H->>PM: take toTreasury 到 treasury
-    H->>PM: take LP fee 到 hook custody（beforeSwap 主路径并入下方 rebate take 合并）
-    H->>PM: take rebate 到 hook proxy（beforeSwap 主路径与 LP fee 合并为一次 take；afterSwap / 边界由 _collectProtocolFee 独立 take；interaction：address(this)，delta 记 hook 被 specifiedDelta credit 抵消；与记账同在 unlock callback 原子执行，take 失败整笔回滚）
-    PM-->>S: BalanceDelta
-
-    R->>H: claimRebate(currency, recipient)
-    Note over H: Router 直接实现, CEI: pendingRebate 先清零
-    H->>R: transfer rebate 到 recipient
-```
+- **首笔公开 swap**：hook 调 `Registry.onFirstSwap`（写 `firstTradeAt`；调用者尚未绑定时按 `hookData` 前 20 字节的有效地址绑定）→ 同一笔再按下一条的规则决定是否调 `Registry.onReferredSwap(principal, referrerHint, currency, P)` → 结算（国库 take、返佣 custody take）。
+- **后续 swap**（首笔在 `onFirstSwap` 之后走同一条规则）：这一笔有推荐人——cache 的 referrer 非零，或 cache 未绑定而这一笔 `hookData` 的地址有效——时调 `Registry.onReferredSwap(principal, referrerHint, currency, P)` → 结算（按这一笔的推荐人算，不写绑定）；cache 未绑定且地址无效时不调 `onReferredSwap`，协议费全额进国库。
+- **领取**：推荐人调 `Registry.claimRebate` → Registry 清零 pending → `hook.payRebate` 从 custody 转账。
 
 非规范提示：输入侧费用 take 在本笔用户输入 settle 进 PoolManager 之前执行，资金来自 PoolManager 该输入币的全局余额，因此单笔 swap 的费腿合计超过该余额时，交易在该 take 处整笔原子回滚；大额订单可拆单或待费衰减后重试，canonical 边界表述见 [uniswap-v4.md §3.3](uniswap-v4.md)。
-
-说明：
-
-- **rebate custody 在 hook proxy**：`MemeverseUniswapHookUpgradeable` 的 callback/fee logic 由 SwapFacet / DynamicFeeFacet 经 Router entry `delegatecall` 执行并共享 Router storage。rebate `take` recipient = `address(this)`（hook proxy），`pendingRebate` 在 Router storage，`claimRebate`/`pendingRebateOf` 入口在 hook。
-- **rebate currency = 该 swap protocol fee 的 currency**：由 `protocolFeeOnInput`（输入侧优先，否则输出侧；两侧均未注册的普通池落输入侧）决定；rebate 与 protocol fee 同币种（in-kind）。LP fee 始终位于输入侧（currencyIn），与 protocolFeeOnInput 无关。无 referrer 时不切 rebate，protocol 收全额 35%。
-- **claimRebate 在 hook 可调**：`MemeverseUniswapHookUpgradeable::claimRebate(currency, recipient)`（Router 直接实现）；hook 持有的 token 余额偿付能力见 [docs/spec/invariants.md](../invariants.md) INV-20。
-- **preorder settlement 路径不携带 referrer，不参与返佣**：`executePreorderSettlement` 走 `Launcher -> Hook -> SettlementFacet`（Router entry `delegatecall`，见 §3），`hookData = bytes("")`，普通 swap 的返佣路径（beforeSwap 主路径 `_computeRebate` + 合并 take，及 beforeSwap 边界 / afterSwap 的 `_collectProtocolFee`）均不触发，protocol 收全额固定 fee 不切 rebate。
 
 ### 1.3 PSM 储备卖出资金流（swapExactInToReserve）
 
@@ -141,7 +118,7 @@ sequenceDiagram
 - 该入口仅 exact-in，滑点保护只由 `minUAssetOut` 与 `minReserveOut` 两道下限承担。
 - **原子回滚**：swap 腿或赎回腿任一失败——含 PSM 侧 stock cap 耗尽、PSM 储备不足、PSM 暂停、尘埃量级 `uAssetOut` 被 PSM 以 ZeroInput 拒绝——整笔交易原子回滚，caller 的 memecoin 余额不变。
 - **入口级重入锁**：仅该入口带重入保护（Router 在 swap 腿后持有 uAsset，随后调用外部 PSM / 储备 token）；其余既有入口语义保持不变。
-- session 契约与 hookData 语义与普通 swap 完全一致：session 契约见 [swap-integration.md §1.1](swap-integration.md)，hookData（前 20 字节 packed referrer）见 [swap-integration.md §3.1](swap-integration.md)，此处不重述。
+- session 契约与 hookData 语义与普通 swap 完全一致：session 契约见 [swap-integration.md §1.1](swap-integration.md)，hookData（每一笔公开 swap 的推荐人地址）见 [swap-integration.md §3.1](swap-integration.md)，此处不重述。
 
 ---
 
@@ -160,13 +137,13 @@ flowchart TD
 - 新池初始化后会记录 `poolLaunchTimestamp`。
 - 在衰减窗口内，fee 从 `startFeeBps` 逐步下降到 `minFeeBps`。
 - 动态费率模式池（主池）窗口结束后回到常规动态费与最小费逻辑。
-- 静态费率模式池（三个辅助池，建池参数 `disableDynamicFee=true` 定型）把窗口内的 launch fee 作为唯一费率：`fee = max(launchFeeBps(t), FEE_BASE_BPS)`；窗口结束后恒为 `max(FEE_BASE_BPS, 当前 defaultLaunchFeeConfig.minFeeBps)`（默认配置下即 100 bps），全部动态分量关闭。`[代码已证]`
+- 静态费率模式池（三个辅助池，建池参数 `disableDynamicFee=true` 定型）把窗口内的 launch fee 作为唯一费率：`fee = max(launchFeeBps(t), FEE_BASE_BPS)`；窗口结束后恒为 `max(FEE_BASE_BPS, 当前 defaultLaunchFeeConfig.minFeeBps)`（默认配置下即 100 bps），全部动态分量关闭。
 
 ---
 
 ## 3. Preorder Settlement 显式通道
 
-> typed unlock payload、raw discriminator 路由、typed returndata 与 v4 self-call callback skip 均已实现。`[代码已证]`
+> typed unlock payload、raw discriminator 路由、typed returndata 与 v4 self-call callback skip 均已实现。
 
 ```mermaid
 sequenceDiagram
@@ -297,14 +274,14 @@ flowchart TD
 一句话概括：
 
 - 普通 swap：execute-or-revert，启动期靠费率衰减保护
-- 静态费率模式池（三个辅助池）不经 EWVWAP 判定：fee = max(baseFee, launchFee)。`[代码已证]`
+- 静态费率模式池（三个辅助池）不经 EWVWAP 判定：fee = max(baseFee, launchFee)。
 - 特殊启动结算：显式 `Launcher -> Hook -> SettlementFacet`（Router entry `delegatecall`），固定费率（数值见 [docs/spec/verse/accounting.md §7.4](../verse/accounting.md)）
 
 ---
 
 ## 8. YT Flash Swap 资金流
 
-YT Flash Swap 由独立的 `MemeverseYTFlashSwapRouter` 承载，与 `MemeverseSwapRouter` 相互独立。它复用同一 PT/POL v4 池与 Hook 费率/referral/account-session，但不复用普通 Router 的 Permit2/quote/退款分支。完整 canonical 以 [yt-flash-swap.md](yt-flash-swap.md) 为准；本节给出两条路径的资金流摘要。`[代码已证]`
+YT Flash Swap 由独立的 `MemeverseYTFlashSwapRouter` 承载，与 `MemeverseSwapRouter` 相互独立。它复用同一 PT/POL v4 池与 Hook 费率/account-session，但不复用普通 Router 的 Permit2/quote/退款分支。完整 canonical 以 [yt-flash-swap.md](yt-flash-swap.md) 为准；本节给出两条路径的资金流摘要。PT/POL 池不参与返佣/折扣，首笔 PT/POL flash swap 仍照常写 `firstTradeAt`（见 [referral/README.md §5.4](../referral/README.md)）。
 
 **核心约束**：真实 `BalanceDelta` 是唯一结算依据，不预拉 `maxPOLIn`，无退款分支；`FlashDeltaMismatch` 只校验真实 delta 的币种/符号/完整成交结构，绝不比较历史 quote。
 
@@ -326,7 +303,7 @@ sequenceDiagram
     R->>PM: unlock(contextHash)
     PM->>R: unlockCallback
     R->>PM: swap(y PT -> POL, exact-input)
-    PM->>H: beforeSwap/afterSwap（普通费率/referral）
+    PM->>H: beforeSwap/afterSwap（普通费率/account-session）
     Note over R,PM: 校验真实 delta: PT=-y, POL=+R_actual（否则 FlashDeltaMismatch）
     R->>R: 验证 0<R_actual<y, actualPOLIn=y-R_actual<=maxPOLIn
     R->>PM: take R_actual POL（清正 POL delta）
@@ -362,7 +339,7 @@ sequenceDiagram
     R->>PM: unlock(contextHash)
     PM->>R: unlockCallback
     R->>PM: swap(POL -> y PT, exact-output)
-    PM->>H: beforeSwap/afterSwap（普通费率/referral）
+    PM->>H: beforeSwap/afterSwap（普通费率/account-session）
     Note over R,PM: 校验真实 delta: PT=+y, POL=-Q_actual（否则 FlashDeltaMismatch）
     R->>R: 验证 0<Q_actual<y, polOut=y-Q_actual>=minPOLOut（否则在 take/pull/merge 前回滚）
     R->>PM: take y PT（清正 PT delta）

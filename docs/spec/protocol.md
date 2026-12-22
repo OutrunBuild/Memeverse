@@ -4,10 +4,7 @@
 
 本文档描述 Memeverse “产品真相层”规则，不做逐行代码注释。
 
-规则分层（从高到低）：
-- POLendUpgradeable / POLSplitterUpgradeable 当前规则真源：[docs/spec/polend/README.md](polend/README.md)。
-- 其他当前规则真源：`docs/spec/*.md`（含本文档）。
-- 落地证据：`src/**` 与 `test/**` 可验证行为。
+本文不重定义文档分层：文档分层与冲突状态机（fail-closed）见 [docs/ARCHITECTURE.md §2](../ARCHITECTURE.md)；规范唯一 home 见 §2，模块域 canonical-home 见 [docs/spec/README.md §2](README.md)；证据为 `src/**`、`test/**`、gate 与部署产物。
 
 ## 2. 系统目标
 
@@ -20,28 +17,29 @@
 
 | 模块 | 主要职责 | 对用户可见影响 | 规则状态 |
 | --- | --- | --- | --- |
-| `MemeverseRegistrationCenterUpgradeable` | 注册参数校验、symbol 占用与历史、多链分发 | 是否能注册、注册费与跨链分发成功与否 | 当前规则（代码已证） |
-| `MemeverseRegistrarAtLocal` / `MemeverseRegistrarOmnichainUpgradeable` | 把注册结果写入 Launcher | 本地/异链注册路径差异 | 当前规则（代码已证） |
-| `MemeverseLauncherUpgradeable` | verse 状态机与资金主编排 | Genesis/Refund/Locked/Unlocked 行为、领取/退款/赎回/分发 | 当前规则（代码已证） |
-| `MemeverseProxyDeployer` | memecoin/POL/vault/governor/incentivizer 部署或地址预测 | Locked 时治理与收益组件是否就绪 | 当前规则（代码已证） |
-| `MemeverseSwapRouter` + `MemeverseUniswapHookUpgradeable` | swap/liquidity 统一入口与费用引擎 | 交易费率、LP 记账、启动期费用曲线、preorder settlement 特权路径 | 当前规则（代码已证） |
-| `MemeverseYTFlashSwapRouter` | 无独立 YT AMM 的 POL↔YT flash swap，复用 PT/POL v4 池 + Hook fee/referral/account-session + POLSplitterUpgradeable split/merge | 是否能直接用 POL 买精确 YT 或卖精确 YT 换 POL；两入口、真实 BalanceDelta 结算、无 Permit2/quote 入参 | 当前规则（代码已证；详见 [swap/yt-flash-swap.md](swap/yt-flash-swap.md)） |
-| `Memecoin` / `MemePol` | 发行与销毁权限边界 | 谁可 mint、如何 burn、POL 与 LP 的关系 | 当前规则（代码已证） |
-| `MemecoinYieldVault` | memecoin 收益累积、份额化与延迟赎回 | 质押收益、请求赎回与延迟执行 | 当前规则（代码已证） |
-| `MemecoinDaoGovernorUpgradeable` + `GovernanceCycleIncentivizerUpgradeable` | DAO treasury 与投票激励周期 | 国库收入记录、周期奖励结算 | 当前规则（代码已证） |
-| `YieldDispatcherUpgradeable` / `MemeverseOmnichainInteroperation` / `OmnichainMemecoinStakerUpgradeable` | 跨链收益与跨链 staking 路径 | 异链 fee 要求、到帐目标（Governor / Vault） | 当前规则（代码已证） |
-| `POLendUpgradeable` / `POLSplitterUpgradeable` | 杠杆创世、PT/YT、辅助池、settlement、残值领取 | 杠杆 YT、PT/YT 兑付、辅助池退出、杠杆残值 | 当前规则（代码已证） |
+| `MemeverseRegistrationCenterUpgradeable` | 注册参数校验、symbol 占用与历史、多链分发 | 是否能注册、注册费与跨链分发成功与否 | 当前规则 |
+| `MemeverseRegistrarAtLocal` / `MemeverseRegistrarOmnichainUpgradeable` | 把注册结果写入 Launcher | 本地/异链注册路径差异 | 当前规则 |
+| `MemeverseLauncherUpgradeable` | verse 状态机与资金主编排 | Genesis/Refund/Locked/Unlocked 行为、领取/退款/赎回/分发 | 当前规则 |
+| `MemeverseProxyDeployer` | memecoin/POL/vault/governor/incentivizer 部署或地址预测 | Locked 时治理与收益组件是否就绪 | 当前规则 |
+| `MemeverseSwapRouter` + `MemeverseUniswapHookUpgradeable` | swap/liquidity 统一入口与费用引擎 | 交易费率、LP 记账、启动期费用曲线、preorder settlement 特权路径 | 当前规则 |
+| `MemeverseYTFlashSwapRouter` | 无独立 YT AMM 的 POL↔YT flash swap，复用 PT/POL v4 池 + Hook fee/referral/account-session + POLSplitterUpgradeable split/merge；PT/POL 池不参与推荐返佣/折扣（详见 [referral/README.md §5.4](referral/README.md)） | 是否能直接用 POL 买精确 YT 或卖精确 YT 换 POL；两入口、真实 BalanceDelta 结算、无 Permit2/quote 入参 | 当前规则（详见 [swap/yt-flash-swap.md](swap/yt-flash-swap.md)） |
+| `MemeverseReferralRegistryUpgradeable` | 推荐返佣 Registry（UUPS，继承 `OutrunOwnableUpgradeable`：按笔归因与绑定 / 档位 / 返佣账本 / 领取；无跨链同步）；规则以 [referral/README.md](referral/README.md) 为准 | 是否能绑定被推荐人、是否按档位切分协议费、被推荐人是否获得手续费折扣、推荐人能否领取返佣 | 当前规则（详见 [referral/README.md](referral/README.md)） |
+| `Memecoin` / `MemePol` | 发行与销毁权限边界 | 谁可 mint、如何 burn、POL 与 LP 的关系 | 当前规则 |
+| `MemecoinYieldVault` | memecoin 收益累积、份额化与延迟赎回 | 质押收益、请求赎回与延迟执行 | 当前规则 |
+| `MemecoinDaoGovernorUpgradeable` + `GovernanceCycleIncentivizerUpgradeable` | DAO treasury 与投票激励周期 | 国库收入记录、周期奖励结算 | 当前规则 |
+| `YieldDispatcherUpgradeable` / `MemeverseOmnichainInteroperation` / `OmnichainMemecoinStakerUpgradeable` | 跨链收益与跨链 staking 路径 | 异链 fee 要求、到帐目标（Governor / Vault） | 当前规则 |
+| `POLendUpgradeable` / `POLSplitterUpgradeable` | 杠杆创世、PT/YT、辅助池、settlement、残值领取 | 杠杆 YT、PT/YT 兑付、辅助池退出、杠杆残值 | 当前规则 |
 
-**`MemePol` 双 burn 重载区分**（当前规则，代码已证）：
+**`MemePol` 双 burn 重载区分**（当前规则）：
 - `burn(address,uint256)`（`MemePol.sol::burn(address,uint256)`）：第三方可调用，`msg.sender != account` 时先 `_spendAllowance`（需 allowance）再 `_burn`；自烧（`msg.sender == account`）跳过 allowance 分支。
 - `burn(uint256)`（`MemePol.sol::burn(uint256)`）：仅自烧，无 allowance 分支。
 - `Memecoin.burn(uint256)`（`Memecoin.sol::burn`）：仅自烧。
 
-**token 层 mint/burn 零值拒绝边界**（当前规则，代码已证）：
+**token 层 mint/burn 零值拒绝边界**（当前规则）：
 - 五条外部入口 `Memecoin.sol::mint`、`Memecoin.sol::burn`、`MemePol.sol::mint`、`MemePol.sol::burn(address,uint256)`、`MemePol.sol::burn(uint256)` 在 `amount == 0` 时一律 revert `ZeroInput`；该边界与权限边界正交——mint 仅 launcher 可调（外部调用不可达），burn 侧对外部调用者直接可达。
 - 对照：ERC20 `transfer` 0 值仍允许（零额跳过惯例见 [common/common-foundations.md §2](common/common-foundations.md)）；OFT send 的跨链 burn/mint 走内部供给通道，不经这五条外部入口的 `ZeroInput` 检查，亚尘 send 的源链 burn 0 / 目的链 mint 0 为合法行为（见 [interoperation/layerzero-oapp-oft.md §3.4](interoperation/layerzero-oapp-oft.md)）。
 
-**POL token 命名约定**（当前规则，代码已证）：
+**POL token 命名约定**（当前规则）：
 - POL token 的 name/symbol 固定使用 `POL-` + verse name/symbol 前缀（`MemeverseLaunchImpl.sol::_deployAndInitializeVerseTokens`）。
 - 同族固定前缀：`PT-`/`YT-`（PT/YT token，`POLSplitterUpgradeable.sol::initializeVerse`）、`Staked `（name）/`s`（symbol）（yield vault，`MemeverseLaunchImpl.sol::_deployGovernanceComponents`）。
 - 这是固定命名约定，集成者可据此识别与展示各 token。

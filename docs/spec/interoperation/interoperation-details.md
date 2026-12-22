@@ -42,12 +42,12 @@
 
 - `TokenType.MEMECOIN`
   - receiver 为合约时 -> `YieldVault.accumulateYields`
-  - receiver 不是合约时 -> revert `ReceiverNotDeployed`（非零金额在任何资金移动前 revert，帧保持可重试）
+  - receiver 不是合约时 -> 在 `_settleToContract` 直接调用处 fail closed revert（无具名错误；MEMECOIN 经 `asset()` 空返回 ABI-decode revert、UASSET 经 `_safeApprove` 后 void `receiveTreasuryIncome` 的编译期 EXTCODESIZE 检查 revert；整笔交易回滚、净资金零移动，帧保持可重试）
 - `TokenType.UASSET`
   - receiver 为合约时 -> `Governor.receiveTreasuryIncome`
-  - receiver 不是合约时 -> revert `ReceiverNotDeployed`（与 MEMECOIN 同分支，不再路由 `protocolTreasury`）
+  - receiver 不是合约时 -> 与 MEMECOIN 同类在 `_settleToContract` 直接调用处 fail closed revert（无具名错误；不再路由 `protocolTreasury`；整笔回滚、帧保持可重试）
 
-> no-code receiver（EOA / 未部署地址）不再按 `tokenType` 分流（旧分流已删除：MEMECOIN→`IBurnable.burn`（`isBurned = true`）、UASSET→`_transferOut` 到 `protocolTreasury`）；`_settle` 在任何资金移动前 revert 具名 error `ReceiverNotDeployed()`（定义于 `IYieldDispatcher.sol` 错误区）——CEI 写入整体回滚使帧保持可重试、资金滞留 dispatcher 可对账，receiver 落码后经 `settlePendingCompose` 免许可重试走 `_settleToContract` 正常结算（可愈帧不终态消费，与 `IComposeState` 哲学及 `NonTreasuryToken` 分支同型）；完整机制、重试步骤与协议路径动机（治理链 Locked 前跨链 fee 送无码 CREATE2 预测地址，该时序为活性前提而非损失前提）唯一权威见 [operations.md §3.13](../../operations.md)。不变项：零金额早退（`Settled` + `OFTProcessed(amount=0)`）不变；自引用消费（`ComposeRejected`）不变；`OFTProcessed`/`ComposeSettled` 的 `isBurned`/`burnedAtDispatcher` 字段保留兼容但此后恒为 `false`；`protocolTreasury` 仅保留配置面（`initialize` 参数 + `onlyOwner` 的 `setProtocolTreasury`（非零校验）+ `ProtocolTreasuryChanged` 事件），不再作为任何结算路径的资金去向。
+> no-code receiver（EOA / 未部署地址）不按 `tokenType` 分流（旧分流已删除：MEMECOIN→`IBurnable.burn`（`isBurned = true`）、UASSET→`_transferOut` 到 `protocolTreasury`）；`_settle` 直接进入 `_settleToContract`，无码 receiver 在直接调用处 fail closed revert（无具名错误，原具名错误及 `IYieldDispatcher.sol` 对应错误声明已删除）：MEMECOIN 分支的 `asset()` 绑定读回因空返回 ABI-decode revert，UASSET 分支的 `_safeApprove` 后 void `receiveTreasuryIncome` 调用经编译期 EXTCODESIZE 检查 revert；整笔交易回滚使 CEI 写入回滚、帧保持可重试、净资金零移动滞留 dispatcher 可对账，receiver 落码后经 `settlePendingCompose` 免许可重试走 `_settleToContract` 正常结算（可愈帧不终态消费，与 `IComposeState` 哲学及 `NonTreasuryToken` 分支同型）；完整机制、重试步骤与协议路径动机（治理链 Locked 前跨链 fee 送无码 CREATE2 预测地址，该时序为活性前提而非损失前提）唯一权威见 [operations.md §3.13](../../operations.md)。不变项：零金额早退（`Settled` + `OFTProcessed(amount=0)`）不变；自引用消费（`ComposeRejected`）不变；`OFTProcessed`/`ComposeSettled` 的 `isBurned`/`burnedAtDispatcher` 字段保留兼容但此后恒为 `false`；`protocolTreasury` 仅保留配置面（`initialize` 参数 + `onlyOwner` 的 `setProtocolTreasury`（非零校验）+ `ProtocolTreasuryChanged` 事件），不再作为任何结算路径的资金去向。
 
 因此 `YieldDispatcherUpgradeable` 不是只处理 memecoin yield，而是统一处理 yield / treasury 两类协议收入。
 
@@ -67,10 +67,10 @@
 
 - 用户直接经 `MemeverseOmnichainInteroperation` 把 memecoin 存入 yieldVault
 - `msg.value` 必须为 0
-- 若 `yieldVault.code.length == 0`，交易直接回滚；本链 staking 不使用缺失 vault 的 fallback transfer
+- 若 `yieldVault` 为零地址或无 deployed code，随后的 vault `deposit(amount, receiver)` 外调 fail closed（ABI-decode / 空返回回滚），整笔源交易回滚、不转给 receiver；本链 staking 不使用缺失 vault 的 fallback transfer
 - vault 存在时，直接调用 vault `deposit(amount, receiver)`，不经过 LayerZero
 - 本链分支对 verse vault 仅授精确额度（`MemeverseOmnichainInteroperation.sol::memecoinStaking` 本地分支 `_safeApprove(memecoin, yieldVault, amount)`）——vault `deposit` 经 `transferFrom` 拉款的授权机制；与目标链 staker 的精确授权纪律一致（staker `lzCompose` 仅授精确 `amount`，见 [layerzero-oapp-oft.md](layerzero-oapp-oft.md)）
-- 委托入口（`[代码已证]`）：`MemeverseOmnichainInteroperation.sol::memecoinStakingWithDelegation` 与 `::quoteMemecoinStakingWithDelegation` 同为免许可；源链发送前 fail-fast（签名 65 字节 / `v` ∈ {27,28} / `expiry` 未过），同链路由两入口均 revert `DelegationRequiresRemoteRoute`。帧格式、治理链 fail-soft 处理与独立 compose gas 预算唯一权威见 [layerzero-oapp-oft.md §3.6](layerzero-oapp-oft.md)。
+- 委托入口：`MemeverseOmnichainInteroperation.sol::memecoinStakingWithDelegation` 与 `::quoteMemecoinStakingWithDelegation` 同为免许可；源链发送前 fail-fast（签名 65 字节 / `v` ∈ {27,28} / `expiry` 未过），同链路由两入口均 revert `DelegationRequiresRemoteRoute`。帧格式、治理链 fail-soft 处理与独立 compose gas 预算唯一权威见 [layerzero-oapp-oft.md §3.6](layerzero-oapp-oft.md)。
 
 ### 4.2 异链治理
 
@@ -88,7 +88,7 @@
 | 路径/阶段 | 条件 | 结果 |
 | --- | --- | --- |
 | 本链 staking | `msg.value != 0` | 以 `InvalidLzFee(0, msg.value)` 回滚源交易，不执行 deposit。 |
-| 本链 staking | vault 无 code | 以 `EmptyYieldVault()` 回滚源交易，不转给 receiver。 |
+| 本链 staking | vault 无 code（零地址或 codeless） | 随后 vault `deposit(amount, receiver)` 外调 fail closed（ABI-decode / 空返回回滚），整笔源交易回滚，不转给 receiver。 |
 | 异链 staking 源链 | `msg.value` 不等于精确报价，或 OFT `send` 失败 | 源交易回滚；同一交易内的 token pull/状态变化不保留。 |
 | 异链 destination | 源链 send 已成功，但 destination `lzReceive` 失败 | 不回滚源链状态；LayerZero 重新尝试目标消息。 |
 | 异链 destination compose | `lzReceive` 已成功，但 `lzCompose` 失败 | 不回滚源链状态；compose 通过 LayerZero 重试，未执行的 yield compose 可经 `MemecoinYieldVault.reAccumulateYields(dispatcher, guid, message)` 恢复（`dispatcher`/`message` 取自 endpoint `ComposeSent` 事件，见 §3.4；分步操作见 operations.md §3.13）。 |
@@ -99,7 +99,7 @@
 
 ### 4.4 阶段与 vault 部署状态
 
-跨链 staking 无 verse 阶段门控：`MemeverseOmnichainInteroperation.sol::memecoinStaking`、`::quoteMemecoinStaking` 与委托入口 `::memecoinStakingWithDelegation`、`::quoteMemecoinStakingWithDelegation`（`[代码已证]`，同规则）的异链/远端分支均不检查 verse 阶段或 gov 链 vault 部署状态（本链分支的 vault-code 检查见 §4.1 与 §4.3）。compose 消息编码的 vault word 取源链本地 `verse.yieldVault`（`MemeverseOmnichainInteroperation.sol::_buildStakingSendParam` 编码 composeMsg；该字段的唯一赋值点 `MemeverseLaunchImpl.sol::_deployAndSetupMemeverse` 内 `verse.yieldVault = yieldVault` 仅在源链完成 Genesis→Locked 后执行）。`MemeverseLauncherUpgradeable.sol::changeStage` 为 per-chain、permissionless 的本地执行（无跨链同步），故 vault-absent fallback 的触发面包含两种情形：① 源链未完成 Genesis→Locked——compose 的 vault word 取源链本地 `verse.yieldVault`，此时为零地址，即使 gov 链 vault 已部署（部署顺序完全正确），远端 staking 仍静默降级；② gov 链未进入 Locked——gov 链仍在 Genesis 或进入 Refund 终态（Refund 后 vault 永不部署）时，其 yieldVault 未部署。两种情形下远端 staking 的 compose 均在 `OmnichainMemecoinStakerUpgradeable.sol::lzCompose` 命中 vault-absent fallback（含脏/零 vault word 处理），到账 memecoin 直接转给 receiver——非质押、无 vault 份额/投票权。`quoteMemecoinStaking` 仅返回 LZ fee，不反映目标链 vault 部署状态，调用方无法在发送前得知该降级。多链 verse 应确保 gov 链与所有可能发起 staking 的源链均先完成 Genesis→Locked，避免静默降级。
+跨链 staking 无 verse 阶段门控：`MemeverseOmnichainInteroperation.sol::memecoinStaking`、`::quoteMemecoinStaking` 与委托入口 `::memecoinStakingWithDelegation`、`::quoteMemecoinStakingWithDelegation`（同规则）的异链/远端分支均不检查 verse 阶段或 gov 链 vault 部署状态（本链分支的零/无代码 vault 由 `deposit` 外调 fail closed，见 §4.1 与 §4.3）。compose 消息编码的 vault word 取源链本地 `verse.yieldVault`（`MemeverseOmnichainInteroperation.sol::_buildStakingSendParam` 编码 composeMsg；该字段的唯一赋值点 `MemeverseLaunchImpl.sol::_deployAndSetupMemeverse` 内 `verse.yieldVault = yieldVault` 仅在源链完成 Genesis→Locked 后执行）。`MemeverseLauncherUpgradeable.sol::changeStage` 为 per-chain、permissionless 的本地执行（无跨链同步），故 vault-absent fallback 的触发面包含两种情形：① 源链未完成 Genesis→Locked——compose 的 vault word 取源链本地 `verse.yieldVault`，此时为零地址，即使 gov 链 vault 已部署（部署顺序完全正确），远端 staking 仍静默降级；② gov 链未进入 Locked——gov 链仍在 Genesis 或进入 Refund 终态（Refund 后 vault 永不部署）时，其 yieldVault 未部署。两种情形下远端 staking 的 compose 均在 `OmnichainMemecoinStakerUpgradeable.sol::lzCompose` 命中 vault-absent fallback（含脏/零 vault word 处理），到账 memecoin 直接转给 receiver——非质押、无 vault 份额/投票权。`quoteMemecoinStaking` 仅返回 LZ fee，不反映目标链 vault 部署状态，调用方无法在发送前得知该降级。多链 verse 应确保 gov 链与所有可能发起 staking 的源链均先完成 Genesis→Locked，避免静默降级。
 
 ### 4.5 金额截断、余量退款与源链事件语义
 
@@ -139,11 +139,11 @@ replay 防护规则本体（endpoint 路径检查 `guid` 未执行、置 Settled
 
 在治理收益或异链 staking 到达治理链时，如果目标 receiver / yieldVault 不存在：
 
-- 不会既不可恢复又不可对账地滞留资金（默认可愈：receiver 落码后重试；部署错配的不可愈残余见 [deployment.md §6](../verse/deployment.md)）：非合约 receiver 帧显式 revert 并保持可重试，无静默终态消费
-- 治理收益的非合约 receiver 不再终态分流（旧：MEMECOIN → burn；UASSET → `_transferOut` 到 `protocolTreasury`），现非零金额在任何资金移动前 revert `ReceiverNotDeployed`——CEI 写入回滚、`composeStates` 保持 `None`、资金滞留 dispatcher 可对账，receiver 落码后经 `settlePendingCompose` 免许可重试（统一 revert 语义与协议路径动机见 §3.3）
+- 不会既不可恢复又不可对账地滞留资金（默认可愈：receiver 落码后重试；部署错配的不可愈残余见 [deployment.md §6](../verse/deployment.md)）：非合约 receiver 帧在 `_settleToContract` 直接调用处 fail closed revert 并保持可重试，无静默终态消费
+- 治理收益的非合约 receiver 不终态分流（旧：MEMECOIN → burn；UASSET → `_transferOut` 到 `protocolTreasury`），现非零金额在 `_settleToContract` 直接调用处 fail closed revert（无具名错误；整笔交易回滚、净资金零移动）——CEI 写入回滚、`composeStates` 保持 `None`、资金滞留 dispatcher 可对账，receiver 落码后经 `settlePendingCompose` 免许可重试（统一 fail-closed 语义与协议路径动机见 §3.3）
 - 异链 staking 的缺失 yieldVault 直接 fallback transfer 给 receiver
 
-本链 staking 的缺失 yieldVault 是显式回滚条件，不属于 fallback。
+本链 staking 的缺失 yieldVault 是 fail-closed 回滚条件（`deposit` 外调 decode/空返回回滚），不属于 fallback。
 
 因此跨链互操作不是“最佳努力存放”，而是有明确失败出口的。
 

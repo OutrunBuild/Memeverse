@@ -2,7 +2,7 @@
 
 本文档是 YT Flash Swap 的 canonical spec（产品真相层）。它在产品规则层面定义：新增独立 Router 复用既有 PT/POL Uniswap v4 池，在不建立第二个 AMM 的前提下把 POL 与 YT 互换。普通 PT/POL swap 的唯一 canonical 是 [uniswap-v4.md §3.1–§3.2](uniswap-v4.md)，本文不重述其费率/容量/价格限制规则。
 
-标签约定：`[代码已证]` = 当前代码可直接验证；`[目标规范]` = 已批准的目标行为，当前代码尚未落地。本文主体已由 `src/swap/MemeverseYTFlashSwapRouter.sol`、接口、Hook `activeAccountSessionPrincipal()` getter 与单元/集成/invariant 测试落地，统一标 `[代码已证]`；PT/POL 池静态费率模式相关条目亦已随建池 mode 落盘与三入口静态门实现落地，同为 `[代码已证]`。
+标签语义与声明状态见 [docs/ARCHITECTURE.md §2.2](../ARCHITECTURE.md)。本文主体已由 `src/swap/MemeverseYTFlashSwapRouter.sol`、接口、Hook `activeAccountSessionPrincipal()` getter 与单元/集成/invariant 测试落地；PT/POL 池静态费率模式相关条目亦已随建池 mode 落盘与三入口静态门实现落地。
 
 ## 1. 目标与边界
 
@@ -54,9 +54,9 @@ canonicalHook == address(hook)
 canonicalSplitter == address(splitter)
 ```
 
-每个入口只外调一次 `getCanonicalSwapDependencies()` 并复用结果完成两项比较（定向读取校验实际消费的 hook/splitter 两槽，不拉取面向链下读者的全量 `getLauncherContracts()` bundle）。外调前必须先校验 `hook.launcher()` 返回的 launcher 非零且有 deployed code（否则回滚命名错误 `LauncherCodeNotReady`，镜像构造期 `HookCodeNotReady` 的先 code-length 后外读顺序），避免对无 code 地址的 STATICCALL 返回空 returndata 触发不透明的 ABI-decode 回滚。这把 immutable Hook/Splitter 绑定到 Hook 当前 launcher 的 canonical 配置；Router 不缓存 launcher 配置或维护第二套配置。随后仅从该 canonical Splitter 读取 verse 的 PT/POL/YT，拒绝零地址、重复地址或无 deployed code 的地址，并只从 canonical PT/POL 与 Hook 推导 `PoolKey`。POL、PT、YT 必须是 canonical 的被动、精确转账 ERC20；fee-on-transfer、rebasing、转账回调等不在范围内。付款只用 allowance + transferFrom，不支持 Permit2。
+每个入口只外调一次 `getCanonicalSwapDependencies()` 并复用结果完成两项比较（定向读取校验实际消费的 hook/splitter 两槽，不拉取面向链下读者的全量 `getLauncherContracts()` bundle）。`hook.launcher()` 返回零地址或无 deployed code 的地址时不设前置校验；随后的 `getCanonicalSwapDependencies()` 外调经 ABI-decode/空返回回滚 fail closed（整笔交易回滚），不另设命名错误。这把 immutable Hook/Splitter 绑定到 Hook 当前 launcher 的 canonical 配置；Router 不缓存 launcher 配置或维护第二套配置。随后仅从该 canonical Splitter 读取 verse 的 PT/POL/YT，拒绝零地址或重复地址，并只从 canonical PT/POL 与 Hook 推导 `PoolKey`（无 deployed code 的资产不在此前置拒绝，由随后 `balanceOf` 外调的 ABI-decode 回滚 fail closed）。POL、PT、YT 必须是 canonical 的被动、精确转账 ERC20；fee-on-transfer、rebasing、转账回调等不在范围内。付款只用 allowance + transferFrom，不支持 Permit2。
 
-构造期 PoolManager 对角不变量：Router 与 Hook 各自在构造期绑定一个 immutable `PoolManager`（经 `SafeCallback`/`ImmutableState`）。Router 在 `PoolManager.unlock` 内对自身 manager 调 `swap`，该 manager 再回调 `key.hooks = address(hook)` 的 `beforeSwap`/`afterSwap`，Hook 的 `onlyPoolManager` 把 `msg.sender` 比对自身 manager。若两者不同，每条 PT/POL swap（进而两条 YT Flash Swap 入口）都会在 Hook 侧回滚 `NotPoolManager`（若该 manager 上 pool 未初始化则先回滚 `PoolNotInitialized`），且 manager 为 immutable、错误不可恢复。因此构造成功前，在零地址检查之后、读取 `hook_.poolManager()` 并进行 manager 对角比较之前，必须按 `manager_`、`hook_`、`splitter_` 顺序确认这三个 immutable executable dependency 均有 deployed code；分别无 code 时回滚命名错误 `PoolManagerCodeNotReady`、`HookCodeNotReady`、`SplitterCodeNotReady`。`SafeCallback(manager_)` 在构造器 body 前已绑定 manager immutable，不能将上述 body 内检查表述为发生在该绑定之前；正确时序是部署成功前完成零地址与 code-ready 检查，再读取 getter 并进行对角比较。对角失配回滚命名错误 `RouterPoolManagerMismatch`。这与代码库对 facet（`_requireFacetPoolManager`→`FacetPoolManagerMismatch`）、UUPS upgrade（`UpgradePoolManagerMismatch`）的同对角处理一致。
+构造期 PoolManager 对角不变量：Router 与 Hook 各自在构造期绑定一个 immutable `PoolManager`（经 `SafeCallback`/`ImmutableState`）。Router 在 `PoolManager.unlock` 内对自身 manager 调 `swap`，该 manager 再回调 `key.hooks = address(hook)` 的 `beforeSwap`/`afterSwap`，Hook 的 `onlyPoolManager` 把 `msg.sender` 比对自身 manager。若两者不同，每条 PT/POL swap（进而两条 YT Flash Swap 入口）都会在 Hook 侧回滚 `NotPoolManager`（若该 manager 上 pool 未初始化则先回滚 `PoolNotInitialized`），且 manager 为 immutable、错误不可恢复。因此构造成功前，在零地址检查之后读取 `hook_.poolManager()` 并进行 manager 对角比较。`SafeCallback(manager_)` 在构造器 body 前已绑定 manager immutable，不能将上述 body 内检查表述为发生在该绑定之前；正确时序是部署成功前完成零地址检查，再读取 `hook_.poolManager()` 并进行对角比较。对角失配回滚命名错误 `RouterPoolManagerMismatch`。`hook_` 不设 code precheck：直接经 `hook_.poolManager()` 外调读取 Hook 的 immutable manager，无 code 目标由该外调的 ABI-decode/空返回回滚 fail closed。`manager_` 与 `splitter_` 不设 code 长度预检；无代码的 manager / splitter 不在构造期拒绝，在首次运行时使用处 fail closed（整笔交易原子回滚，不静默成功）。这与代码库对 facet（`_requireFacetPoolManager`→`FacetPoolManagerMismatch`）、UUPS upgrade（`UpgradePoolManagerMismatch`）的同对角处理一致。
 
 POLSplitterUpgradeable 是生命周期和 PT-backing 的唯一真源。`Stage.Locked` 是 YT Flash Swap 的正常成功阶段；`Stage.Unlocked` 或 Splitter 已 settled 时，既有 split/merge 必须失败并使整笔 flash 原子回滚。Router 不缓存阶段或维护第二套生命周期判断。Splitter split/merge 与生命周期规则以 [polend/pt-yt-splitter.md](../polend/pt-yt-splitter.md) 为准。
 
@@ -92,7 +92,7 @@ swapExactYTForPOL(verseId, exactYTIn, minPOLOut, sqrtPriceLimitX96, recipient, d
 R_s(y) = \text{在状态 }s\text{ 中，普通 exact-input }y\ \mathrm{PT}\rightarrow\mathrm{POL}\text{ 的最终净 POL 输出}
 \]
 
-该值已经包含同普通 PT/POL swap 一致的费率、protocol fee 币腿、referral、容量和价格限制。PT/POL 池为静态费率模式（建池参数 `disableDynamicFee=true` 定型）：费率恒为 `max(launchFeeBps(t), FEE_BASE_BPS)`，全部动态分量关闭（`[代码已证]`）。
+该值已经包含同普通 PT/POL swap 一致的费率、protocol fee 币腿、容量和价格限制。PT/POL 池为静态费率模式（建池参数 `disableDynamicFee=true` 定型）：费率恒为 `max(launchFeeBps(t), FEE_BASE_BPS)`，全部动态分量关闭。
 
 买入一单位批量 \(y\) YT 的实际 POL 成本为：
 
@@ -114,7 +114,7 @@ C_s(y) = y - R_s(y)
 Q_s(y) = \text{在状态 }s\text{ 中，普通 exact-output }\mathrm{POL}\rightarrow y\ \mathrm{PT}\text{ 的最终净 POL 输入}
 \]
 
-该值包含同普通 PT/POL swap 一致的费率（PT/POL 池为静态费率模式：`max(launchFeeBps(t), FEE_BASE_BPS)`，`[代码已证]`）、protocol fee 币腿、referral、容量和价格限制。卖出的净 POL 输出为：
+该值包含同普通 PT/POL swap 一致的费率（PT/POL 池为静态费率模式：`max(launchFeeBps(t), FEE_BASE_BPS)`）、protocol fee 币腿、容量和价格限制。卖出的净 POL 输出为：
 
 \[
 O_s(y) = y - Q_s(y)
@@ -232,7 +232,7 @@ beginAccountSession -> Router 用户入口 -> endAccountSession
 1. 检查 `deadline` 未过期。
 2. 检查 exact amount 大于零；`exactYTOut` 与 `exactYTIn` 在任何 v4 signed-delta 转换或相关算术前必须满足 \(0 < amount \le type(int128).max\)。`maxPOLIn` 与 `minPOLOut` 保持完整 `uint256` 比较语义，不设 `int128` 上限。
 3. 检查 `recipient` 不是零地址且不是 Router。
-4. 动态验证当前 launcher 的 Hook/Splitter 配置与 Router immutable 相同；仅从 canonical Splitter 读取 PT/POL/YT，拒绝零、重复或无 deployed code 的地址，并仅从该 canonical PT/POL 与 Hook 推导 `PoolKey`。
+4. 动态验证当前 launcher 的 Hook/Splitter 配置与 Router immutable 相同；仅从 canonical Splitter 读取 PT/POL/YT，拒绝零或重复的地址（无 deployed code 的资产由随后 `balanceOf` 外调的 ABI-decode 回滚 fail closed），并仅从该 canonical PT/POL 与 Hook 推导 `PoolKey`。
 5. 在任何资产动作前验证 active principal 与 `msg.sender` 相同。
 6. 用户入口在本地保存 Router 的 PT、YT、POL `RouterBalances` baseline；它不进入 `FlashContext` 或 context hash。
 7. 通过 `PoolManager.unlock` 执行单次 flash 结算。unlock 前以 transient storage 写入无动态 `hookData` 的 context hash；context 仅含 action、payer、recipient、verse/tokens、amount/limit/price limit、referrer 等执行字段，不含 `RouterBalances`。callback 只接受 PoolManager，验证原始 data hash 后立即清零，再 decode 或外调。
@@ -351,14 +351,14 @@ canonical POL、PT、YT 均为 18-decimal ERC20，所有数值均使用 raw unit
 
 每笔 YT Flash Swap 只执行一次真实的普通 PT/POL swap。因此它天然复用普通 swap 的完整规则：
 
-- 池费率（PT/POL 池为静态费率模式：`max(launchFeeBps(t), FEE_BASE_BPS)`，全部动态分量关闭，`[代码已证]`）；
+- 池费率（PT/POL 池为静态费率模式：`max(launchFeeBps(t), FEE_BASE_BPS)`，全部动态分量关闭）；
 - 65% LP / 35% protocol fee 分配；
 - protocol fee 的币种腿；
-- referral；
+- 首笔公开 swap 的 `firstTradeAt` 写入与推荐绑定（PT/POL 池不参与返佣/折扣/活跃，见本节下文）；
 - capacity；
 - `sqrtPriceLimitX96`；
 - account session、lifecycle lock 与 Hook 的现有校验；
-- 动态状态更新语义与对应普通 swap 一致（静态费率模式池无任何动态状态读写，`[代码已证]`）。
+- 动态状态更新语义与对应普通 swap 一致（静态费率模式池无任何动态状态读写）。
 
 两条入口的 referrer 编码只有一种：
 
@@ -367,9 +367,11 @@ referrer == address(0): hookData = bytes("")
 referrer != address(0): hookData = abi.encodePacked(referrer)
 ```
 
-非零 referrer 的 packed `hookData` 必须只传给唯一的真实 PT/POL swap。不得使用 `abi.encode(referrer)`，也不得在 split 或 merge 阶段创建第二份 referral 数据。
+`referrer` 参数经 `MemeverseYTFlashSwapRouter.sol::_hookData` 打包进 `hookData` 前 20 字节。非零 referrer 的 packed `hookData` 必须只传给唯一的真实 PT/POL swap。不得使用 `abi.encode(referrer)`，也不得在 split 或 merge 阶段创建第二份 referral 数据。
 
-Router 不复制 fee 数学，不在 Splitter 前后收取额外交易费，也不进行第二次「修正 swap」。这避免双重收费、双重动态状态更新和两个价格腿之间的额外价格风险。普通 swap 的 fee/referral 完整规则以 [uniswap-v4.md §3.1–§3.2](uniswap-v4.md) 与 [swap-integration.md §2](swap-integration.md) 为准。
+**推荐（referral）**：PT/POL 池不参与推荐经济，不产生返佣/折扣、不计入活跃（PT/POL 不设活跃门槛 `A`，`A = 0` 的币种 Registry 返回 0）；`referrer`（`hookData` 前 20 字节）在调用者在该链的首次公开 swap 且尚未绑定时参与绑定，之后只作为那一笔的推荐人地址传给结算、不改绑定、不 revert——PT/POL 池 `A = 0`，带不带 referrer 都不产生返佣/折扣/活跃；首笔 PT/POL flash swap 照常写 `firstTradeAt`、可绑定并开启返佣与折扣两个期限。实现见 `SwapFacet.sol::_resolveFirstSwap` / `SwapFacet.sol::_settleReferralFee`。规则唯一 canonical 见 [referral/README.md §5、§8](../referral/README.md)。
+
+Router 不复制 fee 数学，不在 Splitter 前后收取额外交易费，也不进行第二次「修正 swap」。这避免双重收费、双重动态状态更新和两个价格腿之间的额外价格风险。普通 swap 的 fee 完整规则以 [uniswap-v4.md §3.1–§3.2](uniswap-v4.md) 与 [swap-integration.md §2](swap-integration.md) 为准。
 
 ## 11. 错误、事件与回调要求
 
@@ -378,16 +380,12 @@ Router 不复制 fee 数学，不在 Splitter 前后收取额外交易费，也�
 | 失败类别 | Error 名 | 语义 |
 | --- | --- | --- |
 | 构造器零地址 | `ZeroAddress` | 构造器 `manager_`/`hook_`/`splitter_` 为零地址（**新增行**） |
-| 构造器 PoolManager 无 code | `PoolManagerCodeNotReady` | 构造器 `manager_` 非零但无 deployed code；在读取 Hook getter 与 manager 对角比较前拒绝（**新增行**） |
-| 构造器 hook 无 code | `HookCodeNotReady` | 构造器 `hook_` 非零但无 deployed code；在读取 `hook_.poolManager()` 前拒绝，避免 STATICCALL 返回空 returndata 触发 opaque ABI-decode 回滚；命名镜像代码库 `FacetCodeNotReady`/`UpgradeTargetCodeNotReady`（**新增行**） |
-| 构造器 splitter 无 code | `SplitterCodeNotReady` | 构造器 `splitter_` 非零但无 deployed code；在读取 Hook getter 与 manager 对角比较前拒绝（**新增行**） |
-| 构造器 PoolManager 对角失配 | `RouterPoolManagerMismatch` | 零地址检查和三个 executable dependency 的 code-ready 检查通过后，读取 Hook 的 immutable `poolManager` 与构造器 `manager_` 对角比较；两者不同则在部署成功前回滚。镜像代码库对 facet/upgrade/lens 的同类对角校验，使任何绑定错误 manager 的部署在构造期即回滚，而非运行时以 `NotPoolManager`/`PoolNotInitialized` 永久 brick 两条入口（**新增行**） |
+| 构造器 PoolManager 对角失配 | `RouterPoolManagerMismatch` | 零地址检查通过后，读取 Hook 的 immutable `poolManager`（经 `hook_.poolManager()` 外调）与构造器 `manager_` 对角比较；两者不同则在部署成功前回滚。镜像代码库对 facet/upgrade/lens 的同类对角校验，使任何绑定错误 manager 的部署在构造期即回滚，而非运行时以 `NotPoolManager`/`PoolNotInitialized` 永久 brick 两条入口（**新增行**） |
 | 无效 exact YT amount 或 int128 边界 | `AmountOutOfRange` | `exactYTOut` 或 `exactYTIn` 为零，或超过 v4/signed-delta 安全范围；`maxPOLIn` 与 `minPOLOut` 以完整 `uint256` 比较，不设 `int128` 上限 |
 | 无效 recipient / deadline | `InvalidRecipient` / `ExpiredPastDeadline` | recipient 为零或 Router，交易期限过期 |
 | account-session principal 不匹配 | `AccountSessionPrincipalMismatch` | 无活动 session，或 active principal 不等于 `msg.sender`；Router 在自身接口 `src/swap/interfaces/IMemeverseYTFlashSwapRouter.sol` 定义**自己的** `AccountSessionPrincipalMismatch(address active, address caller)`，作用域仅限 Router 入口校验，与 Hook 既有的 afterSwap 专用同名 error `(address contextPrincipal, address activePrincipal)` 是不同合约、不同语义，不互相复用。两种情形都由同一校验 `hook.activeAccountSessionPrincipal() != msg.sender` 捕获（`address(0) != msg.sender`），按本期设计归入同一错误类别 |
 | canonical dependency 不匹配 | `CanonicalDependencyMismatch` | Hook 当前 launcher 的 `memeverseUniswapHook` 或 `polSplitter` 不等于 Router immutable |
-| 运行时 launcher 无 code | `LauncherCodeNotReady` | `hook.launcher()` 返回零地址或无 deployed code 的地址；在 `getCanonicalSwapDependencies()` 外调前先拒绝，避免 STATICCALL 命中非合约返回空 returndata 触发 opaque ABI-decode 回滚；命名镜像构造期 `HookCodeNotReady` 与 `InvalidCanonicalVerseAssets` 的 code-length-first 模式（**新增行**） |
-| canonical verse 资产零、重复或无 deployed code | `InvalidCanonicalVerseAssets` | canonical Splitter 对 `verseId` 返回零、重复、或无 deployed code 的 PT/YT/POL 地址；在 `_snapshotBalances` 读取 `balanceOf` 前先拒绝，避免 STATICCALL 命中非合约返回空 returndata 触发 opaque ABI-decode 回滚；与构造器 `HookCodeNotReady` 的 code-length-first 风格一致（**新增行**） |
+| canonical verse 资产零或重复 | `InvalidCanonicalVerseAssets` | canonical Splitter 对 `verseId` 返回零或重复的 PT/YT/POL 地址；在 `_snapshotBalances` 读取 `balanceOf` 前拒绝。无 deployed code 的资产不在此前置校验，由随后 `balanceOf` 外调的 ABI-decode 回滚 fail closed（**新增行**） |
 | 非法 callback / unlock context | `UnexpectedOrTamperedCallback` / `CallbackNotConsumed` | 无 pending one-shot context，或 callback payload hash 与 `_runFlashSwap` 提交的 context 不匹配（被篡改/重放/伪造）；`UnexpectedOrTamperedCallback` 在 `_unlockCallback` 顶部触发；`PoolManager.unlock` 返回后 pending hash 未被清零则触发 `CallbackNotConsumed`（"调用者必须是 PoolManager"由基类 `SafeCallback` 的独立守卫负责，不归入此行） |
 | 真实 delta 结构不符 | `FlashDeltaMismatch` | 真实 delta 不符合固定 \(y\) 所要求的币种、符号或完整成交结构；不比较任何历史 quote |
 | 非法买入成本 | `InvalidBuyCost` | `R_actual` 为零、等于或大于 \(y\)（`R_actual == 0 || R_actual >= y`），三种情形都 fail closed，保证 unsigned 减法 `y - R_actual` 不下溢（与 §8 item 2 `0 < R_actual < y` 一致） |
@@ -399,6 +397,8 @@ Router 不复制 fee 数学，不在 Splitter 前后收取额外交易费，也�
 | ERC20 approve 返回 false | `ApprovalFailed` | 向 Splitter 批准 POL 时 ERC20 `approve` 返回 false（**新增行**） |
 | split 铸造数量不符 | `SplitResultMismatch` | Splitter split 未精确铸造请求的 PT 与 YT；对当前 Router 绑定的 canonical `POLSplitterUpgradeable`（`split` 严格 1:1、`_validateAndResolve` 锁定 canonical、`splitter` immutable）不可达，属 defense-in-depth / 升级安全覆盖（仅覆盖 UUPS 升级后偏离 1:1 或非 canonical/畸形 Splitter），非真实 Splitter 运行时记账安全证明（**新增行**） |
 | merge 返回 POL 不符 | `MergeResultMismatch` | Splitter merge 未精确返回请求的 POL；对当前 Router 绑定的 canonical `POLSplitterUpgradeable`（`merge` 严格按量返回、`_validateAndResolve` 锁定 canonical、`splitter` immutable）不可达，属 defense-in-depth / 升级安全覆盖（仅覆盖 UUPS 升级后偏离或非 canonical/畸形 Splitter），非真实 Splitter 运行时记账安全证明（**新增行**） |
+
+无命名错误的外调 fail-closed 失败：`hook.launcher()` 返回零地址或无 deployed code 的地址时，`getCanonicalSwapDependencies()` 外调经 ABI-decode/空返回回滚；构造器 `hook_` 无 deployed code 时，`hook_.poolManager()` 外调经 ABI-decode/空返回回滚；构造器 `manager_` / `splitter_` 无 code 时不做构造期检查，在首次运行时直接调用处 fail closed（均整笔交易回滚）。
 
 不保留任何与离线搜索参数、搜索轮数、搜索区间或历史报价相等性有关的错误。
 
@@ -445,14 +445,14 @@ YTFlashSwapYTForPOL(
 1. 两条用户路径在正常 PT/POL 池状态下都完成一次且仅一次普通 swap。
 2. Router 链上测试：无 session 或 active principal 不等于 `msg.sender` 时，必须在任何资金动作前回滚。
 3. Solidity contract-level Lens/Router integration：正确 fixture 中 Lens trader 等于建立 session 的执行 account；错误 Lens trader 只进入 Lens quote，不进入 Router，Router 不读取或识别历史 Lens trader。
-4. Solidity contract-level 同一 snapshot、未改变状态下，Lens quote 与实际 settlement 一致；Router 不接收 quote，也不以该相等性作为链上条件。真实 EIP-1898 `blockHash` RPC transport 属于后续 SDK 范围，不是本 Solidity plan 的测试承诺。
+4. Solidity contract-level 同一 snapshot、未改变状态下，Lens quote 与实际 settlement 一致——在不跨刻度位图字边界、且没有恰好填满交易者价格限制的池状态下成立，其余状态的已知差额见 [referral/README.md §21.3](../referral/README.md)；Router 不接收 quote，也不以该相等性作为链上条件。真实 EIP-1898 `blockHash` RPC transport 属于后续 SDK 范围，不是本 Solidity plan 的测试承诺。
 5. 报价后状态改善时，买入只拉取更少的实际 POL；卖出状态改善时多付 POL。状态恶化时，买入在 `maxPOLIn`、capacity 或 price limit 处成功或完整回滚；卖出若 `polOut < minPOLOut`，必须在 take、pull、merge 前回滚。
 6. 买入的 `R_actual` 等于 \(y\) 与 `R_actual` 大于 \(y\) 都 fail closed；卖出的 `Q_actual` 为零与 `Q_actual` 大于等于 \(y\) 都回滚。
 7. 所有 v4/int128 边界、零 exact amount、零或 Router recipient、过期 deadline 都被覆盖。
 8. 买入只拉取 `actualPOLIn`，绝不先拉取完整 `maxPOLIn`。
 9. 买入的 Splitter POL 临时 allowance 恰好为本次数量，成功后为零。
 10. 预存 dust 不能被消费；PT/POL/YT 成功后精确回到各自 baseline。
-11. 池费率与动态状态更新语义均与对应普通 swap 一致（静态费率模式池即零动态状态读写，`[代码已证]`）且费率只收取一次；65/35 分配、protocol fee 币腿与 referral 亦与对应普通 swap 相同；非零 referrer 使用 `abi.encodePacked(referrer)`，`abi.encode(referrer)` 为反例，并与普通 swap 的 rebate/事件等价。
+11. 池费率与动态状态更新语义均与对应普通 swap 一致（静态费率模式池即零动态状态读写）且费率只收取一次；65/35 分配与 protocol fee 币腿亦与对应普通 swap 相同；非零 referrer 使用 `abi.encodePacked(referrer)`，`abi.encode(referrer)` 为反例；PT/POL 池不产生返佣/折扣、不计入活跃，`referrer` 仅在调用者首次公开 swap 时参与绑定。
 12. capacity、`sqrtPriceLimitX96`、partial fill、恶意 callback、token/Splitter 重入和任一中途失败都保持原子性。
 13. gas benchmark 确认成功路径只有一次 PT/POL swap、一次 split 或 merge，且不含 Router 内的报价循环。
 

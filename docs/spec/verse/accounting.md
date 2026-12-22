@@ -148,12 +148,12 @@
 - `mainPoolGovFee = mainPoolUAssetFee - executorReward`，减法必须保持 checked arithmetic 语义。
 - 执行者奖励直接发给 `rewardReceiver`。
 - `quoteDistributionLzFee` 与 `redeemAndDistributeFees` 必须共享同一套执行者奖励分账算术语义；quote 口径不得因中间乘法溢出而偏离 redeem 实际执行结果。
-- 上述 quote 与 redeem 共享的分账算术通过内部库 `src/verse/libraries/MemeverseLauncherLib.sol::splitExecutorReward` 落地：`MemeverseSettlementImpl` 在调用点直接调用该库函数，`MemeverseFeePreviewReader.sol::_splitExecutorReward` 仍作为薄 wrapper 调用同一实现，二者仅在如何读取 `executorRewardRate` 上不同。[代码已证]
+- 上述 quote 与 redeem 共享的分账算术通过内部库 `src/verse/libraries/MemeverseLauncherLib.sol::splitExecutorReward` 落地：`MemeverseSettlementImpl` 在调用点直接调用该库函数，`MemeverseFeePreviewReader.sol::_splitExecutorReward` 仍作为薄 wrapper 调用同一实现，二者仅在如何读取 `executorRewardRate` 上不同。
 - 辅助 governor 路径的 `uAsset` fee 与 `PT` 转换后的 `uAsset` 会在主池分账之后并入 governor treasury 路径，不额外再拆执行者奖励。
 
 ### 5.4 治理链本地/异链分发
 
-- 目标：`quoteDistributionLzFee(verseId)`（由 `MemeverseFeePreviewReader` 暴露，与 Launcher 的 `redeemAndDistributeFees` 跨合约、算术须逐字镜像）返回 Launcher 费用分发所需的 required native fee；本地分发或无跨链要求时返回 `0`。执行者奖励分账与主池 fee 的 token 顺序排列通过共享的 `MemeverseLauncherLib` 辅助函数（`splitExecutorReward`、`mapPairFees`）实现，因此两侧逐字节一致；其余镜像辅助函数（辅助 governor fee 拆分、OFT send-param 构造）亦全部经 `MemeverseLauncherLib.sol` 单源实现、无源码约定式成对维护，并由 `MemeverseLauncherFeePreviewConsistency.t.sol` 端到端断言 `quoteDistributionLzFee` 等于 `redeemAndDistributeFees` 所需 native fee 作机器化反 drift 哨兵；该测试同时启用 amountLD 敏感的 OFT 报价（mock `quoteSend` 返回 `sendParam.amountLD`）并注入非零杠杆与普通资金，使辅助 governor fee 的 `mulDiv` 量级 drift 亦能被捕获（非仅 zero-crossing）。OFT send-param 构造现同样经 `MemeverseLauncherLib.sol::buildSendParamAndMessagingFee` 共享实现，结构与量级 drift 均不可达；辅助 governor fee 拆分亦单源落地于 `MemeverseLauncherLib.sol::splitAuxiliaryGovFees`，`preserveNormalShare == false` 与 `totalFunds == 0` 两个短路均在库内，`MemeverseSettlementImpl.sol::_splitAuxiliaryGovFees` 与 `MemeverseFeePreviewReader.sol::_splitAuxiliaryGovFees` 仅负责取输入（storage 读 vs proxy getter）并各带一个结果与库内守卫一致的 gas 短路，公式本身不存在成对维护。[代码已证]
+- 目标：`quoteDistributionLzFee(verseId)`（由 `MemeverseFeePreviewReader` 暴露，与 Launcher 的 `redeemAndDistributeFees` 跨合约、算术须逐字镜像）返回 Launcher 费用分发所需的 required native fee；本地分发或无跨链要求时返回 `0`。执行者奖励分账与主池 fee 的 token 顺序排列通过共享的 `MemeverseLauncherLib` 辅助函数（`splitExecutorReward`、`mapPairFees`）实现，因此两侧逐字节一致；其余镜像辅助函数（辅助 governor fee 拆分、OFT send-param 构造）亦全部经 `MemeverseLauncherLib.sol` 单源实现、无源码约定式成对维护，并由 `MemeverseLauncherFeePreviewConsistency.t.sol` 端到端断言 `quoteDistributionLzFee` 等于 `redeemAndDistributeFees` 所需 native fee 作机器化反 drift 哨兵；该测试同时启用 amountLD 敏感的 OFT 报价（mock `quoteSend` 返回 `sendParam.amountLD`）并注入非零杠杆与普通资金，使辅助 governor fee 的 `mulDiv` 量级 drift 亦能被捕获（非仅 zero-crossing）。OFT send-param 构造现同样经 `MemeverseLauncherLib.sol::buildSendParamAndMessagingFee` 共享实现，结构与量级 drift 均不可达；辅助 governor fee 拆分亦单源落地于 `MemeverseLauncherLib.sol::splitAuxiliaryGovFees`，`preserveNormalShare == false` 与 `totalFunds == 0` 两个短路均在库内，`MemeverseSettlementImpl.sol::_splitAuxiliaryGovFees` 与 `MemeverseFeePreviewReader.sol::_splitAuxiliaryGovFees` 仅负责取输入（storage 读 vs proxy getter）并各带一个结果与库内守卫一致的 gas 短路，公式本身不存在成对维护。
 - `previewGenesisMakerFees` 与 `quoteDistributionLzFee/redeemAndDistributeFees` 不共享同一 main-pool `uAsset` 净额口径：
   - `previewGenesisMakerFees` 返回的是 gross main-pool `uAsset` fee，再叠加辅助 governor fee 的 `uAsset` 等价额；这里不会先扣执行者奖励。
   - `quoteDistributionLzFee` 与 `redeemAndDistributeFees` 对 main-pool `uAsset` fee 会先拆出 `executorReward`，只有剩余的 `govFee` 进入 governor treasury 路径。
@@ -163,7 +163,7 @@
   - 辅助池 gov `PT` fee 按当前阶段转换成的 `uAsset`
     - `Locked`：经 `POLendUpgradeable.preRedeemPTFee(...)`
     - `Unlocked/settled`：经 `POLSplitterUpgradeable.redeemPT(...)`
-- 若治理链为本链或异链，token 的最终 receiver 映射（合约 receiver：`UASSET` → `Governor.receiveTreasuryIncome`、`MEMECOIN` → `YieldVault.accumulateYields`；非合约 receiver 非零金额 revert `ReceiverNotDeployed`、帧可重试）以 [docs/spec/interoperation/interoperation-details.md](../interoperation/interoperation-details.md) §3.3 为跨链终点 canonical；本链/异链路径见 §3.1/§3.2。
+- 若治理链为本链或异链，token 的最终 receiver 映射（合约 receiver：`UASSET` → `Governor.receiveTreasuryIncome`、`MEMECOIN` → `YieldVault.accumulateYields`；非合约 receiver 非零金额在 `_settleToContract` 直接调用处 fail closed revert（无具名错误，整笔回滚、净资金零移动）、帧可重试）以 [docs/spec/interoperation/interoperation-details.md](../interoperation/interoperation-details.md) §3.3 为跨链终点 canonical；本链/异链路径见 §3.1/§3.2。
 - 目标：`redeemAndDistributeFees` 的 native payment 必须精确等于 required fee；underpay 与 overpay 都会 revert（实现要求“等于”，不是“大于等于”）。
 - 目标：若本次没有任何 fee 被分发，required fee 为 `0`，因此非零 `msg.value` 应 revert。
 
@@ -184,7 +184,7 @@ accounting.md 只保留对 Launcher 侧记账入口的引用：launcher 把 fee/
 - Launch fee 是在 token launch 阶段（池初始化后的一段时间窗口内）对 swap 施加的额外费率保护。
 - 每个池的 launch 时间戳在 `beforeInitialize` 中记录为 `poolLaunchTimestamp[poolId]`。
 - 动态费率模式池（主池 `memecoin/uAsset`）：Launch fee 与动态费叠加取 max：`effectiveFeeBps = max(dynamicFeeBps, launchFeeBps)`。
-- 静态费率模式池 carve-out（三个辅助池，建池参数 `disableDynamicFee=true` 一次定型，`[代码已证]`）：不计算动态费，`effectiveFeeBps = max(launchFeeBps(t), FEE_BASE_BPS)`；launch 窗口结束后恒为 `max(FEE_BASE_BPS, 当前 defaultLaunchFeeConfig.minFeeBps)`（默认配置下即 100 bps）。
+- 静态费率模式池 carve-out（三个辅助池，建池参数 `disableDynamicFee=true` 一次定型）：不计算动态费，`effectiveFeeBps = max(launchFeeBps(t), FEE_BASE_BPS)`；launch 窗口结束后恒为 `max(FEE_BASE_BPS, 当前 defaultLaunchFeeConfig.minFeeBps)`（默认配置下即 100 bps）。
 - **EWVWAP 豁免**：当池存在 EWVWAP 历史且交易方向回归 EWVWAP（即交易后 spot 距离 EWVWAP 不比交易前更远，含等距）时，跳过全部动态费组件（adverse + volatility + short），动态费侧返回 `baseFeeBps`；effective fee 仍按上文叠加规则取 `max(baseFeeBps, launchFeeBps)`，与非豁免交易共用同一 launch fee floor（无历史时视为 adverse）。launch 窗口内（`launchFeeBps > baseFeeBps` 时）豁免交易实付 `launchFeeBps` 而非 `baseFeeBps`：对不豁免时动态费组合不超过当前 `launchFeeBps` 的交易（典型零售回归单），豁免减费为零；减费幅度为 `max(dynamicFeeBps - launchFeeBps, 0)`，仅当动态费组合超过当前 `launchFeeBps` 时非零。launch fee 衰减至 `minFeeBps`（窗口结束）后，豁免交易实付 `max(baseFeeBps, minFeeBps)`；默认配置 `minFeeBps = baseFeeBps`（§7.2），实付即 `baseFeeBps`，此豁免降低零售用户回归方向费率负担的效果才完整成立。静态费率模式池不受本段豁免条件约束——其费率本身就是该豁免形态的值（每笔 swap 都按 `max(baseFeeBps, launchFeeBps)` 结算，无 `hasHistory` 前提、永久成立、不读写任何动态状态），见上文 carve-out。
 - 动态费率模式池在不满足 EWVWAP 豁免时，动态费率由三部分组成（静态费率模式池不走本条，见上文 carve-out）：
   - **Adverse（per-address）**：基于 per-address 3 秒窗口内的累积 PIF 计算的逆向冲击费。同一地址在 3 秒内连续交易的 PIF 会累积，使拆单攻击面临与大单等同的费率。3 秒窗口从 batch 首笔交易开始计时，到期后重置。普通用户单笔交易不受影响。公式为软饱和曲线：`adverse = dffMax × effectivePif / (effectivePif + pifCap) × effectivePif / 1e6`。
@@ -218,7 +218,7 @@ accounting.md 只保留对 Launcher 侧记账入口的引用：launcher 把 fee/
 - LP fee 按 per-share 累加到 `fee0PerShare / fee1PerShare`，LP 持有人通过 `claimFeesCore` 领取。
 - Protocol fee 发送到 `treasury` 地址。
 
-### 7.3.1 普通动态 Swap 的记账导览 `[代码已证]`
+### 7.3.1 普通动态 Swap 的记账导览
 
 > **非规范会计导览。** 普通动态 Swap 的一次选费、四路径、raw `sqrtPriceLimitX96`、全范围容量、核心/最终用户 delta 与拒绝规则均以 [uniswap-v4.md §3.1–§3.2](../swap/uniswap-v4.md) 为唯一 canonical；本节与其发生任何不一致时，以该 canonical 为准。
 
@@ -226,7 +226,7 @@ accounting.md 只保留对 Launcher 侧记账入口的引用：launcher 把 fee/
 
 ### 7.4 Preorder Settlement 的固定费率
 
-- Preorder settlement swap 经独立入口 `executePreorderSettlement` 发起；SettlementFacet 使用显式 typed unlock payload，由 hook proxy 自己调用 PoolManager。真实 v4 对 hook self-call 同时跳过 `beforeSwap` / `afterSwap`，因此固定费率与全部 settlement fee 记账由 settlement 入口和 typed callback 自处理（见 [INV-04A](../invariants.md)）。typed payload/self-call 接线已实现。`[代码已证]`
+- Preorder settlement swap 经独立入口 `executePreorderSettlement` 发起；SettlementFacet 使用显式 typed unlock payload，由 hook proxy 自己调用 PoolManager。真实 v4 对 hook self-call 同时跳过 `beforeSwap` / `afterSwap`，因此固定费率与全部 settlement fee 记账由 settlement 入口和 typed callback 自处理（见 [INV-04A](../invariants.md)）。typed payload/self-call 接线已实现。
 - 固定费率 `PREORDER_SETTLEMENT_FEE_BPS = 100`（1%），不使用动态费也不使用衰减曲线。
 - 分配同样遵循 65/35 拆分（与普通 swap 一致，LP/protocol = `FeeMath.PROTOCOL_FEE_SHARE_BPS` 对应比例）：
   - `lpFeeBps = 65`（0.65%）

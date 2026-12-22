@@ -63,7 +63,7 @@ fee claim 需要单独区分两类能力：
 - `MemeverseSwapRouter` = **Recommended Public Entry Points**
 - `MemeverseUniswapHookUpgradeable` 的 Core 接口 = **Low-level Core APIs**
 
-### 1.1 Smart EOA transient session 集成契约 `[代码已证]`
+### 1.1 Smart EOA transient session 集成契约
 
 - 合约账户或其 SDK 必须自行编排 `A.beginAccountSession() -> 单一经济账户 Router -> A.endAccountSession()`；Hook 只从 active session context 取得 principal。
 - 第三方 Router（包括 Universal Router）无需改造、无需携带 trader，也不进入 Router allowlist 或 trust boundary。多跳可在这一次经济账户 Router 调用中完成；同一外层的多用户 batch 不受支持。
@@ -73,28 +73,26 @@ fee claim 需要单独区分两类能力：
 
 ## 2. 当前收费语义与目标普通动态规则
 
-### 2.1 LP fee `[代码已证]`
+### 2.1 LP fee
 
 - `LP fee` 永远在 **输入币** 上收取
 - 不会因为协议收费币配置变化而改变结算币种
 
-### 2.2 Protocol fee `[代码已证]`
+### 2.2 Protocol fee
 
 - Protocol fee 币种选择规则（V4：输入侧优先、支持列表、两侧均未注册时落输入侧不回退）见 [docs/spec/swap/uniswap-v4.md](uniswap-v4.md) §3。
 - 协议费代币（`supportedProtocolFeeCurrencies`）只控制收费腿、**不门控是否收费**（规则见上一行 §3）；注册的代币应是标准 ERC20；`treasury` 必须是被动收款方，不在收款期间发起协议操作。
-- 返佣（referral rebate）切流：普通 swap 若 `hookData` 前 20 字节 packed 携带非零 referrer，先计算 `rebate = protocolFee × referrerRebateBps / PROTOCOL_FEE_SHARE_BPS`，再 split（CEI 时序、守恒与安全边界唯一权威见 [uniswap-v4.md §3.3](uniswap-v4.md) 与 [invariants.md INV-20](../invariants.md)）：
-  - `toTreasury = protocolFee - rebate` 经 `_takeToTreasury` 到 treasury；
-  - `rebate` 入账 hook `pendingRebate`，referrer 经 `claimRebate` pull 领取。
-- `ProtocolFeeCollected.amount`（on hook）始终是 treasury 实收（`toTreasury = protocolFee - rebate`）；索引器统计 protocol 总收入须按 `ProtocolFeeCollected.amount +（若存在）ReferralRebateAccrued.amount` 求和，不要仅凭「是否带 referrer」推断国库金额。
+- 推荐返佣（referral rebate）切流：普通 swap 这一笔有推荐人（`hookData` 带有效地址，或调用者已绑定）时，hook 向 `MemeverseReferralRegistryUpgradeable`（下称 Registry）取返佣额与折扣额，`toTreasury = protocolFee - rebate - discount`；折扣体现为协议费少收 `discount`（下单时指定的一侧不变、另一侧改善：exact-in 输出增加，exact-out 少付输入），返佣进 hook custody 与 Registry 账本，推荐人经 Registry `claimRebate` 领取。规则唯一 canonical 见 [referral/README.md §8–§10](../referral/README.md)。旧机制（全局 `referrerRebateBps` 比率切返佣、无绑定无折扣）已删除，清单见 [referral/README.md §20](../referral/README.md)。
+- `ProtocolFeeCollected.amount`（on hook）始终是 treasury 实收；对账式为 `ProtocolFeeCollected.amount + ReferralRebateAccrued.amount + RefereeDiscountApplied.amount = protocolFee`（后两者为 Registry 事件），索引器统计 protocol 总收入按该式求和，不要仅凭「是否带 referrer」推断国库金额。
 
-### 2.3 两者是分开结算的 `[代码已证]`
+### 2.3 两者是分开结算的
 
 正确理解是：
 
 - `LP fee`：输入侧
-- `Protocol fee`：池中存在协议费代币时收该代币（输入侧优先），否则收输入侧（普通池，不回退）；有 referrer 时再切 rebate 到 hook proxy custody
+- `Protocol fee`：池中存在协议费代币时收该代币（输入侧优先），否则收输入侧（普通池，不回退）；这一笔有推荐人（`hookData` 带有效地址，或调用者已绑定）时切返佣到 hook custody 并给交易者折扣（见 [referral/README.md](../referral/README.md)）
 
-### 2.3.1 普通动态 Swap 的结算导览 `[代码已证]`
+### 2.3.1 普通动态 Swap 的结算导览
 
 > **非规范集成摘要。** 精确的一次选费、四路径、raw `sqrtPriceLimitX96`、全范围容量、核心/最终用户 delta 与拒绝规则均以 [uniswap-v4.md §3.1–§3.2](uniswap-v4.md) 为唯一 canonical；本节与其发生任何不一致时，以该 canonical 为准。
 
@@ -104,7 +102,7 @@ fee claim 需要单独区分两类能力：
 
 当前启动期保护语义是：
 
-- 普通路径：`launch fee window` 费率衰减；费率计算按建池时定型的池费率模式分流——动态费率模式池（主池）为动态费叠加 launch floor，静态费率模式池（三个辅助池，建池参数 `disableDynamicFee=true`）费率恒为 `max(launchFeeBps(t), FEE_BASE_BPS)`，动态分量关闭（`[代码已证]`）
+- 普通路径：`launch fee window` 费率衰减；费率计算按建池时定型的池费率模式分流——动态费率模式池（主池）为动态费叠加 launch floor，静态费率模式池（三个辅助池，建池参数 `disableDynamicFee=true`）费率恒为 `max(launchFeeBps(t), FEE_BASE_BPS)`，动态分量关闭
 - 特殊路径：`MemeverseLauncherUpgradeable -> MemeverseUniswapHookUpgradeable.executePreorderSettlement(...)` 固定费率（数值定义见 [docs/spec/verse/accounting.md §7.4](../verse/accounting.md)）
 
 ---
@@ -137,8 +135,8 @@ function swap(
 - `amountInMaximum`：
   - exact-input 时可传 `0`
   - exact-output 时必须传
-  - 输入预拉-退款语义 `[代码已证]`：Router 在进入任何池交互之前先从 caller 全额预拉输入币（`MemeverseSwapRouter.sol::_pullCurrency`，`transferFrom`），swap 结算后按实际输入把未用差额退还 caller（`MemeverseSwapRouter.sol::_refundUnusedInput`）。预拉口径 exact-output 为 `amountInMaximum`、exact-input 为 `|amountSpecified|`；exact-input 被价格上限提前截断致实际输入小于预拉时同样退差额。因此 ERC20 allowance 与 Permit2 拉资额度必须按预拉口径准备，而不是按报价实际输入定额授权——按 `quoteSwap` 估得的输入定额授权、而 `amountInMaximum` 高于该估值（正常滑点余量配置）时，exact-output 预拉 `amountInMaximum` 的 `transferFrom` 会因 allowance 不足确定性失败
-- `hookData`：公开 Router 只把前 20 字节解释为 referrer 数据；普通集成路径可传空。若要触发返佣，caller 必须用 `abi.encodePacked(referrer)` 把 referrer 地址 packed 放入前 20 字节（`abi.encode` 会左 padding 导致 `SwapFacet::_decodeReferrer` 误读，禁止使用）；长度 < 20 字节或前 20 字节为全零视为无 referrer，protocol fee 不切 rebate。preorder settlement 使用 `Launcher -> Hook.executePreorderSettlement(...) -> SettlementFacet` 的 typed Router 路径，不通过公开 swap `hookData`
+  - 输入预拉-退款语义：Router 在进入任何池交互之前先从 caller 全额预拉输入币（`MemeverseSwapRouter.sol::_pullCurrency`，`transferFrom`），swap 结算后按实际输入把未用差额退还 caller（`MemeverseSwapRouter.sol::_refundUnusedInput`）。预拉口径 exact-output 为 `amountInMaximum`、exact-input 为 `|amountSpecified|`；exact-input 被价格上限提前截断致实际输入小于预拉时同样退差额。因此 ERC20 allowance 与 Permit2 拉资额度必须按预拉口径准备，而不是按报价实际输入定额授权——按 `quoteSwap` 估得的输入定额授权、而 `amountInMaximum` 高于该估值（正常滑点余量配置）时，exact-output 预拉 `amountInMaximum` 的 `transferFrom` 会因 allowance 不足确定性失败
+- `hookData`：公开 Router 只把前 20 字节解释为推荐人（referrer）数据；普通集成路径可传空。caller 带推荐人时必须用 `abi.encodePacked(referrer)` 把 referrer 地址 packed 放入前 20 字节（`abi.encode` 会左 padding 导致 `SwapFacet::_decodeReferrer` 误读，禁止使用）；长度 < 20 字节或前 20 字节为全零视为无推荐人。每一笔公开 swap 都读这个地址：有效（非 0 且不等于 session principal）时这一笔的推荐人就是该地址，返佣、折扣与活跃都按它算；无效时这一笔的推荐人是调用者在该链绑定里的推荐人。地址只在调用者在该链的首次公开 swap 且尚未绑定时写入绑定，之后传地址只管这一笔、不改绑定、不 revert（规则唯一 canonical 见 [referral/README.md §5](../referral/README.md)）。preorder settlement 使用 `Launcher -> Hook.executePreorderSettlement(...) -> SettlementFacet` 的 typed Router 路径，不经过公开 swap `hookData`，也不写 `firstTradeAt`、不参与返佣与折扣。
 
 返回值含义：
 
@@ -157,11 +155,13 @@ function quoteSwap(PoolKey calldata key, SwapParams calldata params, address tra
     returns (SwapQuote memory quote);
 ```
 
-`quoteSwap` 是公开的只读入口，前端、SDK、链上 Router 与聚合器可按普通 `view` 函数直接调用，无需手动构造 `staticcall`。Lens 会在内部以 `STATICCALL` 进入 non-view Hook bridge，再由 Hook 路由到报价 facet；函数 selector 与返回结构不变。
+`quoteSwap` 是公开的只读入口，前端、SDK、链上 Router 与聚合器可按普通 `view` 函数直接调用，无需手动构造 `staticcall`。Lens 会在内部以 `STATICCALL` 进入 non-view Hook bridge，再由 Hook 路由到报价 facet；函数 selector 不变；`SwapQuote` 返回结构与 `estimatedProtocolFeeAmount` 口径见 §4 与 [referral/README.md §12、§13.3](../referral/README.md)。
 
-上述公开入口、Lens 的 `STATICCALL` bridge 与 ABI 结构是当前实现事实。`[代码已证]`
+上述公开入口、Lens 的 `STATICCALL` bridge 与 ABI 结构是当前实现事实。
 
-**`trader` 参数契约** `[代码已证]`：`quoteSwap` 的 `trader` 是无 session 的只读 preview 输入——合约侧不对其做认证，也不提供执行 principal（与 §1.1 一致）。但**为使报价费率与实际执行一致，`trader` 必须等于即将执行该 swap 的 session principal**。原因：动态费率的地址批累积 `addressBatchState[trader][poolId]`（`MemeverseUniswapHookStorage` 命名空间）由 `DynamicFeeFacet.sol::quote` → `DynamicFeeMath.sol::selectDynamicFee` 读入 `effectivePifPpm`，经 Michaelis-Menten 饱和 + dff 缩放进最终 `feeBps`，以 `trader` 为 key；执行路径以 `activePrincipal()` 为 key（见 `SwapFacet.sol::beforeSwapLogic`）。若 `trader != 执行 principal`（例如用一个全新地址报价、另一地址执行 swap），报价不含执行者的批累积，**返回费率会低于实际执行费率**，据此设的 `amountOutMinimum` / `amountInMaximum` 滑点保护可能不足。`feeBps` 与 amount 估算仅在与执行同一 principal 时保证一致。本段约束仅适用于动态费率模式池（主池 `memecoin/uAsset`）；静态费率模式池（三个辅助池，建池 `disableDynamicFee=true` 定型）的费率与 `trader` 无关，principal 一致性对费率无影响（`[代码已证]`）。
+Router `quoteSwap` 不带推荐人地址，是「不传地址的那笔交易」的报价，只对不带地址的执行成立；它对带地址的执行不是保守报价——执行按所传地址的档位与折扣设置结算，该地址的有效折扣更低时，报价承诺的金额优于成交。传了推荐人地址的集成方必须用 Lens 的 `quoteSwapWithReferrer` 报同一个地址，对每一种用户状态都成立；`SwapQuote` 尾部有两个推荐字段（见 [referral/README.md §12、§13.3](../referral/README.md)）。
+
+**`trader` 参数契约**：`quoteSwap` 的 `trader` 是无 session 的只读 preview 输入——合约侧不对其做认证，也不提供执行 principal（与 §1.1 一致）。但**为使报价费率与实际执行一致，`trader` 必须等于即将执行该 swap 的 session principal**。原因：动态费率的地址批累积 `addressBatchState[trader][poolId]`（`MemeverseUniswapHookStorage` 命名空间）由 `DynamicFeeFacet.sol::quote` → `DynamicFeeMath.sol::selectDynamicFee` 读入 `effectivePifPpm`，经 Michaelis-Menten 饱和 + dff 缩放进最终 `feeBps`，以 `trader` 为 key；执行路径以 `activePrincipal()` 为 key（见 `SwapFacet.sol::beforeSwapLogic`）。若 `trader != 执行 principal`（例如用一个全新地址报价、另一地址执行 swap），报价不含执行者的批累积，**返回费率会低于实际执行费率**，据此设的 `amountOutMinimum` / `amountInMaximum` 滑点保护可能不足。`feeBps` 与 amount 估算仅在与执行同一 principal 时保证一致。本段约束仅适用于动态费率模式池（主池 `memecoin/uAsset`）；静态费率模式池（三个辅助池，建池 `disableDynamicFee=true` 定型）的费率与 `trader` 无关，principal 一致性对费率无影响。
 
 以下仅为面向集成方的非规范报价 API 导览：通常直接调用 `quoteSwap(...)` 获取报价；需要通过 Lens 接入时使用其 `STATICCALL` bridge。非零报价精确的一次选费、四路径、raw limit、容量、可执行性、报价一致性、只读和零金额边界，均以 [uniswap-v4.md §3.1–§3.2](uniswap-v4.md) 为唯一 canonical。
 
@@ -182,13 +182,13 @@ function quoteSwap(PoolKey calldata key, SwapParams calldata params, address tra
 - `removeLiquidity(...)`
 - `removeLiquidityWithPermit2(...)`
 
-add 流程输入侧同构 `[代码已证]`：`addLiquidity(...)` 系列在加流动性前从 caller 全额预拉两侧 `amount*Desired` 预算，结算后把两侧未用部分退还 caller；ERC20 allowance 与 Permit2 批量拉资额度必须覆盖两侧 desired 预算，而不是按报价估得的实际花费定额授权。
+add 流程输入侧同构：`addLiquidity(...)` 系列在加流动性前从 caller 全额预拉两侧 `amount*Desired` 预算，结算后把两侧未用部分退还 caller；ERC20 allowance 与 Permit2 批量拉资额度必须覆盖两侧 desired 预算，而不是按报价估得的实际花费定额授权。
 
 启动期 bootstrap 单独入口：
 
 - `createPoolAndAddLiquidity(...)`（launcher-only bootstrap）
 
-`createPoolAndAddLiquidity(..., bool disableDynamicFee)` 的末位参数在建池交易内定型每池费率模式：`true` = 静态费率池（swap 费率恒为 `max(FEE_BASE_BPS, launchFeeBps(t))`，全部动态分量关闭），`false` = 动态费率池。模式经 `MemeverseUniswapHookUpgradeable.sol::authorizePoolInitialization` 携带、`SwapFacet.sol::beforeInitializeLogic` 落盘，无 setter、建池后不可变；`PoolInitialized` 事件以 `dynamicFeeDisabled` 参数回显。launcher bootstrap 为主池 `memecoin/uAsset` 传 `false`、为三个辅助池传 `true`。普通集成方不调用该入口（launcher-only），无需感知该参数。`[代码已证]`
+`createPoolAndAddLiquidity(..., bool disableDynamicFee)` 的末位参数在建池交易内定型每池费率模式：`true` = 静态费率池（swap 费率恒为 `max(FEE_BASE_BPS, launchFeeBps(t))`，全部动态分量关闭），`false` = 动态费率池。模式经 `MemeverseUniswapHookUpgradeable.sol::authorizePoolInitialization` 携带、`SwapFacet.sol::beforeInitializeLogic` 落盘，无 setter、建池后不可变；`PoolInitialized` 事件以 `dynamicFeeDisabled` 参数回显。launcher bootstrap 为主池 `memecoin/uAsset` 传 `false`、为三个辅助池传 `true`。普通集成方不调用该入口（launcher-only），无需感知该参数。
 
 其中 `previewClaimableFees(...)` 是只读 preview-only helper，用于查询当前可领取 fee 估算值，不执行任何结算。
 
@@ -252,7 +252,7 @@ function swapExactInToReserve(
 - `minReserveOut`：赎回腿（uAsset→储备 token）的最小输出下限
 - `recipient`：最终接收储备 token 的地址
 - `deadline`：过期时间
-- `hookData`：语义与普通 swap 完全一致（前 20 字节 packed referrer，规则见 §3.1 `hookData` 条目，不在此重述）
+- `hookData`：语义与普通 swap 完全一致（按笔归因与首笔绑定，语义见 §3.1 `hookData` 条目，不在此重述）
 
 返回值含义：
 
@@ -275,7 +275,7 @@ function swapExactInToReserve(
 
 ## 4. `SwapQuote` 字段说明
 
-`SwapQuote` 当前 ABI 包含这些核心字段。`[代码已证]`
+`SwapQuote` 当前 ABI 包含这些核心字段。
 
 - `feeBps`
 - `estimatedUserInputAmount`
@@ -283,8 +283,12 @@ function swapExactInToReserve(
 - `estimatedProtocolFeeAmount`
 - `estimatedLpFeeAmount`
 - `protocolFeeOnInput`
+- `referralRebateAmount`
+- `referralDiscountAmount`
 
-### 4.1 输入/输出金额字段 `[代码已证]`
+末尾两个字段 `referralRebateAmount` 与 `referralDiscountAmount` 是该笔报价的推荐返佣与折扣金额；`estimatedProtocolFeeAmount` 口径为交易者实付协议费（毛协议费减去 `referralDiscountAmount`；见 [referral/README.md §12、§13.3](../referral/README.md)）。
+
+### 4.1 输入/输出金额字段
 
 - `estimatedUserInputAmount`
   - 用户最终总共要支付的输入数量
@@ -292,7 +296,7 @@ function swapExactInToReserve(
 - `estimatedUserOutputAmount`
   - 用户最终净到手的输出数量
 
-### 4.2 手续费字段 `[代码已证]`
+### 4.2 手续费字段
 
 - `estimatedLpFeeAmount`
   - LP fee 金额
@@ -301,8 +305,9 @@ function swapExactInToReserve(
   - protocol fee 金额
   - 输入币优先，输入不支持时再看输出币；两侧均未注册（普通池）时落输入侧不回退（见 uniswap-v4.md §3）
   - 输出侧路径以最终核心毛输出或 exact-output 的固定毛输出推导；不能把输入侧 LP fee 与它相加
+  - 口径为交易者实付协议费，见本节顶部注记与 [referral/README.md §12、§13.3](../referral/README.md)
 
-### 4.3 `protocolFeeOnInput` `[代码已证]`
+### 4.3 `protocolFeeOnInput`
 
 - `true`：本次 protocol fee 在输入侧收
 - `false`：本次 protocol fee 在输出侧收
@@ -349,7 +354,7 @@ Hook 仍保留（LP 与池操作低层入口）：
 
 但应注意：
 
-- 当前 Hook Core 面向 `DYNAMIC_FEE_FLAG` 池（池 key 层全部携带 dynamic-fee flag）；费率模式是 hook 内的每池事实——主池为动态费率模式，三个辅助池为静态费率模式（`[代码已证]`，见 §2.4）
+- 当前 Hook Core 面向 `DYNAMIC_FEE_FLAG` 池（池 key 层全部携带 dynamic-fee flag）；费率模式是 hook 内的每池事实——主池为动态费率模式，三个辅助池为静态费率模式（见 §2.4）
 - 普通集成方优先走 Router，而不是自己拼 `PoolManager.swap`
 
 ---
@@ -368,9 +373,9 @@ Hook 仍保留（LP 与池操作低层入口）：
 
 ## 8. YT Flash Swap Router 集成边界
 
-YT Flash Swap 是与 `MemeverseSwapRouter` **相互独立**的公开入口，由单独的 `MemeverseYTFlashSwapRouter` 承载，不属于本节前面描述的 `MemeverseSwapRouter` ABI 面。完整产品规则以 [yt-flash-swap.md](yt-flash-swap.md) 为唯一 canonical；本节仅给出集成方需要知道的边界差异。`[代码已证]`
+YT Flash Swap 是与 `MemeverseSwapRouter` **相互独立**的公开入口，由单独的 `MemeverseYTFlashSwapRouter` 承载，不属于本节前面描述的 `MemeverseSwapRouter` ABI 面。完整产品规则以 [yt-flash-swap.md](yt-flash-swap.md) 为唯一 canonical；本节仅给出集成方需要知道的边界差异。
 
-- **两个用户入口**：`swapPOLForExactYT(verseId, exactYTOut, maxPOLIn, sqrtPriceLimitX96, recipient, deadline, referrer)` 与 `swapExactYTForPOL(verseId, exactYTIn, minPOLOut, sqrtPriceLimitX96, recipient, deadline, referrer)`。两者都是 PoolManager 的正常 swap 调用者，底层 PT/POL 腿与普通 swap 走同一条 v4 + Hook 路径，只在外层用 split/merge 把 POL 与 YT 互换。
+- **两个用户入口**：`swapPOLForExactYT(verseId, exactYTOut, maxPOLIn, sqrtPriceLimitX96, recipient, deadline, referrer)` 与 `swapExactYTForPOL(verseId, exactYTIn, minPOLOut, sqrtPriceLimitX96, recipient, deadline, referrer)`。两者都是 PoolManager 的正常 swap 调用者，底层 PT/POL 腿与普通 swap 走同一条 v4 + Hook 路径，只在外层用 split/merge 把 POL 与 YT 互换。`referrer` 参数只在调用者在该链的首次公开 swap 时参与绑定（见 [referral/README.md §5](../referral/README.md)）。
 
 - **无 Permit2**：YT Flash Swap Router 明确不提供 `*WithPermit2(...)` 入口，也不复用 `MemeverseSwapRouter` 的 Permit2 拉资路径。付款只用 allowance + `transferFrom`：买入只从 payer 拉取 `actualPOLIn`（不预拉 `maxPOLIn`，无退款分支），卖出从 payer 拉取 `exactYTIn` YT。这是与 `MemeverseSwapRouter`（§3.1 / §3.3）刻意不同的边界。
 
@@ -398,10 +403,10 @@ YT Flash Swap 是与 `MemeverseSwapRouter` **相互独立**的公开入口，由
     - **全程整数 / BigInt**：所有代币金额必须使用大整数（viem `bigint` / ethers v6 `bigint`），禁止 IEEE-754 浮点或 JS `Number`——1e18 量级会精度溢出。
     - **blockHash 一致性**：Step 1（`getPTAndYTAndPOL`）与 Step 4（`quoteSwap`）应绑定同一 EIP-1898 `blockHash`（§5.1 明确要求 Lens 报价固定 blockHash；此处将其延伸到地址解析，以防 verse 资产解析与报价跨 verse 启动边界），否则两次 view 可能跨 block，导致 `PoolKey`/余额与 quote 失配。
     - **trader 一致性**：Lens quote 的 `trader` 必须等于执行 session principal（已在本节「不接收 quote」与「session 复用」覆盖，此处仅引用，不展开）。
-    - **费用展示**：`SwapQuote` 的 `feeBps` / `estimatedProtocolFeeAmount` / `estimatedLpFeeAmount` 可直接用于前端费率分项展示；这些字段与底层普通 PT/POL swap 同源（经同一 `DynamicFeeFacet.quote` 路径）。
+    - **费用展示**：`SwapQuote` 的 `feeBps` / `estimatedProtocolFeeAmount` / `estimatedLpFeeAmount` 可直接用于前端费率分项展示；这些字段与底层普通 PT/POL swap 同源（经同一 `DynamicFeeFacet.quote` 路径）。`SwapQuote` 尾部推荐字段与 `estimatedProtocolFeeAmount` 口径、`quoteSwapWithReferrer`、以及不带地址的 Router `quoteSwap` 对带地址的执行不是保守报价（传了地址必须用 `quoteSwapWithReferrer` 报同一个地址），见 [referral/README.md §12、§13.3](../referral/README.md)。
 
 - **入口前置（任何资金动作前）**：deadline / int128 边界与 recipient 校验、`hook.activeAccountSessionPrincipal() == msg.sender`、canonical dependency 一致性、构造期 PoolManager 对角（部署期不可变约束，运行时不触发）——完整前置条件唯一权威见 [yt-flash-swap.md §7](yt-flash-swap.md) 与 [INV-24](../invariants.md)。
 
 - **session 复用**：Router 不自行 `beginAccountSession`/`endAccountSession`；它复用 smart-account/Safe/EIP-7702 原子 frame 内同一 active session principal（session 边界见 §1.1）。报价与执行必须使用同一 principal。
 
-普通 PT/POL swap 的费率、容量、价格限制、execute-or-revert 与 fee/referral 规则全部复用，以 [uniswap-v4.md §3.1–§3.2](uniswap-v4.md) 与本文 §2 为准。资金流详见 [swap-flow.md §8](swap-flow.md)；结算不变量见 [invariants.md INV-24](../invariants.md)；访问控制见 [access-control.md §3](../access-control.md)。
+普通 PT/POL swap 的费率、容量、价格限制与 execute-or-revert 规则全部复用，以 [uniswap-v4.md §3.1–§3.2](uniswap-v4.md) 与本文 §2 为准；PT/POL 池不产生返佣/折扣/活跃，首笔 PT/POL swap 仍写 `firstTradeAt`（见 [referral/README.md §5.4](../referral/README.md)）。资金流详见 [swap-flow.md §8](swap-flow.md)；结算不变量见 [invariants.md INV-24](../invariants.md)；访问控制见 [access-control.md §3](../access-control.md)。

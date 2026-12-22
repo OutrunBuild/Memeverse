@@ -52,7 +52,7 @@ launcher 从 `memecoin/uAsset` 主池与三个辅助池捕获 fee 后，目标�
 - `memecoin` yield
   - 进入 yield 路径
 
-进一步流向（`UASSET` → `Governor.receiveTreasuryIncome`、`MEMECOIN` → `YieldVault.accumulateYields`、非合约 receiver 非零金额 revert `ReceiverNotDeployed`、帧可重试）以 [docs/spec/interoperation/interoperation-details.md](../interoperation/interoperation-details.md) §3.3 为跨链终点 canonical；本链/异链分发路径见该文档 §3.1/§3.2。
+进一步流向（`UASSET` → `Governor.receiveTreasuryIncome`、`MEMECOIN` → `YieldVault.accumulateYields`、非合约 receiver 非零金额在 `_settleToContract` 直接调用处 fail closed revert（无具名错误）、整笔回滚、帧可重试）以 [docs/spec/interoperation/interoperation-details.md](../interoperation/interoperation-details.md) §3.3 为跨链终点 canonical；本链/异链分发路径见该文档 §3.1/§3.2。
 
 ## 4. YieldVault 的份额模型
 
@@ -372,12 +372,12 @@ Governance reward path 的权限边界（`MemecoinDaoGovernorUpgradeable.sol::se
 
 Governor 托管资产、Incentivizer 维护账本的 custody/ledger 分层是本文件的固定边界，定义见 §7。reward 不是在 fee 到达时立即逐用户发放，而是先进入 treasury ledger，再在 finalize 后转成 reward ledger，最后由用户 claim（周期语义见 §6、§8）。若后续引入更多治理金融化能力，必须继续尊重该边界。
 
-### 10.1 治理执行无 Timelock 的风险接受 `[代码已证]`
+### 10.1 治理执行无 Timelock 的风险接受
 
-当前 `MemecoinDaoGovernorUpgradeable` 未混入任何 `GovernorTimelock*` 扩展（继承面中的 Governor 扩展仅 `GovernorSettings/CountingFractional/Storage/Votes/VotesQuorumFraction`，`MemecoinDaoGovernorUpgradeable.sol`），`GovernorUpgradeable.sol::proposalNeedsQueuing` 恒 `false`，`GovernorUpgradeable.sol::queue` 未实现（`GovernorQueueNotImplemented`），`MemecoinDaoGovernorUpgradeable.sol::execute` 直接 `super.execute` → `MemecoinDaoGovernorUpgradeable.sol::_executeOperations` 同步 `call` 执行 `[代码已证]`。语义为 `votingDelay(1 days)+votingPeriod(1 weeks)`（`MemeverseProxyDeployer.sol::deployGovernorAndIncentivizer`）结束后提案处于 `Succeeded` 即被任何地址 `execute`，无 `Queued` 队列期与 timelock 延迟，投票期结束即终局，持币人没有"通过后、执行前"的额外退出窗口（docs/operations.md §3.9 同步记载"当前 Governor 没有 Timelock extension，OZ base `queue` 没有实现"）`[代码已证]`。
+当前 `MemecoinDaoGovernorUpgradeable` 未混入任何 `GovernorTimelock*` 扩展（继承面中的 Governor 扩展仅 `GovernorSettings/CountingFractional/Storage/Votes/VotesQuorumFraction`，`MemecoinDaoGovernorUpgradeable.sol`），`GovernorUpgradeable.sol::proposalNeedsQueuing` 恒 `false`，`GovernorUpgradeable.sol::queue` 未实现（`GovernorQueueNotImplemented`），`MemecoinDaoGovernorUpgradeable.sol::execute` 直接 `super.execute` → `MemecoinDaoGovernorUpgradeable.sol::_executeOperations` 同步 `call` 执行。语义为 `votingDelay(1 days)+votingPeriod(1 weeks)`（`MemeverseProxyDeployer.sol::deployGovernorAndIncentivizer`）结束后提案处于 `Succeeded` 即被任何地址 `execute`，无 `Queued` 队列期与 timelock 延迟，投票期结束即终局，持币人没有"通过后、执行前"的额外退出窗口（docs/operations.md §3.9 同步记载"当前 Governor 没有 Timelock extension，OZ base `queue` 没有实现"）。
 
-- **升级面已加固**：`MemecoinDaoGovernorUpgradeable.sol::_authorizeUpgrade` 仅 `onlyGovernance`；任意 `target == address(this)` 或 `target == incentivizer` 的提案需满足 `upgradeSupermajorityRatio` 超多数（`MemecoinDaoGovernorUpgradeable.sol::_executeOperations`），incentivizer 纳入判定理由为被换实现可经 `GovernanceCycleIncentivizerUpgradeable.sol::claimReward` → `MemecoinDaoGovernorUpgradeable.sol::disburseReward`（`incentivizer-only`）绕过单次 `maxTreasurySpendRatio` 限额 `[代码已证]`。
-- **剩余即时执行面**：除上述升级路径外，治理可经提案执行任意第三方 `targets/calldatas`（`relay`/外部合约调用）——此即预期治理能力，非旁路；单次注册 `ERC20` 类 treasury 支出仍受 `_executeOperations` 内 `preBalances → super._executeOperations →  spent = pre - post ≤ pre * maxTreasurySpendRatio / 10000` 约束（`MemecoinDaoGovernorUpgradeable.sol::_executeOperations`）；注册 `ERC20` 的 allowance 面另受 §7.2 allowance 面守卫约束（generic execution 中对注册 token 的 `approve` 仅放行 vote token 一个 spender；target 为 governor 自身的 `relay` 自调用通道除外——对守卫不可见、受 §7.3 超多数门覆盖，见 §7.2）`[代码已证]`，但 `ETH` 与未注册 `ERC20` 不在覆盖内`[代码已证]`。
+- **升级面已加固**：`MemecoinDaoGovernorUpgradeable.sol::_authorizeUpgrade` 仅 `onlyGovernance`；任意 `target == address(this)` 或 `target == incentivizer` 的提案需满足 `upgradeSupermajorityRatio` 超多数（`MemecoinDaoGovernorUpgradeable.sol::_executeOperations`），incentivizer 纳入判定理由为被换实现可经 `GovernanceCycleIncentivizerUpgradeable.sol::claimReward` → `MemecoinDaoGovernorUpgradeable.sol::disburseReward`（`incentivizer-only`）绕过单次 `maxTreasurySpendRatio` 限额。
+- **剩余即时执行面**：除上述升级路径外，治理可经提案执行任意第三方 `targets/calldatas`（`relay`/外部合约调用）——此即预期治理能力，非旁路；单次注册 `ERC20` 类 treasury 支出仍受 `_executeOperations` 内 `preBalances → super._executeOperations →  spent = pre - post ≤ pre * maxTreasurySpendRatio / 10000` 约束（`MemecoinDaoGovernorUpgradeable.sol::_executeOperations`）；注册 `ERC20` 的 allowance 面另受 §7.2 allowance 面守卫约束（generic execution 中对注册 token 的 `approve` 仅放行 vote token 一个 spender；target 为 governor 自身的 `relay` 自调用通道除外——对守卫不可见、受 §7.3 超多数门覆盖，见 §7.2），但 `ETH` 与未注册 `ERC20` 不在覆盖内。
 - **持币人退出**：无 timelock 场景下，退出须在 `votingPeriod` 内完成。对 `MemecoinYieldVault` 持仓者，requestRedeem 的票权影响见 §6；治理排期应避免在巨鲸赎回窗口内取快照。
 
 本节为模板级设计决策的风险接受，非代码缺陷，当前不要求合约改动，记录于此以避免后续审计重复提出。后续若在 memecoin 治理模板中提供可选 `GovernorTimelockControlUpgradeable` 混入，应经 `MemeverseProxyDeployer` bootstrap 参数化（`TimelockController` 地址 + `minDelay`），并评估：资产托管将从 `Governor` 迁至 `Timelock`（`GovernorTimelockControl` 要求 `timelock` 持有资产与权限），`_executor` 覆盖、`proposalNeedsQueuing = true`、`state/queue/execute/cancel` 时序、`_timelockIds` 存储与 `ERC7201` 布局、以及部署时序原子性（`Create2` 同盐 `governor/incentivizer` 初始化序）均需同步更新，属于未来可选架构分支而非本次变更。

@@ -27,6 +27,10 @@ Harness commands:
 4. **Run verification** - normal gate profiles run commands selected by profile and changed-file scope.
 5. **Emit run record** - when `RUN_RECORD_PATH` is set, the gate writes classification, orchestration, command results, and final verdict.
 
+Every verify invocation (including no-op verify) runs the spec-anchor, ADR, and code-containment checkers when enabled and records `spec_anchors_status`, `adr_status` (`pass`/`fail`/`skipped`), and `code_containment_status`. Classification and verify records include `adr_required` and `adr_changed`; when the local ADR store exists, an architecture-sensitive change without an ADR change is blocked with `adr_required_missing`; clean clones and CI without local `docs/adr/` skip ADR enforcement with `adr_status=skipped`.
+
+Product Truth specifications are normative by default with no inline evidence labels; `File.sol::symbol` references are validated by `script/harness/check-spec-anchors.sh`. ADRs live in the local-only, gitignored `docs/adr/` store (not committed or pushed to the remote repository; absent in clean clones and CI) with an index and template validated by `script/harness/check-adr.sh`; numbered ADR bodies must not reference implementation code (`code_reference` violations), are Decision-layer records rather than specifications, and may reference only `docs/` documents and other ADRs. Open-source Solidity comments must be self-contained (no `docs/` paths or ADR IDs), enforced by `script/harness/check-code-containment.sh`.
+
 Change classes: `no-op` | `non-semantic` | `test-semantic` | `prod-semantic`.
 
 Orchestration profiles:

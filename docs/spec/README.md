@@ -2,9 +2,9 @@
 
 本文档是 `docs/spec/` 的入口索引：按 region 列出全部规格文档及其职责，供编辑者快速定位"每类规则在哪个文件"。每条原子规则的权威主页见 §2 OCLPAR canonical-home 表。
 
-文档分层（Product Truth / Implementation Evidence / Topic Guides）与冲突处理顺序见 [docs/ARCHITECTURE.md §2](../ARCHITECTURE.md)，本文不重定义层级。术语定义见 [docs/GLOSSARY.md](../GLOSSARY.md)。
+文档分层（Harness Contract / Product Truth / Implementation Evidence / Decision）与冲突状态机见 [docs/ARCHITECTURE.md §2](../ARCHITECTURE.md)，本文不重定义层级。术语定义见 [docs/GLOSSARY.md](../GLOSSARY.md)。
 
-标签约定：`[目标规范]` = 目标产品规则（可能尚未在代码实现）；`[代码已证]` = 当前代码可直接验证；`[未知]` = 仓库内无部署级最终值。
+规范语言与代码引用约定见 §4。
 
 ## 1. 文档地图（按 region）
 
@@ -12,7 +12,7 @@
 
 | 文件 | 职责 |
 | --- | --- |
-| [protocol.md](protocol.md) | 协议总览、组件清单、文档分层 |
+| [protocol.md](protocol.md) | 协议总览、组件清单（文档分层见 docs/ARCHITECTURE.md §2） |
 | [access-control.md](access-control.md) | 访问控制边界（authority / evidence） |
 | [events.md](events.md) | 事件面（用户 / 索引器 / 运维） |
 | [invariants.md](invariants.md) | 跨模块不变量 |
@@ -44,6 +44,12 @@
 | [swap/uniswap-v4.md](swap/uniswap-v4.md) | Uniswap v4 集成边界 |
 | [swap/permit2.md](swap/permit2.md) | Permit2 集成边界 |
 | [swap/yt-flash-swap.md](swap/yt-flash-swap.md) | YT Flash Swap canonical（POL↔YT 复用 PT/POL 池） |
+
+### 推荐返佣（`referral/`）
+
+| 文件 | 职责 |
+| --- | --- |
+| [referral/README.md](referral/README.md) | 推荐返佣规范（按笔归因 / 绑定 / 档位 / 分账与折扣 / custody 与领取 / 期限与升级）；文档状态见该文 §1，规范语言与代码引用约定见本文 §4 |
 
 ### 跨链互操作（`interoperation/`）
 
@@ -109,7 +115,7 @@
 | INV-17 创世总资金累计上限 | [invariants.md](invariants.md) | 累计且排除 preorder |
 | INV-18 PT settlement backing 偿还 | [invariants.md](invariants.md) | backing 偿还不变量 |
 | INV-19 PT backing ratio 实际额约束 | [invariants.md](invariants.md) | backing ratio 实际额约束 |
-| INV-20 返佣偿付能力与 protocol fee 拆分守恒 | [invariants.md](invariants.md) | rebate 偿付能力 + protocol fee 拆分守恒 |
+| INV-20 推荐返佣偿付能力、protocol fee 拆分守恒与关系不变量 | [invariants.md](invariants.md) | custody 偿付 + 拆分守恒 + 绑定/档位/期限 |
 | INV-21 GenesisCredit 利息分栏与混池 burn 会计 | [invariants.md](invariants.md) | real/credit 分栏存储 + 混池 burn 量 |
 | INV-22 普通动态 Swap 一次选费四路径结算 | [invariants.md](invariants.md) | 一次选费、四路径、真实 BalanceDelta 唯一结算 |
 | INV-23 Smart EOA transient session 动态费隔离 | [invariants.md](invariants.md) | principal 替换 trader + 地址批次隔离 |
@@ -118,8 +124,8 @@
 | INV-26 资产计价投票 checkpoint 三 trace 配对 | [invariants.md](invariants.md) | 三条 trace 任意历史 timepoint 配对一致 |
 | INV-27 GenesisCredit 暂停开关不变量 | [invariants.md](invariants.md) | owner-only pause/unpause 全挡 ERC20 状态变更（transfer/claim/burn/OFT），错误事件复用 OZ Pausable |
 | INV-28 主池 memecoin 供给侧上限 | [invariants.md](invariants.md) | bootstrap 供给上限 + 唯一净增铸入口 → 主池 uAsset 腿结构性下限，settle 覆盖率不被市场交易推破 |
-| INV-31 跨链 staking 委托失败不回滚、不阻塞质押结算 | [invariants.md](invariants.md) | 委托失败 fail-soft，质押结算终态不变 `[代码已证]` |
-| INV-32 staker 仅以帧内 receiver 自己签名的授权提交委托 | [invariants.md](invariants.md) | 签名者 == receiver 才 `delegateBySig` `[代码已证]` |
+| INV-31 跨链 staking 委托失败不回滚、不阻塞质押结算 | [invariants.md](invariants.md) | 委托失败 fail-soft，质押结算终态不变 |
+| INV-32 staker 仅以帧内 receiver 自己签名的授权提交委托 | [invariants.md](invariants.md) | 签名者 == receiver 才 `delegateBySig` |
 
 ### 2.3 权限边界
 
@@ -154,7 +160,7 @@
 | exact fee（精确费用） | [INV-06](invariants.md) | msg.value 精确匹配报价 |
 | compose replay 防护 | [INV-10](invariants.md) | OFT compose 回调 replay 防护 |
 | LayerZero OApp/OFT 集成边界 | [layerzero-oapp-oft.md §4](interoperation/layerzero-oapp-oft.md) | OApp/OFT 集成边界 |
-| 跨链 staking 委托 compose 帧 | [layerzero-oapp-oft.md §3.6](interoperation/layerzero-oapp-oft.md) | 64/256 字节帧格式、源链 fail-fast、治理链 fail-soft 委托 `[代码已证]` |
+| 跨链 staking 委托 compose 帧 | [layerzero-oapp-oft.md §3.6](interoperation/layerzero-oapp-oft.md) | 64/256 字节帧格式、源链 fail-fast、治理链 fail-soft 委托 |
 
 ### 2.7 governance custody
 
@@ -185,7 +191,7 @@
 
 | 规则/概念 | canonical home | 说明 |
 | --- | --- | --- |
-| deployment salt label / canonical 地址推导 | [verse/deployment.md §6](verse/deployment.md) | §6 所载 artifact 的 salt 唯一事实表；未载 artifact 以 `script/MemeverseScript.s.sol` 的 `SALT_*` 常量声明区为唯一真相源 |
+| deployment salt label / canonical 地址推导 | [verse/deployment.md §6](verse/deployment.md) | §6 所载 artifact 的 salt 唯一事实表；未载、由 `script/MemeverseScript.s.sol` 部署的 artifact 以该脚本的 `SALT_*` 常量声明区为唯一真相源 |
 | storage namespace / 共享 storage 兼容规则 | [upgradeability.md §2](upgradeability.md) | 升级面分类与 namespace 归属 |
 | setFundMetaData 活读决策点 | [verse/config-matrix.md §2](verse/config-matrix.md) | 四处决策点与方向性影响 |
 
@@ -195,9 +201,37 @@
 | --- | --- | --- |
 | token 签名扩展基面（EIP-712 域构造 / ERC-2612 permit / delegateBySig） | [common-foundations.md §4](common/common-foundations.md) | 签名域规则、免交易授权与免交易票权委托的唯一 canonical |
 
+### 2.12 推荐返佣
+
+| 规则/概念 | canonical home | 说明 |
+| --- | --- | --- |
+| 推荐返佣绑定状态机 | [referral/README.md §4](referral/README.md) | `UNBOUND` / `TRADED_UNBOUND` / `LOCAL` 三态，按链独立；已有绑定不被任何路径替换 |
+| swap 的推荐人地址、首笔与 hookData | [referral/README.md §5](referral/README.md) | 这一笔的推荐人、`onFirstSwap`、`referrerHint`、hook cache |
+| 外部 registrar | [referral/README.md §6](referral/README.md) | `bindReferral` 白名单写入 |
+| 活跃 / 档位 / A / epoch | [referral/README.md §7](referral/README.md) | 30 天 epoch、`activeCount`、T1/T2/T3 |
+| 分账与折扣 | [referral/README.md §8](referral/README.md) | 总让利 C、clamp、两个期限独立 |
+| 四路径结算资金流 | [referral/README.md §9](referral/README.md) | 折扣落点、Registry 调用回调、守恒 |
+| 返佣账本 / custody / claim | [referral/README.md §10](referral/README.md) | `pendingRebate`、`rebateCustody`、`payRebate` |
+| 跨链同步 | [referral/README.md §11](referral/README.md) | 不含跨链同步：绑定按链独立，合约没有跨链通道 |
+| Lens 预览 | [referral/README.md §12](referral/README.md) | `previewFirstSwap` / `previewReferral` 路由；`quoteSwap` 与 `quoteSwapWithReferrer` 按是否带地址分工，对全部用户状态成立 |
+| 接口 / 事件 / 错误 | [referral/README.md §13–§15](referral/README.md) | Registry 接口、hook 新增函数、事件签名、分组错误表 |
+| 权限矩阵 | [referral/README.md §16](referral/README.md) | registrar / hook / Registry / owner / 推荐人本人 |
+| 推荐返佣不变量 | [referral/README.md §17](referral/README.md) | 对应清单；自包含条目在 INV-20 |
+| 存储 / 升级 / 期限延长 | [referral/README.md §18](referral/README.md) | Registry ERC-7201 存储、hook 新增字段、`setHook`、期限延长 |
+| 部署与配置 | [referral/README.md §19](referral/README.md) | 系统级全新部署顺序与部署断言 |
+| 旧机制删除清单 | [referral/README.md §20](referral/README.md) | 旧字段 / 函数 / 事件 / 错误 / 测试与 harness |
+
 ## 3. 相关真源
 
-- 分层与冲突顺序：[docs/ARCHITECTURE.md](../ARCHITECTURE.md)
+- 分层与冲突规则：[docs/ARCHITECTURE.md §2](../ARCHITECTURE.md)
 - 术语：[docs/GLOSSARY.md](../GLOSSARY.md)
 - 控制文件与产物位置：[docs/TRACEABILITY.md](../TRACEABILITY.md)
 - 实现证据（规则落地）：`src/**`、`test/**`
+
+## 4. 规范语言与代码引用约定
+
+- 规范正文默认是规范性要求，采用「必须 / 不得 / 应当 / 可以」表述（语义对齐 RFC 2119 / RFC 8174）。
+- 目标、未知与缺口可使用 `[目标规范]`、`[未知]`、`[已知缺口]` 标注；不得使用行内证据标签。
+- 代码引用采用 `File.sol::symbol` / `*.t.sol::test` 形式，仅作可追溯性用途，其可解析性由 `script/harness/check-spec-anchors.sh` 校验。
+- 实现证据见 `docs/IMPLEMENTATION_EVIDENCE.md`，架构决策见本地 `docs/adr/README.md`（`docs/adr/` 为 local-only、gitignored，不随远程仓库分发，clean clone / CI 无该目录时跳过 ADR 校验并输出 `adr_status=skipped`）。
+- ADR 是 Decision 层决策记录，不是规范正文；ADR 正文仅引用 `docs/` 文档与其他 ADR，不得引用代码/源码路径/代码锚点（ADR checker 的 `code_reference` 规则强制）。代码仍不得反向引用 ADR 或 `docs/`，开源注释必须自包含。

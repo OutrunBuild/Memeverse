@@ -18,13 +18,13 @@
 
 | 当前状态 | 触发 | 条件 | 下一状态 | 关键副作用 | 规则状态 |
 | --- | --- | --- | --- | --- | --- |
-| `Genesis` | `changeStage` | `flashGenesis && (totalNormalFunds >= minTotalFund || totalLeveragedInterest >= minTotalFund)` | `Locked` | 部署治理组件 + `Launcher` 以 desired budgets 触发四池 bootstrap，Router 返回 actual spend，随后按实际执行结果建立 `memecoin/uAsset`、`POL/uAsset`、`PT/uAsset`、`PT/POL` + preorder 结算 | 当前规则（代码已证） |
-| `Genesis` | `changeStage` | `currentTime > endTime && (totalNormalFunds >= minTotalFund || totalLeveragedInterest >= minTotalFund)` | `Locked` | 同上 | 当前规则（代码已证） |
-| `Genesis` | `changeStage` | `currentTime > endTime && totalNormalFunds < minTotalFund && totalLeveragedInterest < minTotalFund` | `Refund` | 允许 `refund/refundPreorder` | 当前规则（代码已证） |
-| `Genesis` | `changeStage` | 其他条件 | 回退 `StillInGenesisStage` | 无 | 当前规则（代码已证） |
-| `Locked` | `changeStage` | `currentTime > unlockTime` | `Unlocked` | 开放赎回路径；并按该次交易时间 + `UNLOCK_PROTECTION_WINDOW`（数值见 config-matrix §3；不变量见 INV-07A / INV-12）为受保护池写入公开 swap 恢复时间 | 当前规则（代码已证） |
-| `Locked` | `changeStage` | `currentTime <= unlockTime` | 保持 `Locked` | 不回退，仍发 `ChangeStage(Locked)` 事件 | 当前规则（代码已证） |
-| `Refund`/`Unlocked` | `changeStage` | 任意 | 回退 `ReachedFinalStage` | 无 | 当前规则（代码已证） |
+| `Genesis` | `changeStage` | `flashGenesis && (totalNormalFunds >= minTotalFund || totalLeveragedInterest >= minTotalFund)` | `Locked` | 部署治理组件 + `Launcher` 以 desired budgets 触发四池 bootstrap，Router 返回 actual spend，随后按实际执行结果建立 `memecoin/uAsset`、`POL/uAsset`、`PT/uAsset`、`PT/POL` + preorder 结算 | 当前规则 |
+| `Genesis` | `changeStage` | `currentTime > endTime && (totalNormalFunds >= minTotalFund || totalLeveragedInterest >= minTotalFund)` | `Locked` | 同上 | 当前规则 |
+| `Genesis` | `changeStage` | `currentTime > endTime && totalNormalFunds < minTotalFund && totalLeveragedInterest < minTotalFund` | `Refund` | 允许 `refund/refundPreorder` | 当前规则 |
+| `Genesis` | `changeStage` | 其他条件 | 回退 `StillInGenesisStage` | 无 | 当前规则 |
+| `Locked` | `changeStage` | `currentTime > unlockTime` | `Unlocked` | 开放赎回路径；并按该次交易时间 + `UNLOCK_PROTECTION_WINDOW`（数值见 config-matrix §3；不变量见 INV-07A / INV-12）为受保护池写入公开 swap 恢复时间 | 当前规则 |
+| `Locked` | `changeStage` | `currentTime <= unlockTime` | 保持 `Locked` | 不回退，仍发 `ChangeStage(Locked)` 事件 | 当前规则 |
+| `Refund`/`Unlocked` | `changeStage` | 任意 | 回退 `ReachedFinalStage` | 无 | 当前规则 |
 
 注：Genesis 行的 `minTotalFund` 取 `MemeverseLauncherUpgradeable.sol::changeStage` 执行时刻 `MemeverseLauncherUpgradeable.sol::fundMetaDatas` 的当前值（活读），非注册时值；owner 在 Genesis 期间变更 `MemeverseLauncherUpgradeable.sol::setFundMetaData` 会改变达标判断（Genesis→Locked / Genesis→Refund），为预期语义（详见 config-matrix.md §2 注）。
 
@@ -38,16 +38,16 @@
 
 | 动作 | Genesis | Refund | Locked | Unlocked | 规则状态 |
 | --- | --- | --- | --- | --- | --- |
-| `genesis` | 允许 | 禁止 | 禁止 | 禁止 | 当前规则（代码已证） |
-| `preorder` | 允许 | 禁止 | 禁止 | 禁止 | 当前规则（代码已证） |
-| `refund` / `refundPreorder` | 禁止 | 允许（每地址一次） | 禁止 | 禁止 | 当前规则（代码已证） |
+| `genesis` | 允许 | 禁止 | 禁止 | 禁止 | 当前规则 |
+| `preorder` | 允许 | 禁止 | 禁止 | 禁止 | 当前规则 |
+| `refund` / `refundPreorder` | 禁止 | 允许（每地址一次） | 禁止 | 禁止 | 当前规则 |
 | `claimNormalYT` | 禁止 | 禁止 | 允许 | 允许 | 当前规则（POLendUpgradeable 四池） |
-| `claimNormalFees` | 禁止 | 禁止 | 允许 | 允许 | 当前规则（代码已证） |
-| `mintPOLToken` | 禁止 | 禁止 | 允许 | 允许 | 当前规则（代码已证） |
-| `redeemAndDistributeFees` | 禁止 | 禁止 | 允许 | 允许 | 当前规则（代码已证） |
+| `claimNormalFees` | 禁止 | 禁止 | 允许 | 允许 | 当前规则 |
+| `mintPOLToken` | 禁止 | 禁止 | 允许 | 允许 | 当前规则 |
+| `redeemAndDistributeFees` | 禁止 | 禁止 | 允许 | 允许 | 当前规则 |
 | `redeemMemecoinLiquidity` / `redeemAuxiliaryLiquidity` | 禁止 | 禁止 | 禁止 | 允许 | 当前规则（POLendUpgradeable 四池） |
 | `POLSplitterUpgradeable.redeemPT` / `POLSplitterUpgradeable.redeemYT` | 禁止 | 禁止 | 禁止 | 允许（settle 后） | 当前规则（POLendUpgradeable 四池） |
-| `claimUnlockedPreorderMemecoin` | 禁止 | 禁止 | 允许（按线性解锁） | 允许 | 当前规则（代码已证） |
+| `claimUnlockedPreorderMemecoin` | 禁止 | 禁止 | 允许（按线性解锁） | 允许 | 当前规则 |
 
 `genesis` 成功写入后受聚合上限约束（聚合上限见 [polend/genesis.md §3](../polend/genesis.md)）；实现上先更新普通创世账本再执行 uAsset 拉取，使 callback-capable token 重入 POLendUpgradeable 时读取到累计普通资金。
 
@@ -76,9 +76,9 @@ bootstrap auxiliary pool creation 的 auxiliary underspend 处置（actual spend
 
 | 状态 | 描述 | 迁移条件 | 规则状态 |
 | --- | --- | --- | --- |
-| `Available` | symbol 无活跃注册，或已过 `endTime` | `registration` 提交并通过校验 | 当前规则（代码已证） |
-| `Active` | symbol 处于占用窗口 | `block.timestamp > endTime` 进入可再次注册 | 当前规则（代码已证） |
-| `Historical` | 历史记录归档到 `symbolHistory` | 每次新注册前若旧记录存在则归档 | 当前规则（代码已证） |
+| `Available` | symbol 无活跃注册，或已过 `endTime` | `registration` 提交并通过校验 | 当前规则 |
+| `Active` | symbol 处于占用窗口 | `block.timestamp > endTime` 进入可再次注册 | 当前规则 |
+| `Historical` | 历史记录归档到 `symbolHistory` | 每次新注册前若旧记录存在则归档 | 当前规则 |
 
 ### 3.2 注册分发边界
 
@@ -103,9 +103,9 @@ bootstrap auxiliary pool creation 的 auxiliary underspend 处置（actual spend
 
 | 状态 | 判定依据 | 行为 | 规则状态 |
 | --- | --- | --- | --- |
-| `LaunchFeeWindowActive` | `block.timestamp - poolLaunchTimestamp < decayDurationSeconds` | 动态模式池：动态费结果受 launch fee floor 约束（默认 5000 bps 向 100 bps 衰减）；静态模式池：launch fee 即唯一费率（`fee = max(launchFeeBps(t), FEE_BASE_BPS)`） | 当前规则（代码已证） |
-| `LaunchFeeWindowMatured` | 超过衰减窗口 | 动态模式池：保留动态费/最小费逻辑；静态模式池：恒 `max(FEE_BASE_BPS, 当前 defaultLaunchFeeConfig.minFeeBps)`（默认配置下即 100 bps） | 当前规则（代码已证） |
-| `PreorderSettlementPath` | Launcher 显式调用 `hook.executePreorderSettlement(...)` | 固定总费（数值见 [config-matrix.md §3](config-matrix.md)；记账见 [accounting.md §7.4](accounting.md)），仅已绑定 launcher 可触发；不依赖 `hookData` marker | 当前规则（代码已证） |
+| `LaunchFeeWindowActive` | `block.timestamp - poolLaunchTimestamp < decayDurationSeconds` | 动态模式池：动态费结果受 launch fee floor 约束（默认 5000 bps 向 100 bps 衰减）；静态模式池：launch fee 即唯一费率（`fee = max(launchFeeBps(t), FEE_BASE_BPS)`） | 当前规则 |
+| `LaunchFeeWindowMatured` | 超过衰减窗口 | 动态模式池：保留动态费/最小费逻辑；静态模式池：恒 `max(FEE_BASE_BPS, 当前 defaultLaunchFeeConfig.minFeeBps)`（默认配置下即 100 bps） | 当前规则 |
+| `PreorderSettlementPath` | Launcher 显式调用 `hook.executePreorderSettlement(...)` | 固定总费（数值见 [config-matrix.md §3](config-matrix.md)；记账见 [accounting.md §7.4](accounting.md)），仅已绑定 launcher 可触发；不依赖 `hookData` marker | 当前规则 |
 
 ### 4.2 结论
 

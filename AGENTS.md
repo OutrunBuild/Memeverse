@@ -19,16 +19,36 @@ Memeverse is a pre-deployment Foundry (Solidity) protocol suite — memecoin lau
 
 ## Truth Precedence
 
-1. explicit human instruction for task intent and requested scope
-2. .harness/policy.json
-3. script/harness/gate.sh results
-4. AGENTS.md and .harness/runtime/main-session-contract.md
-5. other repository docs
+Route by question domain rather than a linear ranking:
 
-Human instruction does not override safety, filesystem, policy, gate, or verification constraints.
+- Task intent and requested scope → explicit human instruction; human instruction does not override safety, filesystem, policy, gate, or verification constraints.
+- Workflow / routing / verification / blocking → `.harness/policy.json` (the machine truth for classification, review routing, verification profiles, and hard blocks) → `script/harness/gate.sh` results → `AGENTS.md` and `.harness/runtime/main-session-contract.md`.
+- Product should-be → the Product Truth layer defined in `docs/ARCHITECTURE.md §2` (`docs/spec/**` plus the product root docs listed there).
+- Actual current behavior → the current revision's code, tests, gate evidence, and deployment artifacts (Implementation Evidence).
+
 Do not override policy or gate evidence with natural-language guesses.
-.harness/policy.json is the machine truth for classification, review routing, verification profiles, and hard blocks.
-docs/TRACEABILITY.md lists control files and artifact locations; other repository docs are context only unless policy or gate evidence explicitly points to them.
+Product Truth specifications are normative by default; there are no inline evidence labels, and `File.sol::symbol` references in those documents are mechanically validated by `script/harness/check-spec-anchors.sh`. A semantic mismatch between spec and implementation is a conformance failure; there is no automatic spec-wins or src-wins rule. The main session / `spec-reviewer` / review discover it in the dispatch and acceptance chain, fail closed (stop current work) and record the conformance failure in the authorization-evidence / doc-round record; then resolve only through the two legal exits in `docs/ARCHITECTURE.md §2`. The gate automatically blocks only its machine-checkable subset (unexempted `missing` anchors, `spec_ownership_missing`, `spec_baseline_growth`, `adr_required_missing` (only when the local ADR store exists), `adr_broken`, `code_containment_broken`, etc.). Resolved anchors are citable as current facts; `stale` is a baseline exemption and `missing` is an unexempted violation that fails gate verification.
+The Product Truth layer is defined in `docs/ARCHITECTURE.md §2` (`docs/spec/**` plus the product root docs listed there); other repository docs are context only unless referenced by the rules above, the canonical-home index in `docs/spec/README.md §2`, policy, or gate evidence. `docs/TRACEABILITY.md` lists control files and artifact locations.
+
+## Architecture Decision Records (ADR)
+
+- ADR store is local-only: `docs/adr/` is ignored by Git, is not committed or pushed to the remote repository, and is absent from clean clones and CI. Write an ADR under `docs/adr/` using `docs/adr/template.md` and add an index row in `docs/adr/README.md` when a change makes or alters an architectural decision: the truth model or conformance rules, the spec/implementation-evidence boundary, harness enforcement such as gate or checker semantics, storage or upgrade topology, trust boundaries, external integration contracts, or the public open-source API surface. Local implementation details, wording fixes, and reversible refactors do not need an ADR.
+- ADRs are Decision-layer records, not Product Truth specifications. ADR bodies may reference documentation under `docs/` and other ADRs; numbered ADR files must not reference implementation code: no source, script, or test filenames, relative source/test/script paths, or code anchors. The ADR checker enforces this with `code_reference` violations (exit 1); supersession and related links live in frontmatter and the README index.
+- ADR identifiers are contiguous four-digit numbers from `0001`; filenames follow `NNNN-kebab-case.md`. Accepted decisions are never rewritten to reverse a decision: create a new ADR that supersedes the old one and keep `supersedes`/`superseded_by` links and the index symmetric. Allowed statuses are `proposed`, `accepted`, `rejected`, `superseded`, and `deprecated`; required sections are `Context`, `Decision`, and `Consequences`.
+- `process-implementer` writes ADR, index, and template changes; `spec-reviewer` reviews them together with the product-doc round before any code writer. When a decision changes behavior, the affected Product Truth specifications are revised in the same changeset; the ADR records the decision and does not replace the normative specification.
+- Harness behavior: with `orchestration_rules.adr.local_only: true`, when the local ADR directory is absent the ADR checker exits 0 and reports `skipped: true` in JSON, and the gate emits `adr_status=skipped`; when the local store exists the checker validates filenames, numbering, frontmatter, H1/title, required sections, supersession symmetry, the README index, and code references (`code_reference`). The gate computes `adr_required` (any changed file matches an `orchestration_rules.adr.required_paths` regex) and `adr_changed` (any changed file matches an ADR filename under `adr.dir`), emits both in classify-only and verify records, and blocks with `adr_required_missing` only when the local ADR store exists. Clean clones/CI without local ADRs skip ADR requirements and cannot machine-enforce them. Every verify runs the ADR checker when enabled and emits `adr_status` (`pass`/`fail`/`skipped`) with `adr_broken` findings on failure.
+
+## Open-Source Code Containment (Hard Rule)
+
+- Solidity source is open source and read on block explorers by external integrators who cannot open internal documents. Never reference ADR files or ADR IDs (`ADR-0001`, etc.) or any `docs/` path in Solidity comments, NatSpec, inline comments, error or revert strings, names, or tests. Comments must be self-contained: state behavior, invariants, or rationale in domain terms.
+- `script/harness/check-code-containment.sh` enforces this over `orchestration_rules.code_containment.path_patterns` using its `forbidden_patterns`; every verify (including no-op) emits `code_containment_status` (`pass`/`fail`) and `code_containment_broken` findings. Product Truth documents may reference Solidity paths and symbols for traceability; ADR bodies must not reference implementation code and may only cite documentation under `docs/` and other ADRs. The restriction runs from open-source code to internal documentation (code must never reference ADR IDs, ADR files, or `docs/` paths), while ADR prose stays at the decision level.
+
+## Code-Length Prechecks (Hard Rule)
+
+- Never add an `address.code.length` / `extcodesize` presence precheck whose only effect is renaming, moving, or converting an already fail-closed empty-return, ABI-decode, or `extcodesize` revert into a named error or earlier revert. This applies to all addresses — including user-supplied or interface-discovered addresses, configured dependencies, and addresses validated before use in initializers, constructors, admin setters, upgrade gates, router/facet checks, and deployment-script readiness checks. A code-length check only proves that *some* contract exists at the address — any deployed contract passes it — so it cannot validate that the address is the intended contract, implements the expected interface, or has correct state. Address correctness is a manual/off-chain responsibility (deployment config, multisig review, real interface/state probes).
+- Allowed only when (a) presence or absence changes a real control-flow branch (artifact reuse vs deploy, salt-consumed/idempotency/logging state detection), (b) it prevents a proven silent success the next operation would not catch (e.g. clone/delegatecall to a codeless implementation, ERC-20 empty-return semantics), or (c) it is a semantic presence gate where code presence itself is the enforced property (e.g. entrypoints restricted to deployed contract accounts, distinct from validating that an address is the intended dependency). Every allowed check requires explicit proof scoped to its category: for (a), a trace or regression test showing that observable control-flow or outcome differs when the check is removed; for (b), a trace or regression test showing that removal permits a silent success the next operation would not catch (that is, the next operation does not already fail closed); for (c), a specification or test showing that code presence itself is the enforced property and that removal admits a disallowed caller or transaction. Without applicable proof, omit the check; when in doubt, omit it.
+- A narrowly allowed check may keep only the minimal revert/error and test justified by the proven behavior; no documentation entry exists solely to name a code-length check. Label-only checks must not be introduced, and dedicated custom errors, interface declarations, tests, and documentation entries must not be added solely to label a code-length check. Existing label-only/rename prechecks and their dedicated errors, interfaces, tests, and documentation entries are removed when touching that code and are not reintroduced; affected specification text is revised through the normal spec-revision process in the same changeset.
+- Full rule and exceptions: `.harness/runtime/editing-conventions.md` (`Code-Length Prechecks`).
 
 ## Main-Session Rules
 
@@ -102,7 +122,7 @@ Before final response, check:
 - writer, reviewer, and verifier routing followed policy and gate evidence
 - validation command and result are fresh
 - no edited code or doc introduces audit/review finding IDs or document references (containment rules above)
-- no edited code introduces product-doc references (`docs/**` in `src/**/*.sol`/`script/**/*.sol` comments or strings)
+- no edited code introduces product-doc references (`docs/**` in `src/**/*.sol`/`script/**/*.sol` comments or strings) or ADR IDs/filenames in open-source Solidity
 - final answer reports only completed work, validation, and blockers
 
 ## Escalation Boundaries

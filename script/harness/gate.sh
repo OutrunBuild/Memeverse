@@ -203,17 +203,17 @@ list_worktree_changed_files() {
 normalize_changed_files_repo_path() {
     local value="$1"
     local absolute_repo_root="${repo_root%/}"
+    local relative_value=""
+    local control_class=$'[\x01-\x1f\x7f]'
 
     case "$value" in
         /*)
             case "$value" in
                 "$absolute_repo_root"/*)
-                    printf '%s\n' "${value#"$absolute_repo_root"/}"
-                    return
+                    relative_value="${value#"$absolute_repo_root"/}"
                     ;;
                 "$absolute_repo_root")
-                    printf '.\n'
-                    return
+                    die "path must be a canonical repository-relative path: $value"
                     ;;
                 *)
                     die "--changed-files path must be inside repo root: $value"
@@ -221,9 +221,23 @@ normalize_changed_files_repo_path() {
             esac
             ;;
         *)
-            printf '%s\n' "${value#./}"
+            relative_value="${value#./}"
             ;;
     esac
+
+    case "$relative_value" in
+        ''|/*|*/|*//*|*\\*|*:*|*$control_class*)
+            die "path must be a canonical repository-relative path: $value"
+            ;;
+    esac
+
+    case "/$relative_value/" in
+        */./*|*/../*)
+            die "path must be a canonical repository-relative path: $value"
+            ;;
+    esac
+
+    printf '%s\n' "$relative_value"
 }
 
 load_changed_files_from_args() {
@@ -275,6 +289,217 @@ append_finding() {
         ')"
 
     printf -v "$target_name" '%s' "$updated"
+}
+
+repo_path() {
+    case "$1" in
+        /*) printf '%s' "$1" ;;
+        *) printf '%s/%s' "$repo_root" "$1" ;;
+    esac
+}
+
+run_spec_anchors_checker() {
+    local script_path
+    local baseline_abs
+
+    script_path="$(repo_path "$spec_anchors_script")"
+    baseline_abs="$(repo_path "$spec_anchors_baseline")"
+    run_checker "spec anchors" "spec-anchors" "$script_path" --baseline "$baseline_abs"
+
+    spec_anchors_exit="$checker_exit"
+    if [ "$checker_exit" -eq 0 ]; then
+        spec_anchors_status="pass"
+    else
+        spec_anchors_status="fail"
+        print_checker_diagnostics "$checker_label" "$checker_stdout_file" "$checker_stderr_file"
+    fi
+}
+
+normalize_repo_relative_adr_dir() {
+    local value="$1"
+    local normalized="$value"
+
+    while [[ "$normalized" == ./* ]]; do
+        normalized="${normalized#./}"
+    done
+    while [[ "$normalized" == */ && "$normalized" != "/" ]]; do
+        normalized="${normalized%/}"
+    done
+
+    if [[ -z "$normalized" || "$normalized" == "." || "$normalized" == /* || "$normalized" == \\* || "/$normalized/" == *"/../"* ]]; then
+        return 1
+    fi
+    printf '%s' "$normalized"
+}
+
+print_checker_diagnostics() {
+    local label="$1"
+    local stdout_file="$2"
+    local stderr_file="$3"
+
+    if [ -s "$stderr_file" ]; then
+        printf '[gate] %s checker stderr:\n' "$label" >&2
+        head -n 20 "$stderr_file" | cut -c1-4000 >&2 || true
+    fi
+    if [ -s "$stdout_file" ]; then
+        printf '[gate] %s checker stdout:\n' "$label" >&2
+        head -n 20 "$stdout_file" | cut -c1-4000 >&2 || true
+    fi
+}
+
+# Direct-call only: cleanup registration and result variables must stay in the caller shell.
+run_checker() {
+    local label="$1"
+    local temp_prefix="$2"
+    local script_path="$3"
+    shift 3
+    local stdout_file
+    local stderr_file
+    local exit_code
+
+    stdout_file="$(mktemp "$repo_root/.harness/tmp/${temp_prefix}.XXXXXX.stdout")"
+    stderr_file="$(mktemp "$repo_root/.harness/tmp/${temp_prefix}.XXXXXX.stderr")"
+    register_cleanup "$stdout_file"
+    register_cleanup "$stderr_file"
+
+    set +e
+    bash "$script_path" --root "$repo_root" "$@" --json >"$stdout_file" 2>"$stderr_file"
+    exit_code=$?
+    set -e
+
+    checker_label="$label"
+    checker_exit="$exit_code"
+    checker_stdout_file="$stdout_file"
+    checker_stderr_file="$stderr_file"
+}
+
+run_adr_checker() {
+    local script_path
+
+    script_path="$(repo_path "$adr_script")"
+    run_checker "adr" "adr" "$script_path"
+
+    adr_exit="$checker_exit"
+    if [ "$checker_exit" -eq 0 ]; then
+        if jq -e '.skipped == true' "$checker_stdout_file" >/dev/null 2>&1; then
+            adr_status="skipped"
+        else
+            adr_status="pass"
+        fi
+    else
+        adr_status="fail"
+        print_checker_diagnostics "$checker_label" "$checker_stdout_file" "$checker_stderr_file"
+    fi
+}
+
+run_code_containment_checker() {
+    local script_path
+
+    script_path="$(repo_path "$code_containment_script")"
+    run_checker "code containment" "code-containment" "$script_path"
+
+    code_containment_exit="$checker_exit"
+    if [ "$checker_exit" -eq 0 ]; then
+        code_containment_status="pass"
+    else
+        code_containment_status="fail"
+        print_checker_diagnostics "$checker_label" "$checker_stdout_file" "$checker_stderr_file"
+    fi
+}
+
+run_spec_baseline_growth_guard() {
+    local baseline_rel="$1"
+    local baseline_abs
+    local old_file
+    local error_file
+    local git_exit
+    local growth_json
+    local growth_exit
+    local added_anchor_count
+    local added_keys
+    local summary
+    local growth_error
+
+    baseline_abs="$(repo_path "$spec_anchors_baseline")"
+    old_file="$(mktemp "$repo_root/.harness/tmp/spec-baseline-head.XXXXXX.json")"
+    error_file="$(mktemp "$repo_root/.harness/tmp/spec-baseline-growth.XXXXXX.stderr")"
+    register_cleanup "$old_file"
+    register_cleanup "$error_file"
+    set +e
+    git -C "$repo_root" show "HEAD:$baseline_rel" >"$old_file" 2>/dev/null
+    git_exit=$?
+    set -e
+
+    if [ "$git_exit" -ne 0 ] || [ ! -s "$old_file" ]; then
+        append_finding residual_risks_json "verifier" "spec baseline has no HEAD version (first introduction or untracked); baseline growth guard skipped for $baseline_rel" "spec_baseline_growth" "info"
+        return
+    fi
+    if [ ! -f "$baseline_abs" ]; then
+        verification_failed=1
+        append_finding blocking_findings_json "verifier" "spec baseline growth guard could not read working baseline: $baseline_rel" "spec_baseline_growth" "error"
+        return
+    fi
+
+    set +e
+    growth_json="$(SPEC_ANCHORS_BASELINE_MODULE="$script_dir/lib/spec-anchors-baseline.js" \
+        node - "$old_file" "$baseline_abs" 2>"$error_file" <<'NODE'
+const fs = require('fs');
+const { anchorKey, formatAnchorKey, parseBaseline } = require(process.env.SPEC_ANCHORS_BASELINE_MODULE);
+
+function readBaseline(file) {
+  const baseline = parseBaseline(fs.readFileSync(file, 'utf8'));
+  const anchors = new Set();
+  for (const entry of baseline.unresolved_anchors) {
+    anchors.add(anchorKey(entry.doc, entry.anchor));
+  }
+  return { anchors };
+}
+
+try {
+  const oldBaseline = readBaseline(process.argv[2]);
+  const newBaseline = readBaseline(process.argv[3]);
+  const addedAnchors = [...newBaseline.anchors]
+    .filter((key) => !oldBaseline.anchors.has(key))
+    .sort();
+  if (addedAnchors.length === 0) {
+    process.exit(0);
+  }
+  process.stdout.write(JSON.stringify({
+    anchor_keys: addedAnchors.map((key) => formatAnchorKey(key)),
+  }));
+  process.exit(10);
+} catch (err) {
+  console.error(err && err.message ? err.message : String(err));
+  process.exit(3);
+}
+NODE
+)"
+    growth_exit=$?
+    set -e
+
+    if [ "$growth_exit" -eq 0 ]; then
+        return
+    fi
+    if [ "$growth_exit" -eq 10 ]; then
+        if [ "${SPEC_BASELINE_GROWTH_APPROVED:-}" = "1" ]; then
+            return
+        fi
+        added_anchor_count="$(jq -r '.anchor_keys | length' <<<"$growth_json")"
+        added_keys="$(jq -r '.anchor_keys | join(", ")' <<<"$growth_json")"
+        summary="spec baseline grew by $added_anchor_count anchor key(s) without SPEC_BASELINE_GROWTH_APPROVED=1: $added_keys"
+        verification_failed=1
+        append_finding blocking_findings_json "verifier" "$summary" "spec_baseline_growth" "error"
+        return
+    fi
+
+    growth_error="$(tr '\n' ' ' < "$error_file" | cut -c1-500)"
+    verification_failed=1
+    if [ -n "$growth_error" ]; then
+        summary="spec baseline growth guard failed to validate or compare $baseline_rel against HEAD: $growth_error"
+    else
+        summary="spec baseline growth guard failed to validate or compare $baseline_rel against HEAD"
+    fi
+    append_finding blocking_findings_json "verifier" "$summary" "spec_baseline_growth" "error"
 }
 
 record_command_run() {
@@ -520,7 +745,7 @@ build_targeted_test_contract_regex() {
         register_cleanup "$list_output_file"
 
         set +e
-        forge test --list --match-path "$test_file" > "$list_output_file" 2>&1
+        bash "$repo_root/script/harness/forge-serialize.sh" test --list --match-path "$test_file" > "$list_output_file" 2>&1
         list_exit_code=$?
         set -e
 
@@ -564,7 +789,7 @@ validate_targeted_test_contract_regex() {
     register_cleanup "$validation_output_file"
 
     set +e
-    forge test --list --match-contract "$regex" > "$validation_output_file" 2>&1
+    bash "$repo_root/script/harness/forge-serialize.sh" test --list --match-contract "$regex" > "$validation_output_file" 2>&1
     validation_exit_code=$?
     set -e
 
@@ -758,6 +983,57 @@ match_path_against_patterns() {
     return 1
 }
 
+adr_changed_among_files() {
+    local prefix="${adr_dir_normalized}/"
+    local candidate
+    local remainder
+    local node_status
+    local -a adr_candidates=()
+
+    for candidate in "$@"; do
+        if [[ "$candidate" == "$prefix"* ]]; then
+            remainder="${candidate#"$prefix"}"
+            adr_candidates+=("$remainder")
+        fi
+    done
+
+    if [ "${#adr_candidates[@]}" -eq 0 ]; then
+        return 1
+    fi
+
+    set +e
+    ADR_FILENAME_MODULE="$script_dir/lib/adr-filename.js" \
+        node - "${adr_candidates[@]}" <<'NODE'
+'use strict';
+try {
+  const { isAdrFilename } = require(process.env.ADR_FILENAME_MODULE);
+  for (const name of process.argv.slice(2)) {
+    if (isAdrFilename(name)) {
+      process.exit(0);
+    }
+  }
+  process.exit(1);
+} catch (err) {
+  console.error(err && err.message ? err.message : String(err));
+  process.exit(2);
+}
+NODE
+    node_status=$?
+    set -e
+
+    case "$node_status" in
+        0)
+            return 0
+            ;;
+        1)
+            return 1
+            ;;
+        *)
+            die "failed to classify ADR filenames (node exit $node_status)"
+            ;;
+    esac
+}
+
 expand_repo_glob() {
     local pattern="$1"
     local absolute_pattern="${repo_root}/${pattern}"
@@ -914,6 +1190,180 @@ validate_test_mapping_references() {
     ' "$policy_file")
 
     [ "$invalid" -eq 0 ]
+}
+
+validate_spec_ownership_policy() {
+    local policy_file="$1"
+    local repo_root="$2"
+
+    python3 - "$policy_file" "$repo_root" <<'PY'
+import json
+import pathlib
+import re
+import sys
+
+policy_path = pathlib.Path(sys.argv[1])
+repo_root = pathlib.Path(sys.argv[2]).resolve()
+
+with policy_path.open("r", encoding="utf-8") as fh:
+    policy = json.load(fh)
+
+orchestration = policy.get("orchestration_rules")
+if not isinstance(orchestration, dict):
+    print("[gate] ERROR: spec_ownership_invalid: orchestration_rules must be an object", file=sys.stderr)
+    sys.exit(1)
+
+rules = orchestration.get("spec_ownership")
+errors = []
+if not isinstance(rules, list) or not rules:
+    errors.append("orchestration_rules.spec_ownership must be a non-empty array")
+    rules = []
+
+spec_anchors = orchestration.get("spec_anchors")
+root_docs = set()
+if isinstance(spec_anchors, dict):
+    raw_root_docs = spec_anchors.get("product_truth_root_docs")
+    if isinstance(raw_root_docs, list):
+        root_docs = {item for item in raw_root_docs if isinstance(item, str)}
+
+def is_product_truth_doc(rel_path):
+    if rel_path in root_docs:
+        return True
+    return rel_path.startswith("docs/spec/") and rel_path.endswith(".md")
+
+compiled_patterns = []
+for idx, rule in enumerate(rules):
+    if not isinstance(rule, dict):
+        errors.append(f"rule[{idx}] must be an object")
+        compiled_patterns.append(None)
+        continue
+    pattern = rule.get("match")
+    compiled = None
+    if not isinstance(pattern, str) or not pattern:
+        errors.append(f"rule[{idx}].match must be a non-empty string")
+    else:
+        try:
+            compiled = re.compile(pattern)
+        except re.error as exc:
+            errors.append(f"rule[{idx}].match is not a valid regex ({pattern}): {exc}")
+    compiled_patterns.append(compiled)
+
+    specs = rule.get("specs")
+    if not isinstance(specs, list) or not specs:
+        errors.append(f"rule[{idx}].specs must be a non-empty array")
+        specs = []
+    for spec in specs:
+        if not isinstance(spec, str) or not spec:
+            errors.append(f"rule[{idx}].specs contains a non-string or empty path")
+            continue
+        pure = pathlib.PurePosixPath(spec)
+        if pure.is_absolute() or ".." in pure.parts:
+            errors.append(f"rule[{idx}].specs path escapes the repository root: {spec}")
+            continue
+        if not spec.endswith(".md"):
+            errors.append(f"rule[{idx}].specs path is not a Markdown spec document: {spec}")
+            continue
+        if not is_product_truth_doc(spec):
+            errors.append(f"rule[{idx}].specs path is not a Product Truth document: {spec}")
+        target = repo_root / spec
+        if not target.is_file():
+            errors.append(f"rule[{idx}].specs path does not exist: {spec}")
+
+valid_patterns = [pattern for pattern in compiled_patterns if pattern is not None]
+unmatched = []
+for directory_name in ("src", "script"):
+    directory = repo_root / directory_name
+    if not directory.is_dir():
+        continue
+    for candidate in sorted(directory.rglob("*.sol")):
+        if not candidate.is_file():
+            continue
+        rel_path = candidate.relative_to(repo_root).as_posix()
+        if not any(pattern.search(rel_path) for pattern in valid_patterns):
+            unmatched.append(rel_path)
+
+if unmatched:
+    errors.append(
+        "src/script Solidity files are not matched by any spec_ownership rule: "
+        + ", ".join(unmatched)
+    )
+
+if errors:
+    for error in errors:
+        print(f"[gate] ERROR: spec_ownership_invalid: {error}", file=sys.stderr)
+    sys.exit(1)
+PY
+}
+
+validate_adr_and_code_containment_policy() {
+    local policy_file="$1"
+
+    python3 - "$policy_file" <<'PY'
+import json
+import pathlib
+import re
+import sys
+
+with open(sys.argv[1], "r", encoding="utf-8") as fh:
+    policy = json.load(fh)
+
+orchestration = policy.get("orchestration_rules")
+errors = []
+if not isinstance(orchestration, dict):
+    print("[gate] ERROR: adr_policy_invalid: orchestration_rules must be an object", file=sys.stderr)
+    print("[gate] ERROR: code_containment_policy_invalid: orchestration_rules must be an object", file=sys.stderr)
+    sys.exit(1)
+
+def validate_regex_array(rule_id, pointer, value):
+    if not isinstance(value, list) or not value:
+        errors.append((rule_id, pointer + " must be a non-empty array"))
+        return
+    for idx, pattern in enumerate(value):
+        if not isinstance(pattern, str) or not pattern:
+            errors.append((rule_id, pointer + f"[{idx}] must be a non-empty string"))
+            continue
+        try:
+            re.compile(pattern)
+        except re.error as exc:
+            errors.append((rule_id, pointer + f"[{idx}] is not a valid regex ({pattern}): {exc}"))
+
+adr = orchestration.get("adr")
+adr_rule = "adr_policy_invalid"
+if not isinstance(adr, dict):
+    errors.append((adr_rule, "orchestration_rules.adr must be an object"))
+else:
+    for key in ("enabled", "hard_block_on_broken", "local_only"):
+        if not isinstance(adr.get(key), bool):
+            errors.append((adr_rule, f"orchestration_rules.adr.{key} must be a boolean"))
+    for key in ("script", "dir", "index", "template"):
+        value = adr.get(key)
+        if not isinstance(value, str) or not value:
+            errors.append((adr_rule, f"orchestration_rules.adr.{key} must be a non-empty string"))
+            continue
+        if key in ("dir", "index", "template"):
+            pure = pathlib.PurePosixPath(value)
+            if pure.is_absolute() or ".." in pure.parts or value.startswith("\\"):
+                errors.append((adr_rule, f"orchestration_rules.adr.{key} must be a repository-relative path: {value}"))
+    validate_regex_array(adr_rule, "orchestration_rules.adr.required_paths", adr.get("required_paths"))
+
+containment = orchestration.get("code_containment")
+containment_rule = "code_containment_policy_invalid"
+if not isinstance(containment, dict):
+    errors.append((containment_rule, "orchestration_rules.code_containment must be an object"))
+else:
+    for key in ("enabled", "hard_block_on_broken"):
+        if not isinstance(containment.get(key), bool):
+            errors.append((containment_rule, f"orchestration_rules.code_containment.{key} must be a boolean"))
+    script = containment.get("script")
+    if not isinstance(script, str) or not script:
+        errors.append((containment_rule, "orchestration_rules.code_containment.script must be a non-empty string"))
+    validate_regex_array(containment_rule, "orchestration_rules.code_containment.path_patterns", containment.get("path_patterns"))
+    validate_regex_array(containment_rule, "orchestration_rules.code_containment.forbidden_patterns", containment.get("forbidden_patterns"))
+
+for rule_id, message in errors:
+    print(f"[gate] ERROR: {rule_id}: {message}", file=sys.stderr)
+sys.exit(1 if errors else 0)
+PY
 }
 
 diff_covers_changed_files() {
@@ -1080,6 +1530,46 @@ fi
 if ! validate_test_mapping_references "$policy_file" "$repo_root"; then
     die "test_mapping reference validation failed"
 fi
+if ! validate_spec_ownership_policy "$policy_file" "$repo_root"; then
+    die "spec_ownership policy validation failed"
+fi
+if ! validate_adr_and_code_containment_policy "$policy_file"; then
+    die "adr/code_containment policy validation failed"
+fi
+
+spec_anchors_enabled="$(jq -r 'if .orchestration_rules.spec_anchors.enabled == null then true else .orchestration_rules.spec_anchors.enabled end' "$policy_file")"
+spec_anchors_script="$(jq -r '.orchestration_rules.spec_anchors.script // "script/harness/check-spec-anchors.sh"' "$policy_file")"
+spec_anchors_baseline="$(jq -r '.orchestration_rules.spec_anchors.baseline // "script/harness/spec-anchors-baseline.json"' "$policy_file")"
+spec_anchors_hard_block="$(jq -r 'if .orchestration_rules.spec_anchors.hard_block_on_broken == null then true else .orchestration_rules.spec_anchors.hard_block_on_broken end' "$policy_file")"
+spec_anchors_baseline_rel="$spec_anchors_baseline"
+case "$spec_anchors_baseline_rel" in
+    /*)
+        if [[ "$spec_anchors_baseline_rel" == "$repo_root"/* ]]; then
+            spec_anchors_baseline_rel="${spec_anchors_baseline_rel#"$repo_root"/}"
+        fi
+        ;;
+    ./*)
+        spec_anchors_baseline_rel="${spec_anchors_baseline_rel#./}"
+        ;;
+esac
+adr_enabled="$(jq -r 'if .orchestration_rules.adr.enabled == null then true else .orchestration_rules.adr.enabled end' "$policy_file")"
+adr_script="$(jq -r '.orchestration_rules.adr.script // "script/harness/check-adr.sh"' "$policy_file")"
+adr_dir="$(jq -r '.orchestration_rules.adr.dir // "docs/adr"' "$policy_file")"
+adr_hard_block="$(jq -r 'if .orchestration_rules.adr.hard_block_on_broken == null then true else .orchestration_rules.adr.hard_block_on_broken end' "$policy_file")"
+adr_local_only="$(jq -r 'if .orchestration_rules.adr.local_only == null then false else .orchestration_rules.adr.local_only end' "$policy_file")"
+mapfile -t adr_required_paths < <(jq -r '.orchestration_rules.adr.required_paths[]?' "$policy_file")
+adr_dir_normalized="$(normalize_repo_relative_adr_dir "$adr_dir")" || die "orchestration_rules.adr.dir must be a repository-relative path: $adr_dir"
+adr_local_dir_exists=false
+if [ -d "$repo_root/$adr_dir_normalized" ]; then
+    adr_local_dir_exists=true
+fi
+adr_required_missing_enforced=true
+if [ "$adr_local_only" = "true" ] && [ "$adr_local_dir_exists" != "true" ]; then
+    adr_required_missing_enforced=false
+fi
+code_containment_enabled="$(jq -r 'if .orchestration_rules.code_containment.enabled == null then true else .orchestration_rules.code_containment.enabled end' "$policy_file")"
+code_containment_script="$(jq -r '.orchestration_rules.code_containment.script // "script/harness/check-code-containment.sh"' "$policy_file")"
+code_containment_hard_block="$(jq -r 'if .orchestration_rules.code_containment.hard_block_on_broken == null then true else .orchestration_rules.code_containment.hard_block_on_broken end' "$policy_file")"
 
 mapfile -t solidity_prod_patterns < <(jq -r '.surfaces.solidity_prod[]' "$policy_file")
 mapfile -t solidity_test_patterns < <(jq -r '.surfaces.solidity_test[]' "$policy_file")
@@ -1235,19 +1725,96 @@ for changed_file in "${changed_files[@]}"; do
 done
 fi
 
+adr_required=false
+adr_changed=false
+for changed_file in "${changed_files[@]}"; do
+    if [ "$adr_required" != "true" ]; then
+        for adr_required_pattern in "${adr_required_paths[@]}"; do
+            if [[ "$changed_file" =~ $adr_required_pattern ]]; then
+                adr_required=true
+                break
+            fi
+        done
+    fi
+done
+if adr_changed_among_files "${changed_files[@]}"; then
+    adr_changed=true
+fi
+
+mkdir -p "$repo_root/.harness/tmp"
+blocking_findings_json='[]'
+residual_risks_json='[]'
+hard_blocked=0
+verification_failed=0
+spec_anchors_status=""
+spec_anchors_exit=0
+adr_status=""
+adr_exit=0
+code_containment_status=""
+code_containment_exit=0
+
 if [ "${#changed_files[@]}" -eq 0 ]; then
     changed_files_json="$(json_array_from_values "${changed_files[@]}")"
+    no_op_final_verdict="no-op"
+    if [ "$classify_only" -eq 0 ] && [ "$spec_anchors_enabled" = "true" ]; then
+        run_spec_anchors_checker
+        if [ "$spec_anchors_exit" -ne 0 ]; then
+            if [ "$spec_anchors_hard_block" = "true" ]; then
+                verification_failed=1
+                no_op_final_verdict="fail"
+                append_finding blocking_findings_json "verifier" "spec anchor check failed: $spec_anchors_script exited $spec_anchors_exit" "spec_anchor_broken" "error"
+            else
+                append_finding blocking_findings_json "verifier" "spec anchor check failed: $spec_anchors_script exited $spec_anchors_exit" "spec_anchor_broken" "warning"
+            fi
+        fi
+    fi
+    if [ "$classify_only" -eq 0 ] && [ "$adr_enabled" = "true" ]; then
+        run_adr_checker
+        if [ "$adr_exit" -ne 0 ]; then
+            if [ "$adr_hard_block" = "true" ]; then
+                verification_failed=1
+                no_op_final_verdict="fail"
+                append_finding blocking_findings_json "verifier" "adr check failed: $adr_script exited $adr_exit" "adr_broken" "error"
+            else
+                append_finding blocking_findings_json "verifier" "adr check failed: $adr_script exited $adr_exit" "adr_broken" "warning"
+            fi
+        fi
+    fi
+    if [ "$classify_only" -eq 0 ] && [ "$code_containment_enabled" = "true" ]; then
+        run_code_containment_checker
+        if [ "$code_containment_exit" -ne 0 ]; then
+            if [ "$code_containment_hard_block" = "true" ]; then
+                verification_failed=1
+                no_op_final_verdict="fail"
+                append_finding blocking_findings_json "verifier" "code containment check failed: $code_containment_script exited $code_containment_exit" "code_containment_broken" "error"
+            else
+                append_finding blocking_findings_json "verifier" "code containment check failed: $code_containment_script exited $code_containment_exit" "code_containment_broken" "warning"
+            fi
+        fi
+    fi
     no_op_record_json="$(jq -cn \
         --arg repo "$(jq -r '.repo' "$policy_file")" \
         --arg mode "$([ "$classify_only" -eq 1 ] && printf 'classify-only' || printf 'verify')" \
         --arg profile "$profile" \
         --argjson changed_files "$changed_files_json" \
+        --argjson adr_required "$adr_required" \
+        --argjson adr_changed "$adr_changed" \
+        --argjson blocking_findings "$blocking_findings_json" \
+        --argjson residual_risks "$residual_risks_json" \
+        --arg final_verdict "$no_op_final_verdict" \
+        --arg spec_anchors_status "$spec_anchors_status" \
+        --arg adr_status "$adr_status" \
+        --arg code_containment_status "$code_containment_status" \
         '{
           repo: $repo,
           mode: $mode,
           profile: $profile,
           changed_files: $changed_files,
           surfaces: "none",
+          required_spec_docs: [],
+          adr_required: $adr_required,
+          adr_changed: $adr_changed,
+          doc_round_required: false,
           change_class: "no-op",
           surface_sensitivity: "none",
           orchestration_profile: "no-op",
@@ -1256,18 +1823,24 @@ if [ "${#changed_files[@]}" -eq 0 ]; then
           code_writer_roles: [],
           code_review_roles: [],
           orchestration_reasons: ["change_class=no-op", "surface_sensitivity=none"],
-          blocking_findings: [],
-          residual_risks: [],
-          final_verdict: "no-op",
+          blocking_findings: $blocking_findings,
+          residual_risks: $residual_risks,
+          final_verdict: $final_verdict,
           summary: "no changed files matched any surface pattern"
-        }'
+        }
+        + (if $spec_anchors_status == "" then {} else {spec_anchors_status: $spec_anchors_status} end)
+        + (if $adr_status == "" then {} else {adr_status: $adr_status} end)
+        + (if $code_containment_status == "" then {} else {code_containment_status: $code_containment_status} end)'
     )"
     if [ -n "${RUN_RECORD_PATH:-}" ]; then
         printf '%s\n' "$no_op_record_json" >"$RUN_RECORD_PATH"
     fi
-    emit_gate_record "$no_op_record_json" "no-op" "no-op" "no-op" "harness=none;code=none;code-review=none"
-    if [ "$quiet" -eq 0 ] && [ "$(resolved_output_format)" = "text" ] && [ "$log_level" = "info" ]; then
+    emit_gate_record "$no_op_record_json" "$no_op_final_verdict" "no-op" "no-op" "harness=none;code=none;code-review=none"
+    if [ "$quiet" -eq 0 ] && [ "$(resolved_output_format)" = "text" ] && [ "$log_level" = "info" ] && [ "$no_op_final_verdict" = "no-op" ]; then
         echo "[gate] no changed files matched any surface pattern"
+    fi
+    if [ "$no_op_final_verdict" = "fail" ]; then
+        exit 1
     fi
     exit 0
 fi
@@ -1349,6 +1922,61 @@ blocking_findings_json='[]'
 residual_risks_json='[]'
 hard_blocked=0
 verification_failed=0
+
+declare -a required_spec_docs=()
+declare -a spec_ownership_rules=()
+mapfile -t spec_ownership_rules < <(jq -c '.orchestration_rules.spec_ownership[]?' "$policy_file")
+
+for changed_file in "${solidity_prod_files[@]}"; do
+    spec_ownership_matched=0
+    for spec_ownership_rule in "${spec_ownership_rules[@]}"; do
+        spec_ownership_pattern="$(jq -r '.match' <<<"$spec_ownership_rule")"
+        if [[ "$changed_file" =~ $spec_ownership_pattern ]]; then
+            spec_ownership_matched=1
+            while IFS= read -r spec_doc_path; do
+                [ -n "$spec_doc_path" ] || continue
+                append_unique required_spec_docs "$spec_doc_path"
+            done < <(jq -r '.specs[]?' <<<"$spec_ownership_rule")
+            break
+        fi
+    done
+    if [ "$spec_ownership_matched" -eq 0 ]; then
+        hard_blocked=1
+        append_finding blocking_findings_json "main-orchestrator" "solidity_prod changed file has no spec_ownership rule: $changed_file" "spec_ownership_missing" "error"
+    fi
+done
+
+declare -a test_mapping_required_paths=()
+mapfile -t test_mapping_required_paths < <(jq -r '.test_mapping | to_entries[]? | .value.rules[]? | .paths[]?' "$policy_file")
+declare -a testing_gap_declared_paths=()
+mapfile -t testing_gap_declared_paths < <(jq -r '.testing_gaps | to_entries[]? | .value[]? | .paths[]?' "$policy_file")
+for changed_file in "${solidity_prod_files[@]}"; do
+    if [ "$planned_solidity_classification" -ne 1 ] && [ ! -e "$changed_file" ]; then
+        continue
+    fi
+    test_mapping_classified=0
+    if [ "${#test_mapping_required_paths[@]}" -gt 0 ] && match_path_against_patterns "$changed_file" "${test_mapping_required_paths[@]}"; then
+        test_mapping_classified=1
+    else
+        for testing_gap_path in "${testing_gap_declared_paths[@]}"; do
+            if [ "$changed_file" = "$testing_gap_path" ]; then
+                test_mapping_classified=1
+                break
+            fi
+        done
+    fi
+    if [ "$test_mapping_classified" -eq 0 ]; then
+        hard_blocked=1
+        append_finding blocking_findings_json "main-orchestrator" "solidity_prod changed file matches no test_mapping rule path and has no testing_gaps entry: $changed_file" "test_mapping_missing" "error"
+    fi
+done
+
+required_spec_docs_json="$(json_array_from_values "${required_spec_docs[@]}")"
+
+if [ "$adr_required" = "true" ] && [ "$adr_changed" != "true" ] && [ "$adr_required_missing_enforced" = "true" ]; then
+    hard_blocked=1
+    append_finding blocking_findings_json "main-orchestrator" "architecture-sensitive changed files require an ADR change under ${adr_dir_normalized}/ (adr_required=true, adr_changed=false)" "adr_required_missing" "error"
+fi
 
 while IFS= read -r hard_block_rule; do
     [ -n "$hard_block_rule" ] || continue
@@ -1746,6 +2374,9 @@ classification_record_json="$(jq -cn \
     --arg file_input_mode "$file_input_mode" \
     --argjson changed_files "$(json_array_from_values "${changed_files[@]}")" \
     --argjson surfaces "$surface_json" \
+    --argjson required_spec_docs "$required_spec_docs_json" \
+    --argjson adr_required "$adr_required" \
+    --argjson adr_changed "$adr_changed" \
     --arg change_class "$change_class" \
     --arg surface_sensitivity "$surface_sensitivity" \
     --argjson semantic_escalation "$semantic_escalation_json" \
@@ -1782,6 +2413,9 @@ classification_record_json="$(jq -cn \
       file_input_mode: $file_input_mode,
       changed_files: $changed_files,
       surfaces: $surfaces,
+      required_spec_docs: $required_spec_docs,
+      adr_required: $adr_required,
+      adr_changed: $adr_changed,
       change_class: $change_class,
       surface_sensitivity: $surface_sensitivity,
       semantic_escalation: $semantic_escalation,
@@ -1826,6 +2460,49 @@ if [ "$classify_only" -eq 1 ]; then
         exit 1
     fi
     exit 0
+fi
+
+spec_anchors_status=""
+adr_status=""
+code_containment_status=""
+if [ "$spec_anchors_enabled" = "true" ]; then
+    run_spec_anchors_checker
+    if [ "$spec_anchors_exit" -ne 0 ]; then
+        if [ "$spec_anchors_hard_block" = "true" ]; then
+            verification_failed=1
+            append_finding blocking_findings_json "verifier" "spec anchor check failed: $spec_anchors_script exited $spec_anchors_exit" "spec_anchor_broken" "error"
+        else
+            append_finding blocking_findings_json "verifier" "spec anchor check failed: $spec_anchors_script exited $spec_anchors_exit" "spec_anchor_broken" "warning"
+        fi
+    fi
+fi
+
+if [ "$adr_enabled" = "true" ]; then
+    run_adr_checker
+    if [ "$adr_exit" -ne 0 ]; then
+        if [ "$adr_hard_block" = "true" ]; then
+            verification_failed=1
+            append_finding blocking_findings_json "verifier" "adr check failed: $adr_script exited $adr_exit" "adr_broken" "error"
+        else
+            append_finding blocking_findings_json "verifier" "adr check failed: $adr_script exited $adr_exit" "adr_broken" "warning"
+        fi
+    fi
+fi
+
+if [ "$code_containment_enabled" = "true" ]; then
+    run_code_containment_checker
+    if [ "$code_containment_exit" -ne 0 ]; then
+        if [ "$code_containment_hard_block" = "true" ]; then
+            verification_failed=1
+            append_finding blocking_findings_json "verifier" "code containment check failed: $code_containment_script exited $code_containment_exit" "code_containment_broken" "error"
+        else
+            append_finding blocking_findings_json "verifier" "code containment check failed: $code_containment_script exited $code_containment_exit" "code_containment_broken" "warning"
+        fi
+    fi
+fi
+
+if [ "$classify_only" -eq 0 ] && array_contains "$spec_anchors_baseline_rel" "${changed_files[@]}"; then
+    run_spec_baseline_growth_guard "$spec_anchors_baseline_rel"
 fi
 
 # Verify the generated per-scope .claude/rules/*.md files have not drifted from
@@ -2178,7 +2855,11 @@ fi
 final_record_json="$(jq -cn \
     --argjson base "$classification_record_json" \
     --arg final_verdict "$final_verdict" \
+    --arg spec_anchors_status "$spec_anchors_status" \
+    --arg adr_status "$adr_status" \
+    --arg code_containment_status "$code_containment_status" \
     --argjson blocking_findings "$blocking_findings_json" \
+    --argjson residual_risks "$residual_risks_json" \
     --argjson profile_required_commands "$profile_required_commands_json" \
     --argjson commands_run "$commands_run_json" \
     --argjson command_results "$command_results_json" \
@@ -2187,10 +2868,14 @@ final_record_json="$(jq -cn \
     + {
       final_verdict: $final_verdict,
       blocking_findings: $blocking_findings,
+      residual_risks: $residual_risks,
       profile_required_commands: $profile_required_commands,
       commands_run: $commands_run,
       command_results: $command_results
     }
+    + (if $spec_anchors_status == "" then {} else {spec_anchors_status: $spec_anchors_status} end)
+    + (if $adr_status == "" then {} else {adr_status: $adr_status} end)
+    + (if $code_containment_status == "" then {} else {code_containment_status: $code_containment_status} end)
     ')"
 
 if [ -n "${RUN_RECORD_PATH:-}" ]; then

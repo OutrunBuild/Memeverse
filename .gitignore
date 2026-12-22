@@ -20,6 +20,7 @@ docs/superpowers
 docs/audits
 docs/review
 docs/prompts
+docs/adr/
 
 # Dotenv files (keep the committed template)
 .env

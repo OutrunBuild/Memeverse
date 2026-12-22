@@ -29,12 +29,422 @@
       ],
       "writer_role": "process-implementer"
     },
+    "spec_anchors": {
+      "enabled": true,
+      "script": "script/harness/check-spec-anchors.sh",
+      "baseline": "script/harness/spec-anchors-baseline.json",
+      "hard_block_on_broken": true,
+      "product_truth_root_docs": [
+        "docs/ARCHITECTURE.md",
+        "docs/GLOSSARY.md",
+        "docs/implementation-map.md",
+        "docs/operations.md"
+      ],
+      "external_allowlist": [
+        "^Checkpoints\\.sol$",
+        "^EndpointV2\\.sol$",
+        "^GovernorCountingFractionalUpgradeable\\.sol$",
+        "^GovernorSettingsUpgradeable\\.sol$",
+        "^GovernorUpgradeable\\.sol$",
+        "^GovernorVotesUpgradeable\\.sol$",
+        "^OFT\\.sol$",
+        "^OutrunRouter\\.sol$"
+      ]
+    },
+    "adr": {
+      "enabled": true,
+      "script": "script/harness/check-adr.sh",
+      "dir": "docs/adr",
+      "index": "docs/adr/README.md",
+      "template": "docs/adr/template.md",
+      "hard_block_on_broken": true,
+      "local_only": true,
+      "required_paths": [
+        "^\\.harness/policy\\.json$",
+        "^\\.harness/schemas/.*\\.json$",
+        "^\\.harness/runtime/.*\\.md$",
+        "^script/harness/(gate|check-spec-anchors|check-adr|check-code-containment)\\.sh$",
+        "^script/harness/lib/adr-filename\\.js$",
+        "^script/harness/lib/checker-common\\.js$",
+        "^script/harness/lib/spec-anchors-baseline\\.js$",
+        "^docs/ARCHITECTURE\\.md$",
+        "^docs/adr/README\\.md$",
+        "^docs/adr/template\\.md$"
+      ]
+    },
+    "code_containment": {
+      "enabled": true,
+      "script": "script/harness/check-code-containment.sh",
+      "hard_block_on_broken": true,
+      "path_patterns": ["^(src|script)/.*\\.sol$"],
+      "forbidden_patterns": ["\\bdocs/", "\\bADR-[0-9]{4}\\b", "\\bADR\\b"]
+    },
+    "spec_ownership": [
+      {
+        "match": "^src/referral/",
+        "specs": [
+          "docs/spec/referral/README.md",
+          "docs/spec/swap/uniswap-v4.md",
+          "docs/spec/invariants.md",
+          "docs/spec/access-control.md",
+          "docs/spec/events.md",
+          "docs/spec/upgradeability.md"
+        ]
+      },
+      {
+        "match": "^src/swap/(MemeverseUniswapHookLens|interfaces/IMemeverseUniswapHookLens)\\.sol$",
+        "specs": [
+          "docs/spec/swap/uniswap-v4.md",
+          "docs/spec/swap/swap-integration.md",
+          "docs/spec/referral/README.md",
+          "docs/spec/invariants.md"
+        ]
+      },
+      {
+        "match": "^src/swap/(MemeverseYTFlashSwapRouter|interfaces/IMemeverseYTFlashSwapRouter)\\.sol$",
+        "specs": [
+          "docs/spec/swap/yt-flash-swap.md",
+          "docs/spec/swap/uniswap-v4.md",
+          "docs/spec/swap/swap-integration.md",
+          "docs/spec/invariants.md",
+          "docs/spec/access-control.md",
+          "docs/spec/events.md"
+        ]
+      },
+      {
+        "match": "^src/swap/(MemeverseSwapRouter|interfaces/IMemeverseSwapRouter)\\.sol$",
+        "specs": [
+          "docs/spec/swap/swap-flow.md",
+          "docs/spec/swap/swap-integration.md",
+          "docs/spec/swap/permit2.md",
+          "docs/spec/swap/uniswap-v4.md",
+          "docs/spec/invariants.md",
+          "docs/spec/access-control.md",
+          "docs/spec/events.md"
+        ]
+      },
+      {
+        "match": "^src/swap/libraries/MemeverseTransientState\\.sol$",
+        "specs": [
+          "docs/spec/swap/uniswap-v4.md",
+          "docs/spec/swap/swap-integration.md",
+          "docs/spec/swap/swap-flow.md",
+          "docs/spec/swap/yt-flash-swap.md",
+          "docs/spec/invariants.md",
+          "docs/ARCHITECTURE.md"
+        ]
+      },
+      {
+        "match": "^src/swap/(MemeverseUniswapHookUpgradeable|SwapFacet|DynamicFeeFacet|SettlementFacet|MemeverseSwapFeeBase|FacetGuard)\\.sol$|^src/swap/interfaces/(IMemeverseUniswapHook|ISwapFacet|IDynamicFeeFacet|ISettlementFacet|IMemeverseHookStorage)\\.sol$",
+        "specs": [
+          "docs/spec/swap/uniswap-v4.md",
+          "docs/spec/swap/swap-flow.md",
+          "docs/spec/swap/swap-integration.md",
+          "docs/spec/swap/permit2.md",
+          "docs/spec/swap/yt-flash-swap.md",
+          "docs/spec/invariants.md",
+          "docs/spec/access-control.md",
+          "docs/spec/events.md",
+          "docs/spec/upgradeability.md",
+          "docs/spec/referral/README.md",
+          "docs/ARCHITECTURE.md"
+        ]
+      },
+      {
+        "match": "^src/swap/tokens/UniswapLP\\.sol$",
+        "specs": [
+          "docs/spec/swap/uniswap-v4.md",
+          "docs/spec/swap/swap-integration.md",
+          "docs/spec/verse/accounting.md",
+          "docs/spec/invariants.md"
+        ]
+      },
+      {
+        "match": "^src/swap/.*\\.sol$",
+        "specs": [
+          "docs/spec/swap/uniswap-v4.md",
+          "docs/spec/swap/swap-flow.md",
+          "docs/spec/swap/swap-integration.md",
+          "docs/spec/swap/permit2.md",
+          "docs/spec/invariants.md",
+          "docs/spec/access-control.md",
+          "docs/spec/events.md",
+          "docs/spec/upgradeability.md",
+          "docs/spec/referral/README.md"
+        ]
+      },
+      {
+        "match": "^src/verse/registration/.*\\.sol$",
+        "specs": [
+          "docs/spec/verse/registration-details.md",
+          "docs/spec/verse/state-machines.md",
+          "docs/spec/verse/config-matrix.md",
+          "docs/spec/invariants.md",
+          "docs/spec/access-control.md",
+          "docs/spec/events.md",
+          "docs/spec/upgradeability.md"
+        ]
+      },
+      {
+        "match": "^src/verse/interfaces/(IMemeverseRegistrar|IMemeverseRegistrarAtLocal|IMemeverseRegistrarOmnichain|IMemeverseRegistrationCenter)\\.sol$",
+        "specs": [
+          "docs/spec/verse/registration-details.md",
+          "docs/spec/verse/state-machines.md",
+          "docs/spec/verse/config-matrix.md",
+          "docs/spec/invariants.md",
+          "docs/spec/access-control.md",
+          "docs/spec/events.md",
+          "docs/spec/upgradeability.md"
+        ]
+      },
+      {
+        "match": "^src/verse/deployment/.*\\.sol$",
+        "specs": [
+          "docs/spec/verse/deployment.md",
+          "docs/spec/upgradeability.md",
+          "docs/spec/access-control.md"
+        ]
+      },
+      {
+        "match": "^src/verse/interfaces/IMemeverseProxyDeployer\\.sol$",
+        "specs": [
+          "docs/spec/verse/deployment.md",
+          "docs/spec/upgradeability.md",
+          "docs/spec/access-control.md"
+        ]
+      },
+      {
+        "match": "^src/verse/libraries/InitialPriceCalculator\\.sol$",
+        "specs": [
+          "docs/spec/verse/accounting.md",
+          "docs/spec/verse/lifecycle-details.md",
+          "docs/spec/verse/config-matrix.md",
+          "docs/spec/invariants.md"
+        ]
+      },
+      {
+        "match": "^src/verse/(YieldDispatcherUpgradeable|interfaces/IYieldDispatcher)\\.sol$",
+        "specs": [
+          "docs/spec/verse/lifecycle-details.md",
+          "docs/spec/governance/governance-yield-details.md",
+          "docs/spec/interoperation/interoperation-details.md",
+          "docs/spec/access-control.md",
+          "docs/spec/events.md",
+          "docs/spec/invariants.md"
+        ]
+      },
+      {
+        "match": "^src/verse/(MemeverseFeePreviewReader|interfaces/IMemeverseFeePreviewReader)\\.sol$",
+        "specs": [
+          "docs/spec/verse/lifecycle-details.md",
+          "docs/spec/verse/accounting.md",
+          "docs/spec/interoperation/interoperation-details.md",
+          "docs/spec/invariants.md"
+        ]
+      },
+      {
+        "match": "^src/verse/.*\\.sol$",
+        "specs": [
+          "docs/spec/verse/state-machines.md",
+          "docs/spec/verse/accounting.md",
+          "docs/spec/verse/lifecycle-details.md",
+          "docs/spec/verse/config-matrix.md",
+          "docs/spec/invariants.md",
+          "docs/spec/access-control.md",
+          "docs/spec/events.md",
+          "docs/spec/upgradeability.md"
+        ]
+      },
+      {
+        "match": "^src/polend/.*\\.sol$",
+        "specs": [
+          "docs/spec/polend/README.md",
+          "docs/spec/polend/core.md",
+          "docs/spec/polend/genesis.md",
+          "docs/spec/polend/pt-yt-splitter.md",
+          "docs/spec/polend/settlement-and-fees.md",
+          "docs/spec/invariants.md",
+          "docs/spec/access-control.md",
+          "docs/spec/events.md",
+          "docs/spec/upgradeability.md"
+        ]
+      },
+      {
+        "match": "^src/governance/.*\\.sol$",
+        "specs": [
+          "docs/spec/governance/governance-yield-details.md",
+          "docs/spec/access-control.md",
+          "docs/spec/events.md",
+          "docs/spec/invariants.md",
+          "docs/spec/upgradeability.md"
+        ]
+      },
+      {
+        "match": "^src/yield/.*\\.sol$",
+        "specs": [
+          "docs/spec/governance/governance-yield-details.md",
+          "docs/spec/verse/accounting.md",
+          "docs/spec/access-control.md",
+          "docs/spec/events.md",
+          "docs/spec/invariants.md",
+          "docs/spec/upgradeability.md"
+        ]
+      },
+      {
+        "match": "^src/interoperation/.*\\.sol$",
+        "specs": [
+          "docs/spec/interoperation/interoperation-details.md",
+          "docs/spec/interoperation/layerzero-oapp-oft.md",
+          "docs/spec/invariants.md",
+          "docs/spec/access-control.md",
+          "docs/spec/events.md",
+          "docs/spec/upgradeability.md"
+        ]
+      },
+      {
+        "match": "^src/token/.*\\.sol$",
+        "specs": [
+          "docs/spec/protocol.md",
+          "docs/spec/invariants.md",
+          "docs/spec/access-control.md",
+          "docs/spec/events.md",
+          "docs/spec/upgradeability.md"
+        ]
+      },
+      {
+        "match": "^src/credit/.*\\.sol$",
+        "specs": [
+          "docs/spec/invariants.md",
+          "docs/spec/access-control.md",
+          "docs/spec/events.md",
+          "docs/spec/protocol.md",
+          "docs/spec/polend/genesis.md",
+          "docs/spec/polend/settlement-and-fees.md",
+          "docs/spec/upgradeability.md"
+        ]
+      },
+      {
+        "match": "^src/common/omnichain/.*\\.sol$",
+        "specs": [
+          "docs/spec/interoperation/layerzero-oapp-oft.md",
+          "docs/spec/interoperation/interoperation-details.md",
+          "docs/spec/common/common-foundations.md",
+          "docs/spec/invariants.md",
+          "docs/spec/access-control.md",
+          "docs/spec/upgradeability.md"
+        ]
+      },
+      {
+        "match": "^src/common/token/.*\\.sol$",
+        "specs": [
+          "docs/spec/common/common-foundations.md",
+          "docs/spec/invariants.md",
+          "docs/spec/access-control.md",
+          "docs/spec/protocol.md",
+          "docs/spec/upgradeability.md"
+        ]
+      },
+      {
+        "match": "^src/common/access/.*\\.sol$",
+        "specs": [
+          "docs/spec/access-control.md",
+          "docs/spec/upgradeability.md",
+          "docs/spec/common/common-foundations.md"
+        ]
+      },
+      {
+        "match": "^src/common/cryptography/.*\\.sol$",
+        "specs": [
+          "docs/spec/common/common-foundations.md"
+        ]
+      },
+      {
+        "match": "^src/common/types/.*\\.sol$",
+        "specs": [
+          "docs/spec/interoperation/layerzero-oapp-oft.md",
+          "docs/spec/interoperation/interoperation-details.md",
+          "docs/spec/common/common-foundations.md"
+        ]
+      },
+      {
+        "match": "^src/common/.*\\.sol$",
+        "specs": [
+          "docs/spec/common/common-foundations.md",
+          "docs/spec/invariants.md",
+          "docs/spec/access-control.md"
+        ]
+      },
+      {
+        "match": "^script/DeployReferralRegistry\\.s\\.sol$",
+        "specs": [
+          "docs/spec/referral/README.md",
+          "docs/spec/verse/deployment.md",
+          "docs/spec/upgradeability.md"
+        ]
+      },
+      {
+        "match": "^script/DeployMemeverseHookProxy\\.s\\.sol$",
+        "specs": [
+          "docs/spec/swap/swap-integration.md",
+          "docs/spec/swap/uniswap-v4.md",
+          "docs/spec/referral/README.md",
+          "docs/spec/verse/deployment.md",
+          "docs/spec/upgradeability.md"
+        ]
+      },
+      {
+        "match": "^script/deployment/.*\\.sol$",
+        "specs": [
+          "docs/spec/verse/deployment.md",
+          "docs/spec/upgradeability.md"
+        ]
+      },
+      {
+        "match": "^script/MemeverseScript\\.s\\.sol$",
+        "specs": [
+          "docs/spec/verse/deployment.md",
+          "docs/spec/verse/config-matrix.md",
+          "docs/spec/verse/registration-details.md",
+          "docs/spec/upgradeability.md"
+        ]
+      },
+      {
+        "match": "^script/(RegisterMemeverse|RemoteRegister)\\.s\\.sol$",
+        "specs": [
+          "docs/spec/verse/registration-details.md",
+          "docs/spec/verse/deployment.md",
+          "docs/spec/interoperation/interoperation-details.md"
+        ]
+      },
+      {
+        "match": "^script/LzCreditSmoke\\.s\\.sol$",
+        "specs": [
+          "docs/spec/interoperation/layerzero-oapp-oft.md",
+          "docs/spec/interoperation/interoperation-details.md",
+          "docs/spec/invariants.md"
+        ]
+      },
+      {
+        "match": "^script/BaseScript\\.s\\.sol$",
+        "specs": [
+          "docs/spec/verse/deployment.md"
+        ]
+      },
+      {
+        "match": "^script/RealV4PoolManagerBytecode\\.sol$",
+        "specs": [
+          "docs/spec/swap/uniswap-v4.md",
+          "docs/spec/swap/swap-integration.md"
+        ]
+      }
+    ],
     "scope_escalation": {
       "prod_solidity_max_files_before_full_review": 1,
       "prod_solidity_max_semantic_lines_before_full_review": 20
     },
     "spec_paths": [
-      "(^|.*/)(spec|specs)/.*\\.(md|mdx)$"
+      "(^|.*/)(spec|specs)/.*\\.(md|mdx)$",
+      "^docs/(ARCHITECTURE|GLOSSARY|implementation-map|operations)\\.md$"
     ],
     "surface_sensitivity": {
       "harness_control": "normal",
@@ -109,18 +519,21 @@
           "change_tests": [
             "test/swap/MemeverseSwapRouter.t.sol",
             "test/swap/MemeverseSwapRouterPermit2.t.sol",
-            "test/swap/MemeverseSwapRouterInterface.t.sol"
+            "test/swap/MemeverseSwapRouterInterface.t.sol",
+            "test/swap/MemeverseSwapRouterPsmReserve.t.sol"
           ],
           "evidence_tests": [
             "test/swap/MemeverseSwapRouter.t.sol",
             "test/swap/MemeverseSwapRouterPermit2.t.sol",
-            "test/swap/MemeverseSwapRouterInterface.t.sol"
+            "test/swap/MemeverseSwapRouterInterface.t.sol",
+            "test/swap/MemeverseSwapRouterPsmReserve.t.sol"
           ],
           "id": "swap-router-core",
           "paths": [
             "src/swap/MemeverseSwapRouter.sol",
             "src/swap/interfaces/IMemeverseSwapRouter.sol",
-            "src/swap/libraries/CurrencySettler.sol"
+            "src/swap/libraries/CurrencySettler.sol",
+            "src/swap/interfaces/IPsmReserve.sol"
           ]
         },
         {
@@ -128,14 +541,18 @@
             "test/swap/ForwardByteEq.t.sol",
             "test/swap/MemeverseDiamondFacets.t.sol",
             "test/swap/MemeverseUniswapHookLiquidity.t.sol",
-            "test/swap/UniswapLP.t.sol"
+            "test/swap/UniswapLP.t.sol",
+            "test/referral/ReferralHookReferral.t.sol",
+            "test/referral/ReferralEndToEnd.t.sol"
           ],
           "evidence_tests": [
             "test/swap/ForwardByteEq.t.sol",
             "test/swap/MemeverseDiamondFacets.t.sol",
             "test/swap/MemeverseUniswapHookLiquidity.t.sol",
             "test/swap/MemeverseSwapRouter.t.sol",
-            "test/swap/UniswapLP.t.sol"
+            "test/swap/UniswapLP.t.sol",
+            "test/referral/ReferralHookReferral.t.sol",
+            "test/referral/ReferralEndToEnd.t.sol"
           ],
           "id": "swap-hook-liquidity",
           "paths": [
@@ -143,7 +560,9 @@
             "src/swap/MemeverseUniswapHookUpgradeable.sol",
             "src/swap/libraries/LiquidityQuote.sol",
             "src/swap/tokens/UniswapLP.sol",
-            "src/swap/interfaces/IMemeverseUniswapHook.sol"
+            "src/swap/interfaces/IMemeverseUniswapHook.sol",
+            "src/common/access/OutrunOwnable.sol",
+            "src/common/access/OutrunOwnableUpgradeable.sol"
           ]
         },
         {
@@ -168,20 +587,30 @@
             "test/verse/MemeverseLauncherLifecycle.t.sol",
             "test/verse/MemeverseLauncherConfig.t.sol",
             "test/verse/MemeverseLauncherRegistration.t.sol",
-            "test/verse/MemeverseLauncherViews.t.sol"
+            "test/verse/MemeverseLauncherViews.t.sol",
+            "test/verse/MemeverseLauncherFeePreviewConsistency.t.sol"
           ],
           "evidence_tests": [
             "test/verse/MemeverseLauncherLifecycle.t.sol",
             "test/verse/MemeverseLauncherConfig.t.sol",
             "test/verse/MemeverseLauncherRegistration.t.sol",
-            "test/verse/MemeverseLauncherViews.t.sol"
+            "test/verse/MemeverseLauncherViews.t.sol",
+            "test/verse/MemeverseLauncherFeePreviewConsistency.t.sol"
           ],
           "id": "launcher-core",
           "paths": [
             "src/verse/MemeverseLauncherUpgradeable.sol",
             "src/verse/interfaces/IMemeverseLauncher.sol",
             "src/verse/MemeverseLaunchImpl.sol",
-            "src/verse/interfaces/IMemeverseLaunchImpl.sol"
+            "src/verse/interfaces/IMemeverseLaunchImpl.sol",
+            "src/common/access/DelegatecallOnly.sol",
+            "src/common/access/OutrunOwnable.sol",
+            "src/common/access/OutrunOwnableUpgradeable.sol",
+            "src/common/types/ICrossChainSendErrors.sol",
+            "src/verse/MemeverseFeePreviewReader.sol",
+            "src/verse/interfaces/IMemeverseFeePreviewReader.sol",
+            "src/verse/interfaces/IMemeverseLauncherStorage.sol",
+            "src/verse/libraries/MemeverseLauncherLib.sol"
           ]
         },
         {
@@ -197,7 +626,12 @@
           "id": "launcher-liquidity-impl",
           "paths": [
             "src/verse/MemeverseLiquidityImpl.sol",
-            "src/verse/interfaces/IMemeverseLiquidityImpl.sol"
+            "src/verse/interfaces/IMemeverseLiquidityImpl.sol",
+            "src/common/access/DelegatecallOnly.sol",
+            "src/verse/MemeverseFeePreviewReader.sol",
+            "src/verse/interfaces/IMemeverseFeePreviewReader.sol",
+            "src/verse/interfaces/IMemeverseLauncherStorage.sol",
+            "src/verse/libraries/MemeverseLauncherLib.sol"
           ]
         },
         {
@@ -213,25 +647,38 @@
           "id": "launcher-settlement-impl",
           "paths": [
             "src/verse/MemeverseSettlementImpl.sol",
-            "src/verse/interfaces/IMemeverseSettlementImpl.sol"
+            "src/verse/interfaces/IMemeverseSettlementImpl.sol",
+            "src/common/access/DelegatecallOnly.sol",
+            "src/common/types/ICrossChainSendErrors.sol",
+            "src/verse/MemeverseFeePreviewReader.sol",
+            "src/verse/interfaces/IMemeverseFeePreviewReader.sol",
+            "src/verse/interfaces/IMemeverseLauncherStorage.sol",
+            "src/verse/libraries/MemeverseLauncherLib.sol"
           ]
         },
         {
           "change_tests": [
             "test/verse/MemeverseLauncherSwapIntegration.t.sol",
             "test/verse/MemeverseLauncherPOLendSettlementIntegration.t.sol",
-            "test/verse/MemeverseLauncherTripleAbsentSettlement.t.sol"
+            "test/verse/MemeverseLauncherTripleAbsentSettlement.t.sol",
+            "test/verse/MemeverseLauncherSiblingDirectCall.t.sol"
           ],
           "evidence_tests": [
             "test/verse/MemeverseLauncherSwapIntegration.t.sol",
             "test/verse/MemeverseLauncherPOLendSettlementIntegration.t.sol",
-            "test/verse/MemeverseLauncherTripleAbsentSettlement.t.sol"
+            "test/verse/MemeverseLauncherTripleAbsentSettlement.t.sol",
+            "test/verse/MemeverseLauncherSiblingDirectCall.t.sol"
           ],
           "id": "launcher-integration",
           "paths": [
             "src/verse/MemeverseLaunchImpl.sol",
             "src/verse/interfaces/IMemeverseLaunchImpl.sol",
-            "src/yield/interfaces/IMemecoinYieldVault.sol"
+            "src/yield/interfaces/IMemecoinYieldVault.sol",
+            "src/common/access/DelegatecallOnly.sol",
+            "src/verse/MemeverseFeePreviewReader.sol",
+            "src/verse/interfaces/IMemeverseFeePreviewReader.sol",
+            "src/verse/interfaces/IMemeverseLauncherStorage.sol",
+            "src/verse/libraries/MemeverseLauncherLib.sol"
           ]
         },
         {
@@ -240,14 +687,20 @@
             "test/verse/MemeverseLauncherAssetFlowInvariant.t.sol",
             "test/swap/MemeverseSwapRouter.t.sol",
             "test/swap/MemeverseUniswapHookLiquidity.t.sol",
-            "test/verse/MemeverseLauncherUnlockProtection.t.sol"
+            "test/verse/MemeverseLauncherUnlockProtection.t.sol",
+            "test/referral/ReferralHookReferral.t.sol",
+            "test/referral/ReferralEndToEnd.t.sol",
+            "test/swap/MemeverseSwapRouterPsmReserve.t.sol"
           ],
           "evidence_tests": [
             "test/verse/MemeverseLauncherLifecycle.t.sol",
             "test/verse/MemeverseLauncherAssetFlowInvariant.t.sol",
             "test/swap/MemeverseSwapRouter.t.sol",
             "test/swap/MemeverseUniswapHookLiquidity.t.sol",
-            "test/verse/MemeverseLauncherUnlockProtection.t.sol"
+            "test/verse/MemeverseLauncherUnlockProtection.t.sol",
+            "test/referral/ReferralHookReferral.t.sol",
+            "test/referral/ReferralEndToEnd.t.sol",
+            "test/swap/MemeverseSwapRouterPsmReserve.t.sol"
           ],
           "id": "unlock-protection-safety",
           "paths": [
@@ -256,7 +709,15 @@
             "src/swap/MemeverseSwapRouter.sol",
             "src/swap/interfaces/IMemeverseSwapRouter.sol",
             "src/swap/MemeverseUniswapHookUpgradeable.sol",
-            "src/swap/interfaces/IMemeverseUniswapHook.sol"
+            "src/swap/interfaces/IMemeverseUniswapHook.sol",
+            "src/common/access/OutrunOwnable.sol",
+            "src/common/access/OutrunOwnableUpgradeable.sol",
+            "src/common/types/ICrossChainSendErrors.sol",
+            "src/swap/interfaces/IPsmReserve.sol",
+            "src/verse/MemeverseFeePreviewReader.sol",
+            "src/verse/interfaces/IMemeverseFeePreviewReader.sol",
+            "src/verse/interfaces/IMemeverseLauncherStorage.sol",
+            "src/verse/libraries/MemeverseLauncherLib.sol"
           ]
         },
         {
@@ -287,30 +748,46 @@
           "paths": [
             "src/verse/registration/MemeverseRegistrarAbstract.sol",
             "src/verse/registration/MemeverseRegistrarAtLocal.sol",
-            "src/verse/registration/MemeverseRegistrarOmnichain.sol",
+            "src/verse/registration/MemeverseRegistrarOmnichainUpgradeable.sol",
             "src/verse/registration/MemeverseRegistrationCenterUpgradeable.sol",
             "src/verse/interfaces/IMemeverseRegistrar.sol",
             "src/verse/interfaces/IMemeverseRegistrarAtLocal.sol",
             "src/verse/interfaces/IMemeverseRegistrarOmnichain.sol",
-            "src/verse/interfaces/IMemeverseRegistrationCenter.sol"
+            "src/verse/interfaces/IMemeverseRegistrationCenter.sol",
+            "src/common/access/DelegatecallOnly.sol",
+            "src/common/access/NeverRenounceable.sol",
+            "src/common/omnichain/oapp/OutrunOAppUpgradeable.sol",
+            "src/verse/libraries/MemeverseRegistrationLib.sol"
           ]
         },
         {
           "change_tests": [
             "test/verse/YieldDispatcher.t.sol",
-            "test/verse/deployment/MemeverseProxyDeployer.t.sol"
+            "test/verse/deployment/MemeverseProxyDeployer.t.sol",
+            "test/common/omnichain/OFTComposeSettleVerify.t.sol"
           ],
           "evidence_tests": [
             "test/verse/YieldDispatcher.t.sol",
             "test/verse/deployment/MemeverseProxyDeployer.t.sol",
-            "test/verse/MemeverseLauncherLifecycle.t.sol"
+            "test/verse/MemeverseLauncherLifecycle.t.sol",
+            "test/common/omnichain/OFTComposeSettleVerify.t.sol"
           ],
           "id": "verse-dispatch-and-deployment",
           "paths": [
             "src/verse/YieldDispatcherUpgradeable.sol",
             "src/verse/interfaces/IYieldDispatcher.sol",
             "src/verse/deployment/MemeverseProxyDeployer.sol",
-            "src/verse/interfaces/IMemeverseProxyDeployer.sol"
+            "src/verse/interfaces/IMemeverseProxyDeployer.sol",
+            "src/common/access/NeverRenounceable.sol",
+            "src/common/access/OutrunOwnable.sol",
+            "src/common/access/OutrunOwnableUpgradeable.sol",
+            "src/common/omnichain/ISettleCompose.sol",
+            "src/common/omnichain/OFTComposeSettleVerify.sol",
+            "src/common/types/IComposeState.sol",
+            "src/verse/MemeverseFeePreviewReader.sol",
+            "src/verse/interfaces/IMemeverseFeePreviewReader.sol",
+            "src/verse/libraries/MemeverseLauncherLib.sol",
+            "src/verse/interfaces/IMemeverseLauncherStorage.sol"
           ]
         },
         {
@@ -335,18 +812,30 @@
         {
           "change_tests": [
             "test/interoperation/MemeverseOmnichainInteroperation.t.sol",
-            "test/interoperation/OmnichainMemecoinStaker.t.sol"
+            "test/interoperation/OmnichainMemecoinStaker.t.sol",
+            "test/common/omnichain/OFTComposeSettleVerify.t.sol",
+            "test/interoperation/StakerExactApproval.t.sol",
+            "test/interoperation/StakerTokenVaultBinding.t.sol"
           ],
           "evidence_tests": [
             "test/interoperation/MemeverseOmnichainInteroperation.t.sol",
-            "test/interoperation/OmnichainMemecoinStaker.t.sol"
+            "test/interoperation/OmnichainMemecoinStaker.t.sol",
+            "test/common/omnichain/OFTComposeSettleVerify.t.sol",
+            "test/interoperation/StakerExactApproval.t.sol",
+            "test/interoperation/StakerTokenVaultBinding.t.sol"
           ],
           "id": "interoperation-core",
           "paths": [
             "src/interoperation/MemeverseOmnichainInteroperation.sol",
             "src/interoperation/OmnichainMemecoinStakerUpgradeable.sol",
             "src/interoperation/interfaces/IMemeverseOmnichainInteroperation.sol",
-            "src/interoperation/interfaces/IOmnichainMemecoinStaker.sol"
+            "src/interoperation/interfaces/IOmnichainMemecoinStaker.sol",
+            "src/common/access/NeverRenounceable.sol",
+            "src/common/access/OutrunOwnable.sol",
+            "src/common/access/OutrunOwnableUpgradeable.sol",
+            "src/common/omnichain/OFTComposeSettleVerify.sol",
+            "src/common/types/IComposeState.sol",
+            "src/common/types/ICrossChainSendErrors.sol"
           ]
         },
         {
@@ -379,35 +868,47 @@
           "paths": [
             "src/yield/MemecoinYieldVault.sol",
             "src/yield/interfaces/IMemecoinYieldVault.sol",
-            "src/common/token/OutrunSafeERC20.sol"
+            "src/common/token/OutrunSafeERC20.sol",
+            "src/common/omnichain/ISettleCompose.sol"
           ]
         },
         {
           "change_tests": [
             "test/polend/POLend.t.sol",
-            "test/verse/MemeverseLauncherPOLendIntegration.t.sol"
+            "test/verse/MemeverseLauncherPOLendIntegration.t.sol",
+            "test/polend/POLRedeemMeasurementInvariants.t.sol"
           ],
           "evidence_tests": [
             "test/polend/POLend.t.sol",
             "test/verse/MemeverseLauncherPOLendIntegration.t.sol",
-            "test/verse/MemeverseLauncherPOLendSettlementInvariant.t.sol"
+            "test/verse/MemeverseLauncherPOLendSettlementInvariant.t.sol",
+            "test/polend/POLRedeemMeasurementInvariants.t.sol"
           ],
           "id": "polend-core",
           "paths": [
             "src/polend/POLendUpgradeable.sol",
             "src/polend/interfaces/IPOLend.sol",
-            "src/polend/interfaces/IUniversalAssets.sol"
+            "src/polend/interfaces/IUniversalAssets.sol",
+            "src/common/access/OutrunOwnable.sol",
+            "src/common/access/OutrunOwnableUpgradeable.sol",
+            "src/polend/POLRedeemLib.sol",
+            "src/verse/MemeverseFeePreviewReader.sol",
+            "src/verse/interfaces/IMemeverseFeePreviewReader.sol",
+            "src/verse/libraries/MemeverseLauncherLib.sol",
+            "src/verse/interfaces/IMemeverseLauncherStorage.sol"
           ]
         },
         {
           "change_tests": [
             "test/polend/POLSplitter.t.sol",
-            "test/verse/MemeverseLauncherPOLendIntegration.t.sol"
+            "test/verse/MemeverseLauncherPOLendIntegration.t.sol",
+            "test/polend/POLRedeemMeasurementInvariants.t.sol"
           ],
           "evidence_tests": [
             "test/polend/POLSplitter.t.sol",
             "test/verse/MemeverseLauncherPOLendIntegration.t.sol",
-            "test/verse/MemeverseLauncherPOLendSettlementInvariant.t.sol"
+            "test/verse/MemeverseLauncherPOLendSettlementInvariant.t.sol",
+            "test/polend/POLRedeemMeasurementInvariants.t.sol"
           ],
           "id": "polsplitter-core",
           "paths": [
@@ -415,7 +916,14 @@
             "src/polend/interfaces/IPOLSplitter.sol",
             "src/polend/tokens/SplitterToken.sol",
             "src/polend/tokens/PrincipalToken.sol",
-            "src/polend/tokens/YieldToken.sol"
+            "src/polend/tokens/YieldToken.sol",
+            "src/common/access/OutrunOwnable.sol",
+            "src/common/access/OutrunOwnableUpgradeable.sol",
+            "src/polend/POLRedeemLib.sol",
+            "src/verse/MemeverseFeePreviewReader.sol",
+            "src/verse/interfaces/IMemeverseFeePreviewReader.sol",
+            "src/verse/libraries/MemeverseLauncherLib.sol",
+            "src/verse/interfaces/IMemeverseLauncherStorage.sol"
           ]
         },
         {
@@ -428,19 +936,22 @@
           "id": "common-lz-endpoint-registry",
           "paths": [
             "src/common/omnichain/LzEndpointRegistry.sol",
-            "src/common/omnichain/interfaces/ILzEndpointRegistry.sol"
+            "src/common/omnichain/interfaces/ILzEndpointRegistry.sol",
+            "src/common/access/NeverRenounceable.sol"
           ]
         },
         {
           "change_tests": [
             "test/common/token/OutrunERC20Init.t.sol",
             "test/common/token/OutrunERC20PermitInit.t.sol",
-            "test/common/token/OutrunNoncesInit.t.sol"
+            "test/common/token/OutrunNoncesInit.t.sol",
+            "test/common/access/Initializable.t.sol"
           ],
           "evidence_tests": [
             "test/common/token/OutrunERC20Init.t.sol",
             "test/common/token/OutrunERC20PermitInit.t.sol",
-            "test/common/token/OutrunNoncesInit.t.sol"
+            "test/common/token/OutrunNoncesInit.t.sol",
+            "test/common/access/Initializable.t.sol"
           ],
           "id": "common-token-init",
           "paths": [
@@ -470,23 +981,28 @@
             "src/common/omnichain/oapp/OutrunOAppInit.sol",
             "src/common/omnichain/oapp/OutrunOAppOptionsType3Init.sol",
             "src/common/omnichain/oapp/OutrunOAppReceiverInit.sol",
-            "src/common/omnichain/oapp/OutrunOAppSenderInit.sol"
+            "src/common/omnichain/oapp/OutrunOAppSenderInit.sol",
+            "src/common/access/OutrunOwnable.sol"
           ]
         },
         {
           "change_tests": [
-            "test/common/omnichain/oft/OutrunOFTInit.t.sol"
+            "test/common/omnichain/oft/OutrunOFTInit.t.sol",
+            "test/common/omnichain/oapp/OutrunOAppPreCrimeSimulatorInit.t.sol"
           ],
           "evidence_tests": [
             "test/common/omnichain/oft/OutrunOFTInit.t.sol",
             "test/verse/YieldDispatcher.t.sol",
-            "test/interoperation/OmnichainMemecoinStaker.t.sol"
+            "test/interoperation/OmnichainMemecoinStaker.t.sol",
+            "test/common/omnichain/oapp/OutrunOAppPreCrimeSimulatorInit.t.sol"
           ],
           "id": "common-oft-init",
           "paths": [
             "src/common/omnichain/oft/OutrunOFTCoreInit.sol",
             "src/common/omnichain/oft/OutrunOFTInit.sol",
-            "src/common/types/IMemeverseOFTEnum.sol"
+            "src/common/types/IMemeverseOFTEnum.sol",
+            "src/common/access/OutrunOwnable.sol",
+            "src/common/omnichain/oapp/OutrunOAppPreCrimeSimulatorInit.sol"
           ]
         },
         {
@@ -526,7 +1042,8 @@
           "id": "credit-registry",
           "paths": [
             "src/credit/GenesisCreditRegistry.sol",
-            "src/credit/interfaces/IGenesisCreditRegistry.sol"
+            "src/credit/interfaces/IGenesisCreditRegistry.sol",
+            "src/common/access/NeverRenounceable.sol"
           ]
         },
         {
@@ -569,25 +1086,29 @@
             "test/swap/MemeverseDiamondFacets.t.sol",
             "test/swap/MemeverseSwapRouter.t.sol",
             "test/swap/MemeverseUniswapHookLiquidity.t.sol",
-            "test/swap/MemeverseReferralRebate.t.sol",
+            "test/referral/ReferralHookReferral.t.sol",
             "test/swap/libraries/SwapGuardMath.t.sol",
             "test/swap/MemeverseUniswapHookIntegration.t.sol",
             "test/swap/MemeverseUniswapHookLaunchFeeInvariant.t.sol",
-            "test/swap/MemeverseReferralRebateRealV4.t.sol",
+            "test/referral/ReferralSwapSettlement.t.sol",
             "test/swap/ForwardByteEq.t.sol",
-            "test/swap/BeforeSwapReentrancyGuard.t.sol"
+            "test/swap/BeforeSwapReentrancyGuard.t.sol",
+            "test/referral/ReferralSwapDifferential.t.sol",
+            "test/referral/ReferralEndToEnd.t.sol"
           ],
           "evidence_tests": [
             "test/swap/MemeverseDiamondFacets.t.sol",
             "test/swap/MemeverseSwapRouter.t.sol",
             "test/swap/MemeverseUniswapHookLiquidity.t.sol",
-            "test/swap/MemeverseReferralRebate.t.sol",
+            "test/referral/ReferralHookReferral.t.sol",
             "test/swap/libraries/SwapGuardMath.t.sol",
             "test/swap/MemeverseUniswapHookIntegration.t.sol",
             "test/swap/MemeverseUniswapHookLaunchFeeInvariant.t.sol",
-            "test/swap/MemeverseReferralRebateRealV4.t.sol",
+            "test/referral/ReferralSwapSettlement.t.sol",
             "test/swap/ForwardByteEq.t.sol",
-            "test/swap/BeforeSwapReentrancyGuard.t.sol"
+            "test/swap/BeforeSwapReentrancyGuard.t.sol",
+            "test/referral/ReferralSwapDifferential.t.sol",
+            "test/referral/ReferralEndToEnd.t.sol"
           ],
           "id": "swap-facet",
           "paths": [
@@ -606,12 +1127,14 @@
           "change_tests": [
             "test/swap/MemeverseAddressBatchStateOf.t.sol",
             "test/swap/MemeverseDiamondFacets.t.sol",
-            "test/swap/DynamicFeeFacet.t.sol"
+            "test/swap/DynamicFeeFacet.t.sol",
+            "test/referral/ReferralHookReferral.t.sol"
           ],
           "evidence_tests": [
             "test/swap/MemeverseAddressBatchStateOf.t.sol",
             "test/swap/MemeverseDiamondFacets.t.sol",
-            "test/swap/DynamicFeeFacet.t.sol"
+            "test/swap/DynamicFeeFacet.t.sol",
+            "test/referral/ReferralHookReferral.t.sol"
           ],
           "id": "swap-hook-storage",
           "paths": [
@@ -622,12 +1145,16 @@
           "change_tests": [
             "test/swap/MemeverseUniswapHookIntegration.t.sol",
             "test/swap/MemeverseUniswapHookLaunchFeeInvariant.t.sol",
-            "test/swap/MemeverseSwapRouter.t.sol"
+            "test/swap/MemeverseSwapRouter.t.sol",
+            "test/referral/ReferralLensQuote.t.sol",
+            "test/referral/ReferralEndToEnd.t.sol"
           ],
           "evidence_tests": [
             "test/swap/MemeverseUniswapHookIntegration.t.sol",
             "test/swap/MemeverseUniswapHookLaunchFeeInvariant.t.sol",
-            "test/swap/MemeverseSwapRouter.t.sol"
+            "test/swap/MemeverseSwapRouter.t.sol",
+            "test/referral/ReferralLensQuote.t.sol",
+            "test/referral/ReferralEndToEnd.t.sol"
           ],
           "id": "swap-hook-lens",
           "paths": [
@@ -698,39 +1225,51 @@
           "change_tests": [
             "test/swap/SettlementReentrancy.t.sol",
             "test/swap/SettlementReentrancyRealV4.t.sol",
-            "test/swap/SettlementSequentialExecution.t.sol"
+            "test/swap/SettlementSequentialExecution.t.sol",
+            "test/referral/ReferralHookReferral.t.sol",
+            "test/referral/ReferralEndToEnd.t.sol"
           ],
           "evidence_tests": [
             "test/swap/SettlementReentrancy.t.sol",
             "test/swap/SettlementReentrancyRealV4.t.sol",
-            "test/swap/SettlementSequentialExecution.t.sol"
+            "test/swap/SettlementSequentialExecution.t.sol",
+            "test/referral/ReferralHookReferral.t.sol",
+            "test/referral/ReferralEndToEnd.t.sol"
           ],
           "id": "swap-hook-settlement-routing",
           "paths": [
             "src/swap/MemeverseUniswapHookUpgradeable.sol",
             "src/swap/interfaces/IMemeverseUniswapHook.sol",
-            "src/swap/libraries/CurrencySettler.sol"
+            "src/swap/libraries/CurrencySettler.sol",
+            "src/common/access/OutrunOwnable.sol",
+            "src/common/access/OutrunOwnableUpgradeable.sol"
           ]
         },
         {
           "change_tests": [
             "test/swap/MemeverseAccountSession.t.sol",
-            "test/swap/MemeverseReferralRebate.t.sol",
-            "test/swap/MemeverseReferralRebateRealV4.t.sol",
+            "test/referral/ReferralHookReferral.t.sol",
+            "test/referral/ReferralSwapSettlement.t.sol",
             "test/swap/MemeverseAddressBatchStateOf.t.sol",
-            "test/swap/MemeverseQuoteReadOnly.t.sol"
+            "test/swap/MemeverseQuoteReadOnly.t.sol",
+            "test/referral/ReferralSwapDifferential.t.sol",
+            "test/referral/ReferralEndToEnd.t.sol"
           ],
           "evidence_tests": [
             "test/swap/MemeverseAccountSession.t.sol",
-            "test/swap/MemeverseReferralRebate.t.sol",
-            "test/swap/MemeverseReferralRebateRealV4.t.sol",
+            "test/referral/ReferralHookReferral.t.sol",
+            "test/referral/ReferralSwapSettlement.t.sol",
             "test/swap/MemeverseAddressBatchStateOf.t.sol",
-            "test/swap/MemeverseQuoteReadOnly.t.sol"
+            "test/swap/MemeverseQuoteReadOnly.t.sol",
+            "test/referral/ReferralSwapDifferential.t.sol",
+            "test/referral/ReferralEndToEnd.t.sol"
           ],
           "id": "swap-hook-direct-surface",
           "paths": [
             "src/swap/MemeverseUniswapHookUpgradeable.sol",
-            "src/swap/interfaces/IMemeverseUniswapHook.sol"
+            "src/swap/interfaces/IMemeverseUniswapHook.sol",
+            "src/common/access/OutrunOwnable.sol",
+            "src/common/access/OutrunOwnableUpgradeable.sol"
           ]
         },
         {
@@ -795,16 +1334,46 @@
         },
         {
           "change_tests": [
+            "test/swap/libraries/OrdinarySwapMath.t.sol",
+            "test/referral/ReferralSwapSettlement.t.sol",
+            "test/referral/ReferralSwapDifferential.t.sol",
+            "test/referral/ReferralEndToEnd.t.sol",
+            "test/referral/ReferralSwapInvariant.t.sol"
+          ],
+          "evidence_tests": [
+            "test/swap/libraries/OrdinarySwapMath.t.sol",
+            "test/referral/ReferralSwapSettlement.t.sol",
+            "test/referral/ReferralSwapDifferential.t.sol",
+            "test/referral/ReferralEndToEnd.t.sol",
+            "test/referral/ReferralSwapInvariant.t.sol"
+          ],
+          "id": "swap-ordinary-swap-math",
+          "paths": [
+            "src/swap/libraries/OrdinarySwapMath.sol"
+          ]
+        },
+        {
+          "change_tests": [
             "test/script/MemeverseScript.t.sol",
-            "test/verse/deployment/MemeverseProxyDeployer.t.sol"
+            "test/verse/deployment/MemeverseProxyDeployer.t.sol",
+            "test/script/MemeverseScriptLauncherDeployment.t.sol"
           ],
           "evidence_tests": [
             "test/script/MemeverseScript.t.sol",
-            "test/verse/deployment/MemeverseProxyDeployer.t.sol"
+            "test/verse/deployment/MemeverseProxyDeployer.t.sol",
+            "test/script/MemeverseScriptLauncherDeployment.t.sol"
           ],
           "id": "script-memeverse-script",
           "paths": [
-            "script/MemeverseScript.s.sol"
+            "script/MemeverseScript.s.sol",
+            "script/BaseScript.s.sol",
+            "script/RealV4PoolManagerBytecode.sol",
+            "script/deployment/OutrunDeployer.sol",
+            "script/deployment/interfaces/IOutrunDeployer.sol",
+            "src/verse/MemeverseFeePreviewReader.sol",
+            "src/verse/interfaces/IMemeverseFeePreviewReader.sol",
+            "src/verse/libraries/MemeverseLauncherLib.sol",
+            "src/verse/interfaces/IMemeverseLauncherStorage.sol"
           ]
         },
         {
@@ -817,6 +1386,50 @@
           "id": "script-hook-proxy-deploy",
           "paths": [
             "script/DeployMemeverseHookProxy.s.sol",
+            "script/BaseScript.s.sol",
+            "script/deployment/Create3AddressLib.sol",
+            "script/deployment/OutrunDeployer.sol",
+            "script/deployment/interfaces/IOutrunDeployer.sol"
+          ]
+        },
+        {
+          "change_tests": [
+            "test/referral/ReferralRegistry.t.sol",
+            "test/referral/ReferralRegistryClaim.t.sol",
+            "test/referral/ReferralRegistryInvariant.t.sol",
+            "test/referral/ReferralRegistrySettlement.t.sol",
+            "test/referral/ReferralRegistryTier.t.sol",
+            "test/referral/ReferralRegistryUpgrade.t.sol"
+          ],
+          "evidence_tests": [
+            "test/referral/ReferralRegistry.t.sol",
+            "test/referral/ReferralRegistryClaim.t.sol",
+            "test/referral/ReferralRegistryInvariant.t.sol",
+            "test/referral/ReferralRegistrySettlement.t.sol",
+            "test/referral/ReferralRegistryTier.t.sol",
+            "test/referral/ReferralRegistryUpgrade.t.sol"
+          ],
+          "id": "referral-registry-core",
+          "paths": [
+            "src/referral/MemeverseReferralRegistryUpgradeable.sol",
+            "src/referral/interfaces/IMemeverseReferralRegistry.sol",
+            "src/referral/libraries/ReferralMath.sol",
+            "src/common/access/OutrunOwnable.sol",
+            "src/common/access/OutrunOwnableUpgradeable.sol"
+          ]
+        },
+        {
+          "change_tests": [
+            "test/script/DeployReferralRegistry.t.sol"
+          ],
+          "evidence_tests": [
+            "test/script/DeployReferralRegistry.t.sol"
+          ],
+          "id": "script-referral-registry-deploy",
+          "paths": [
+            "script/DeployReferralRegistry.s.sol",
+            "script/BaseScript.s.sol",
+            "script/deployment/Create3AddressLib.sol",
             "script/deployment/OutrunDeployer.sol",
             "script/deployment/interfaces/IOutrunDeployer.sol"
           ]
@@ -834,6 +1447,16 @@
           "src/common/token/TokenHelper.sol"
         ],
         "status": "partial-targeted-rule"
+      },
+      {
+        "enforcement": "residual-risk",
+        "id": "untested-operational-scripts",
+        "paths": [
+          "script/LzCreditSmoke.s.sol",
+          "script/RegisterMemeverse.s.sol",
+          "script/RemoteRegister.s.sol"
+        ],
+        "status": "untested-operational-script"
       }
     ]
   },

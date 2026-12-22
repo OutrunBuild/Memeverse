@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: UNLICENSED
 pragma solidity ^0.8.35;
 
-import {Bytes32AddressLib} from "solmate/utils/Bytes32AddressLib.sol";
 import {ERC1967Proxy} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol";
 import {ERC1967Utils} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Utils.sol";
 import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
@@ -9,23 +8,22 @@ import {ImmutableState} from "@uniswap/v4-periphery/src/base/ImmutableState.sol"
 
 import {BaseScript} from "./BaseScript.s.sol";
 import {console} from "forge-std/console.sol";
+import {Create3AddressLib} from "./deployment/Create3AddressLib.sol";
 import {IOutrunDeployer} from "./deployment/interfaces/IOutrunDeployer.sol";
 import {MemeverseUniswapHookUpgradeable} from "../src/swap/MemeverseUniswapHookUpgradeable.sol";
 import {SwapFacet} from "../src/swap/SwapFacet.sol";
 import {DynamicFeeFacet} from "../src/swap/DynamicFeeFacet.sol";
 import {SettlementFacet} from "../src/swap/SettlementFacet.sol";
 import {UniswapLP} from "../src/swap/tokens/UniswapLP.sol";
+import {IMemeverseReferralRegistry} from "../src/referral/interfaces/IMemeverseReferralRegistry.sol";
 
 /// @title DeployMemeverseHookProxy
 /// @notice Deploys the production Memeverse Uniswap v4 hook diamond Router (implementation + UUPS
 ///         proxy) together with its three delegatecall facets.
 contract DeployMemeverseHookProxy is BaseScript {
-    using Bytes32AddressLib for bytes32;
-
     uint160 internal constant MEMEVERSE_HOOK_FLAGS = 0x28cc;
     uint160 internal constant UNISWAP_V4_HOOK_FLAG_MASK = 0x3fff;
     uint256 internal constant MAX_SALT_SEARCH = 1_000_000;
-    bytes32 internal constant CREATE3_PROXY_BYTECODE_HASH = keccak256(hex"67363d3d37363d34f03d5260086018f3");
     bytes internal constant HOOK_IMPL_SALT_SEED =
         hex"4d656d657665727365556e6973776170486f6f6b496d706c656d656e746174696f6e";
     bytes internal constant LP_TOKEN_IMPL_SALT_SEED =
@@ -34,7 +32,12 @@ contract DeployMemeverseHookProxy is BaseScript {
     bytes internal constant DYNAMIC_FEE_FACET_SALT_SEED = hex"4d656d65766572736544796e616d69634665654661636574";
     bytes internal constant SETTLEMENT_FACET_SALT_SEED = hex"4d656d657665727365536574746c656d656e744661636574";
 
-    error PoolManagerCodeNotReady(address poolManager);
+    /// @dev The Registry's `hook()` getter did not answer with a decodable address: the call reverted,
+    ///      returned fewer than 32 bytes, or returned a word that is not a zero-padded address.
+    error ReferralRegistryProbeFailed(address registry);
+    /// @dev The Registry is already bound to a hook other than the one this run deploys or reuses. Its `hook`
+    ///      pointer is write-once, so this run's hook could never be registered with it.
+    error ReferralRegistryAlreadyBound(address registry, address boundHook);
     error ProxySaltNotFound(uint256 checkedSalts);
     error ProxyDeploymentMismatch(address expected, address actual);
     error HookFlagMismatch(address hook);
@@ -47,17 +50,18 @@ contract DeployMemeverseHookProxy is BaseScript {
     error ExistingHookTreasuryMismatch(address hook, address expectedTreasury, address actualTreasury);
     error ExistingHookPoolManagerMismatch(address hook, address expectedPoolManager, address actualPoolManager);
     error ExistingHookLauncherMismatch(address hook, address expectedLauncher, address actualLauncher);
+    error ExistingHookReferralRegistryMismatch(
+        address hook, address expectedReferralRegistry, address actualReferralRegistry
+    );
     error ExistingHookImplementationMismatch(
         address hook, address expectedImplementation, address actualImplementation
     );
     error ExistingHookLPTokenImplementationMismatch(
         address hook, address expectedImplementation, address actualImplementation
     );
-    error ExistingHookLPTokenImplementationCodeMissing(address implementation);
     error ExistingHookSwapFacetMismatch(address hook, address expectedFacet, address actualFacet);
     error ExistingHookDynamicFeeFacetMismatch(address hook, address expectedFacet, address actualFacet);
     error ExistingHookSettlementFacetMismatch(address hook, address expectedFacet, address actualFacet);
-    error ExistingHookFacetCodeMissing(address facet);
     error ExistingHookFacetPoolManagerMismatch(address facet, address expectedPoolManager, address actualPoolManager);
     /// @dev Unified codehash-check errors. `CodehashMismatch` carries the artifact address so ops can
     ///      map it back to the named deployment artifact; `ExpectedCodehashNotSet` carries the missing
@@ -86,6 +90,7 @@ contract DeployMemeverseHookProxy is BaseScript {
         address hookTreasury;
         IPoolManager poolManager;
         address hookLauncher;
+        address referralRegistry;
         address lpTokenImplementation;
         address swapFacet;
         address dynamicFeeFacet;
@@ -109,12 +114,14 @@ contract DeployMemeverseHookProxy is BaseScript {
     /// @dev All six contracts (LP token impl, 3 facets, hook impl, hook proxy) are deployed via OutrunDeployer
     ///      (CREATE3) with named, nonce-scoped salts. Addresses are deterministic per (deployer, nonce) pair.
     ///      A complete same-nonce hook proxy deployment is reusable only after validating the proxy and its
-    ///      facet bindings. Intermediate CREATE3 addresses are not reusable without that final hook proxy proof.
+    ///      facet bindings. A fixed-salt intermediate artifact whose predicted address already has code is
+    ///      reused as a same-nonce rerun and the deployment resumes from where it stopped (the doctrine is
+    ///      "code change requires a new DEPLOYMENT_NONCE", so address ownership implies identity).
     ///      If a CREATE3 minimal proxy was deployed but the inner contract creation failed (salt consumed,
     ///      final address empty), re-running reverts with a path-specific consumed-salt error.
     ///
-    ///      ATOMICITY: run() forwards to run(uint256), which carries the broadcaster modifier
-    ///      (BaseScript.s.sol vm.startBroadcast). Under startBroadcast the six outrunDeployer.deploy
+    ///      ATOMICITY: run() carries the broadcaster modifier (BaseScript.s.sol vm.startBroadcast)
+    ///      and forwards to `_run(uint256)`. Under startBroadcast the six outrunDeployer.deploy
     ///      calls become six independent on-chain transactions — NOT a single atomic transaction.
     ///      Simulation (forge script without --broadcast) is a full dry-run: any failure reverts the
     ///      whole script with zero on-chain state and no CREATE3 salt consumed. After --broadcast,
@@ -132,8 +139,12 @@ contract DeployMemeverseHookProxy is BaseScript {
     ///        4. Settlement facet (stateless bytecode, binds PoolManager immutably)
     ///        5. Hook implementation (stateless bytecode, binds PoolManager immutably)
     ///        6. Hook proxy — initialized with (hookOwner, hookTreasury, lpTokenImplementation, swapFacet,
-    ///           dynamicFeeFacet, settlementFacet, hookLauncher). The hook proxy address is the real Uniswap
-    ///           hook address; `hookLauncher` is bound write-once via `initialize` (no retarget path).
+    ///           dynamicFeeFacet, settlementFacet, hookLauncher, referralRegistry). The hook proxy address is
+    ///           the real Uniswap hook address; `hookLauncher` and `referralRegistry` are bound write-once via
+    ///           `initialize` (no retarget path). The Registry proxy must already be deployed: its `hook()`
+    ///           probe runs before the first deploy and must answer zero (or the hook proxy a same-nonce
+    ///           re-run reuses), otherwise the run refuses before spending a salt; a codeless Registry
+    ///           fails that probe with `ReferralRegistryProbeFailed`.
     ///
     ///      The facets are plain contracts (not proxies) and carry no hook-binding state. Each facet's
     ///      `onlyViaRouter` guard uses an immutable self-address (`__self`) baked at construction, so
@@ -159,13 +170,16 @@ contract DeployMemeverseHookProxy is BaseScript {
         address hookOwner = vm.envAddress("HOOK_OWNER");
         address hookTreasury = vm.envAddress("HOOK_TREASURY");
         address hookLauncher = vm.envAddress("MEMEVERSE_LAUNCHER");
+        address referralRegistry = vm.envAddress("MEMEVERSE_REFERRAL_REGISTRY");
         _requireNoZeroAddress(hookOwner);
         _requireNoZeroAddress(hookTreasury);
         _requireNoZeroAddress(hookLauncher);
+        _requireNoZeroAddress(referralRegistry);
         _requireNoZeroAddress(address(outrunDeployer));
-        _requirePoolManagerCode(poolManager);
 
-        result = _executeDeployment(outrunDeployer, deployer, poolManager, hookOwner, hookTreasury, hookLauncher, nonce);
+        result = _executeDeployment(
+            outrunDeployer, deployer, poolManager, hookOwner, hookTreasury, hookLauncher, referralRegistry, nonce
+        );
         // Machine-readable pins for deploy-all.sh backfill (MEMEVERSE_UNISWAP_HOOK).
         console.log("MemeverseUniswapHook deployed on %s", result.hookProxy);
         console.log("MemeverseUniswapHookImplementation deployed on %s", result.hookImplementation);
@@ -203,6 +217,9 @@ contract DeployMemeverseHookProxy is BaseScript {
     /// @param hookOwner Owner used for proxy initialization.
     /// @param hookTreasury Treasury used for proxy initialization.
     /// @param hookLauncher Launcher bound at proxy initialization (write-once via initialize).
+    /// @param referralRegistry Referral Registry proxy bound at proxy initialization (write-once via
+    ///        initialize); must answer `hook()` with zero or with the hook proxy a same-nonce re-run reuses.
+    ///        A codeless Registry fails the probe with `ReferralRegistryProbeFailed` before any salt is spent.
     /// @param nonce Deployment version nonce, incremented for each new deploy.
     /// @return result All deployed addresses: hook impl/proxy, LP token impl, and the 3 facets.
     function deployHookProxy(
@@ -212,6 +229,7 @@ contract DeployMemeverseHookProxy is BaseScript {
         address hookOwner,
         address hookTreasury,
         address hookLauncher,
+        address referralRegistry,
         uint256 nonce
     ) public returns (DeploymentResult memory result) {
         if (msg.sender != deployerNamespace) {
@@ -220,17 +238,26 @@ contract DeployMemeverseHookProxy is BaseScript {
         _requireNoZeroAddress(hookOwner);
         _requireNoZeroAddress(hookTreasury);
         _requireNoZeroAddress(hookLauncher);
-        _requirePoolManagerCode(poolManager);
+        _requireNoZeroAddress(referralRegistry);
 
         return _executeDeployment(
-            outrunDeployer, deployerNamespace, poolManager, hookOwner, hookTreasury, hookLauncher, nonce
+            outrunDeployer,
+            deployerNamespace,
+            poolManager,
+            hookOwner,
+            hookTreasury,
+            hookLauncher,
+            referralRegistry,
+            nonce
         );
     }
 
-    /// @notice Shared deployment body invoked by both `run(uint256)` and `deployHookProxy(...)`.
+    /// @notice Shared deployment body invoked by both `_run(uint256)` and `deployHookProxy(...)`.
     /// @dev Entry-specific validation (env reads, zero-address checks, the deployerNamespace
     ///      msg.sender guard) stays in each entrypoint; this function trusts pre-validated args
-    ///      and only executes the CREATE3 deployment + reuse/validation + result-fill sequence.
+    ///      and only executes the CREATE3 deployment + reuse/validation + result-fill sequence. Two
+    ///      checks consume the salt selection's outcome: `_requireUsableHookOwner` and the Registry
+    ///      probe, which runs before the first deploy so that a refused Registry never costs a salt.
     function _executeDeployment(
         IOutrunDeployer outrunDeployer,
         address deployerNamespace,
@@ -238,19 +265,32 @@ contract DeployMemeverseHookProxy is BaseScript {
         address hookOwner,
         address hookTreasury,
         address hookLauncher,
+        address referralRegistry,
         uint256 nonce
     ) internal returns (DeploymentResult memory result) {
-        (bytes32 proxySalt, address selectedProxy, bool reuseExistingProxy) = _selectProxySalt(
-            outrunDeployer, deployerNamespace, nonce, hookOwner, hookTreasury, poolManager, hookLauncher
+        (bytes32 proxySalt, address selectedProxy, bool reuseExistingProxy, ResolvedDeployment memory resolved) = _selectProxySaltWithSnapshot(
+            outrunDeployer,
+            deployerNamespace,
+            nonce,
+            hookOwner,
+            hookTreasury,
+            poolManager,
+            hookLauncher,
+            referralRegistry
         );
         _requireUsableHookOwner(hookOwner, selectedProxy);
+        // On the reuse path the hook proxy the Registry may already name is the one being reused; on a fresh
+        // deployment nothing may be bound yet.
+        _requireRegistryBindableToHook(referralRegistry, reuseExistingProxy ? selectedProxy : address(0));
         if (reuseExistingProxy) {
+            // Fill from the snapshot `_selectProxySaltWithSnapshot` already resolved and validated,
+            // avoiding re-reads of the implementation slot and the proxy getters.
             result.hookProxy = selectedProxy;
-            result.hookImplementation = _getExistingImplementation(result.hookProxy);
-            result.lpTokenImplementation = MemeverseUniswapHookUpgradeable(result.hookProxy).lpTokenImplementation();
-            result.swapFacet = MemeverseUniswapHookUpgradeable(result.hookProxy).swapFacet();
-            result.dynamicFeeFacet = MemeverseUniswapHookUpgradeable(result.hookProxy).dynamicFeeFacet();
-            result.settlementFacet = MemeverseUniswapHookUpgradeable(result.hookProxy).settlementFacet();
+            result.hookImplementation = resolved.implementation;
+            result.lpTokenImplementation = resolved.lpTokenImplementation;
+            result.swapFacet = resolved.swapFacet;
+            result.dynamicFeeFacet = resolved.dynamicFeeFacet;
+            result.settlementFacet = resolved.settlementFacet;
             return result;
         }
 
@@ -273,12 +313,13 @@ contract DeployMemeverseHookProxy is BaseScript {
             swapFacet,
             dynamicFeeFacet,
             settlementFacet,
-            hookLauncher
+            hookLauncher,
+            referralRegistry
         );
-        // Resolve owner/treasury/poolManager/launcher from the just-deployed proxy; reuse the 5 addresses
-        // returned by the deploy helpers above.
+        // Resolve owner/treasury/poolManager/launcher/referralRegistry from the just-deployed proxy; reuse
+        // the 5 addresses returned by the deploy helpers above.
         // The deploy path does NOT run `_validateExistingImplementationCodehashes` (no same-nonce reuse), so
-        // code existence + poolManager immutables are checked separately via `_validateDeployedArtifactCode`.
+        // poolManager immutables are checked separately via `_validateDeployedArtifactCode`.
         ResolvedDeployment memory actual =
             _resolveDeployment(proxy, hookImpl, lpTokenImpl, swapFacet, dynamicFeeFacet, settlementFacet);
         // The deploy path knows all five artifact addresses from the _deploy* calls above; pack them
@@ -290,7 +331,9 @@ contract DeployMemeverseHookProxy is BaseScript {
             dynamicFeeFacet: dynamicFeeFacet,
             settlementFacet: settlementFacet
         });
-        _validateExistingDeployment(proxy, actual, expectedDeployed, hookOwner, hookTreasury, poolManager, hookLauncher);
+        _validateExistingDeployment(
+            proxy, actual, expectedDeployed, hookOwner, hookTreasury, poolManager, hookLauncher, referralRegistry
+        );
         _validateDeployedArtifactCode(actual, poolManager);
 
         result.hookImplementation = hookImpl;
@@ -403,6 +446,7 @@ contract DeployMemeverseHookProxy is BaseScript {
     /// @param hookTreasury Treasury expected on a reusable hook proxy.
     /// @param poolManager PoolManager expected on a reusable hook and its facets.
     /// @param hookLauncher Launcher expected on a reusable hook proxy (write-once, init-bound).
+    /// @param referralRegistry Referral Registry expected on a reusable hook proxy (write-once, init-bound).
     /// @return proxy Selected proxy address used by deployHookProxy/run.
     function getPredictedProxy(
         IOutrunDeployer outrunDeployer,
@@ -411,15 +455,25 @@ contract DeployMemeverseHookProxy is BaseScript {
         address hookOwner,
         address hookTreasury,
         IPoolManager poolManager,
-        address hookLauncher
+        address hookLauncher,
+        address referralRegistry
     ) public view returns (address proxy) {
         (, proxy,) = _selectProxySalt(
-            outrunDeployer, deployerNamespace, nonce, hookOwner, hookTreasury, poolManager, hookLauncher
+            outrunDeployer,
+            deployerNamespace,
+            nonce,
+            hookOwner,
+            hookTreasury,
+            poolManager,
+            hookLauncher,
+            referralRegistry
         );
     }
 
-    /// @notice Mines the nonce-scoped hook proxy salt used by deployHookProxy/run.
+    /// @notice Mines the nonce-scoped hook proxy salt through `_selectProxySaltWithSnapshot`.
     /// @dev Existing code is reusable only when it is the expected same-nonce deployment.
+    ///      Keeps the 3-value tuple for callers that only need salt/proxy/reuse (e.g. `getPredictedProxy`
+    ///      and the test harness).
     function _selectProxySalt(
         IOutrunDeployer outrunDeployer,
         address deployerNamespace,
@@ -427,8 +481,40 @@ contract DeployMemeverseHookProxy is BaseScript {
         address hookOwner,
         address hookTreasury,
         IPoolManager poolManager,
-        address expectedHookLauncher
+        address expectedHookLauncher,
+        address expectedReferralRegistry
     ) internal view returns (bytes32 salt, address proxy, bool reuseExistingProxy) {
+        (salt, proxy, reuseExistingProxy,) = _selectProxySaltWithSnapshot(
+            outrunDeployer,
+            deployerNamespace,
+            nonce,
+            hookOwner,
+            hookTreasury,
+            poolManager,
+            expectedHookLauncher,
+            expectedReferralRegistry
+        );
+    }
+
+    /// @notice Mines the nonce-scoped hook proxy salt used by deployHookProxy/run and returns the
+    ///         resolved deployment snapshot on the reuse path.
+    /// @dev Existing code is reusable only when it is the expected same-nonce deployment. When
+    ///      `reuseExistingProxy` is true, `resolved` carries the snapshot `_resolveDeployment` built
+    ///      (and `_validateExistingDeployment` validated); otherwise it is unset.
+    /// @return salt The mined nonce-scoped proxy salt.
+    /// @return proxy The selected proxy address.
+    /// @return reuseExistingProxy True when an existing same-nonce proxy was validated and reused.
+    /// @return resolved The resolved deployment snapshot, meaningful only when `reuseExistingProxy` is true.
+    function _selectProxySaltWithSnapshot(
+        IOutrunDeployer outrunDeployer,
+        address deployerNamespace,
+        uint256 nonce,
+        address hookOwner,
+        address hookTreasury,
+        IPoolManager poolManager,
+        address expectedHookLauncher,
+        address expectedReferralRegistry
+    ) internal view returns (bytes32 salt, address proxy, bool reuseExistingProxy, ResolvedDeployment memory resolved) {
         // Expected artifact addresses are only needed when an occupied proxy candidate must be checked
         // for same-nonce reuse. Pure-fresh success never loads them here. They are packed into a single
         // `memory` struct pointer to keep the loop under the EVM 16-slot stack limit; `hookImplementation`
@@ -439,9 +525,9 @@ contract DeployMemeverseHookProxy is BaseScript {
             proxy = outrunDeployer.getDeployed(deployerNamespace, salt);
             if ((uint160(proxy) & UNISWAP_V4_HOOK_FLAG_MASK) != MEMEVERSE_HOOK_FLAGS) continue;
             if (proxy.code.length == 0) {
-                address create3Proxy = _create3ProxyAddress(outrunDeployer, deployerNamespace, salt);
+                address create3Proxy = Create3AddressLib.create3ProxyAddress(outrunDeployer, deployerNamespace, salt);
                 if (create3Proxy.code.length != 0) revert Create3SaltConsumed(salt, create3Proxy);
-                return (salt, proxy, false);
+                return (salt, proxy, false, resolved);
             }
             if (expected.hookImplementation == address(0)) {
                 (, expected.hookImplementation) = _computeHookImpl(outrunDeployer, deployerNamespace, nonce);
@@ -459,9 +545,10 @@ contract DeployMemeverseHookProxy is BaseScript {
                 address actualSettlementFacet
             ) = _validateExistingImplementationCodehashes(proxy, actualImplementation);
 
-            // Resolve remaining addresses (owner/treasury/poolManager) once. Safe to call getters without
-            // try/catch: `_validateExistingImplementationCodehashes` validated the proxy codehash above,
-            // guaranteeing the proxy is valid MemeverseUniswapHookUpgradeable bytecode whose getters cannot revert.
+            // Resolve remaining addresses (owner/treasury/poolManager/launcher/referralRegistry) once. Safe to
+            // call getters without try/catch: `_validateExistingImplementationCodehashes` validated the proxy
+            // codehash above, guaranteeing the proxy is valid MemeverseUniswapHookUpgradeable bytecode whose
+            // getters cannot revert.
             ResolvedDeployment memory actual = _resolveDeployment(
                 proxy,
                 actualImplementation,
@@ -476,9 +563,16 @@ contract DeployMemeverseHookProxy is BaseScript {
             // checks yet mismatches on owner/treasury/poolManager/facet binding is a tampered deployment
             // and must stop here, not continue searching. Not reverting == all fields match == reusable.
             _validateExistingDeployment(
-                proxy, actual, expected, hookOwner, hookTreasury, poolManager, expectedHookLauncher
+                proxy,
+                actual,
+                expected,
+                hookOwner,
+                hookTreasury,
+                poolManager,
+                expectedHookLauncher,
+                expectedReferralRegistry
             );
-            return (salt, proxy, true);
+            return (salt, proxy, true, actual);
         }
 
         revert ProxySaltNotFound(MAX_SALT_SEARCH);
@@ -530,7 +624,7 @@ contract DeployMemeverseHookProxy is BaseScript {
     ) internal returns (address deployed) {
         (bytes32 salt, address expected) = _computeArtifact(outrunDeployer, deployerNamespace, nonce, saltSeed);
         if (expected.code.length != 0) return expected; // same-nonce rerun: artifact is ours, resume
-        address create3Proxy = _create3ProxyAddress(outrunDeployer, deployerNamespace, salt);
+        address create3Proxy = Create3AddressLib.create3ProxyAddress(outrunDeployer, deployerNamespace, salt);
         if (create3Proxy.code.length != 0) revert ArtifactCreate3SaltConsumed(saltSeed, salt, create3Proxy);
         deployed = outrunDeployer.deploy(salt, creationCode);
         if (deployed != expected) revert ProxyDeploymentMismatch(expected, deployed);
@@ -690,18 +784,28 @@ contract DeployMemeverseHookProxy is BaseScript {
         address swapFacet,
         address dynamicFeeFacet,
         address settlementFacet,
-        address launcher_
+        address launcher_,
+        address referralRegistry_
     ) internal returns (address proxy) {
         // Detect if the CREATE3 minimal proxy was already deployed for this salt
         // (e.g. a previous run's inner CREATE failed). The salt is permanently consumed
         // and cannot be retried — revert with actionable context instead of the opaque
         // "DEPLOYMENT_FAILED" error from solmate CREATE3.
-        address create3Proxy = _create3ProxyAddress(outrunDeployer, deployerNamespace, salt);
+        address create3Proxy = Create3AddressLib.create3ProxyAddress(outrunDeployer, deployerNamespace, salt);
         if (create3Proxy.code.length != 0) revert Create3SaltConsumed(salt, create3Proxy);
 
         bytes memory initializeData = abi.encodeCall(
             MemeverseUniswapHookUpgradeable.initialize,
-            (hookOwner, hookTreasury, lpTokenImplementation, swapFacet, dynamicFeeFacet, settlementFacet, launcher_)
+            (
+                hookOwner,
+                hookTreasury,
+                lpTokenImplementation,
+                swapFacet,
+                dynamicFeeFacet,
+                settlementFacet,
+                launcher_,
+                referralRegistry_
+            )
         );
         bytes memory creationCode = proxyCreationCode(implementation, initializeData);
 
@@ -712,9 +816,28 @@ contract DeployMemeverseHookProxy is BaseScript {
 
     // ─────────────────────────────── Utils ───────────────────────────────────────
 
-    function _requirePoolManagerCode(IPoolManager poolManager) internal view {
-        address poolManagerAddress = address(poolManager);
-        if (poolManagerAddress.code.length == 0) revert PoolManagerCodeNotReady(poolManagerAddress);
+    /// @dev Requires that the Registry can still be bound to the hook this run deploys or reuses: `hook()`
+    ///      must answer, and answer with zero (no hook bound yet) or with `existingHookProxy`, which is zero
+    ///      on a fresh deployment. The Registry's `hook` pointer is write-once, so a hook deployed against a
+    ///      Registry that is bound to another hook could never be registered with it, and every public swap
+    ///      would fail on its first-trade report. Runs before the first deploy of the run.
+    ///      The read is a low-level STATICCALL decoded by hand so that every way of not answering lands in
+    ///      the named error: a reverting Registry, one that returns fewer than 32 bytes (including a codeless
+    ///      Registry, which returns no bytes), and one whose answer word is not a zero-padded address all fail
+    ///      `ReferralRegistryProbeFailed`. A typed getter inside `try/catch` could not fold them together,
+    ///      because a successful call whose return data does not decode is not caught and surfaces as a raw
+    ///      decode revert. Trailing bytes beyond the answer word are ignored, as the Solidity ABI decoder
+    ///      ignores them.
+    function _requireRegistryBindableToHook(address referralRegistry, address existingHookProxy) internal view {
+        (bool answered, bytes memory answer) =
+            referralRegistry.staticcall(abi.encodeCall(IMemeverseReferralRegistry.hook, ()));
+        if (!answered || answer.length < 32) revert ReferralRegistryProbeFailed(referralRegistry);
+        bytes32 hookWord = abi.decode(answer, (bytes32));
+        if (uint256(hookWord) >> 160 != 0) revert ReferralRegistryProbeFailed(referralRegistry);
+        address boundHook = address(uint160(uint256(hookWord)));
+        if (boundHook != address(0) && boundHook != existingHookProxy) {
+            revert ReferralRegistryAlreadyBound(referralRegistry, boundHook);
+        }
     }
 
     function _requireNoZeroAddress(address addr) internal pure {
@@ -731,23 +854,11 @@ contract DeployMemeverseHookProxy is BaseScript {
         implementation = address(uint160(uint256(vm.load(proxy, ERC1967Utils.IMPLEMENTATION_SLOT))));
     }
 
-    function _create3ProxyAddress(IOutrunDeployer outrunDeployer, address deployerNamespace, bytes32 salt)
-        internal
-        pure
-        returns (address create3Proxy)
-    {
-        bytes32 hashedSalt = keccak256(abi.encodePacked(deployerNamespace, salt));
-        create3Proxy = keccak256(
-                abi.encodePacked(bytes1(0xFF), address(outrunDeployer), hashedSalt, CREATE3_PROXY_BYTECODE_HASH)
-            )
-            .fromLast20Bytes();
-    }
-
     /// @dev Each facet binds the PoolManager immutably via `ImmutableState`; under delegatecall the facet
     ///      settles/takes against this manager, so a mismatch would silently break accounting. The hook
     ///      `initialize` re-checks the same invariant; this mirrors it for the deploy-time/reuse validation.
+    ///      A codeless facet fails closed at the direct `poolManager()` getter read.
     function _requireFacetPoolManager(address facet, IPoolManager expectedPoolManager) internal view {
-        if (facet.code.length == 0) revert ExistingHookFacetCodeMissing(facet);
         address actualPoolManager = address(ImmutableState(facet).poolManager());
         if (actualPoolManager != address(expectedPoolManager)) {
             revert ExistingHookFacetPoolManagerMismatch(facet, address(expectedPoolManager), actualPoolManager);
@@ -757,8 +868,9 @@ contract DeployMemeverseHookProxy is BaseScript {
     /// @notice Resolves every hook-proxy address into a single snapshot for the validate functions.
     /// @dev Both call sites pre-resolve `implementation` + `lpTokenImplementation` + the 3 facets before
     ///      calling here (the deploy path from CREATE3 computes, the reuse path from codehash-validated
-    ///      getters), so they are taken as-is. Only `owner`/`treasury`/`poolManager` are read from the
-    ///      proxy. If a future caller cannot pre-resolve an artifact, surface it explicitly instead of
+    ///      getters), so they are taken as-is. Only `owner`/`treasury`/`poolManager` and the two write-once
+    ///      bindings (`launcher`, `referralRegistry`) are read from the proxy. If a future caller cannot
+    ///      pre-resolve an artifact, surface it explicitly instead of
     ///      silently falling back to a zero-derived proxy read — that would mask a caller bug.
     ///      Safe to call getters without try/catch: on the reuse path `_validateExistingImplementationCodehashes`
     ///      has already validated the proxy codehash, guaranteeing valid MemeverseUniswapHookUpgradeable bytecode; on the
@@ -778,6 +890,7 @@ contract DeployMemeverseHookProxy is BaseScript {
         actual.hookTreasury = hook.treasury();
         actual.poolManager = hook.poolManager();
         actual.hookLauncher = hook.launcher();
+        actual.referralRegistry = hook.referralRegistry();
 
         actual.lpTokenImplementation = lpTokenImplementation;
         actual.swapFacet = swapFacet;
@@ -788,8 +901,8 @@ contract DeployMemeverseHookProxy is BaseScript {
     /// @notice Validates a resolved deployment against expected values, reverting with a detailed error on
     ///         any mismatch.
     /// @dev All addresses come from the `actual` snapshot (resolved once by `_resolveDeployment`). Pure
-    ///      address comparisons only — code existence and poolManager immutable checks live in
-    ///      `_validateDeployedArtifactCode` (deploy path only), since the reuse path covers them via codehash.
+    ///      address comparisons only — poolManager immutable checks live in `_validateDeployedArtifactCode`
+    ///      (deploy path only), since the reuse path covers them via codehash.
     function _validateExistingDeployment(
         address proxy,
         ResolvedDeployment memory actual,
@@ -797,7 +910,8 @@ contract DeployMemeverseHookProxy is BaseScript {
         address expectedHookOwner,
         address expectedHookTreasury,
         IPoolManager expectedPoolManager,
-        address expectedHookLauncher
+        address expectedHookLauncher,
+        address expectedReferralRegistry
     ) internal pure {
         if (actual.implementation != expected.hookImplementation) {
             revert ExistingHookImplementationMismatch(proxy, expected.hookImplementation, actual.implementation);
@@ -822,6 +936,13 @@ contract DeployMemeverseHookProxy is BaseScript {
             revert ExistingHookLauncherMismatch(proxy, expectedHookLauncher, actual.hookLauncher);
         }
 
+        // The Registry pointer is init-bound and write-once as well, and it is the contract the hook reports
+        // every public swap to, so a same-nonce reuse must match it too — otherwise a stale/wrong
+        // MEMEVERSE_REFERRAL_REGISTRY env is silently accepted.
+        if (actual.referralRegistry != expectedReferralRegistry) {
+            revert ExistingHookReferralRegistryMismatch(proxy, expectedReferralRegistry, actual.referralRegistry);
+        }
+
         if (actual.lpTokenImplementation != expected.lpTokenImplementation) {
             revert ExistingHookLPTokenImplementationMismatch(
                 proxy, expected.lpTokenImplementation, actual.lpTokenImplementation
@@ -841,18 +962,16 @@ contract DeployMemeverseHookProxy is BaseScript {
         }
     }
 
-    /// @notice Validates that deployed artifacts have code and correct poolManager immutables.
+    /// @notice Validates that deployed artifacts carry the expected poolManager immutables.
     /// @dev Called only on the deploy path, where `_validateExistingImplementationCodehashes` does not run
-    ///      (no same-nonce reuse to validate against). On the reuse path, the codehash check covers both
-    ///      code existence and the poolManager immutable (baked into facet bytecode at construction), so
-    ///      this function is skipped there.
+    ///      (no same-nonce reuse to validate against); `_deployArtifact` returns coded expected artifacts or
+    ///      fresh deploys, and lpTokenImplementation reaches hook `initialize` where its code check exists.
+    ///      On the reuse path, the codehash check covers both code existence and the poolManager immutable
+    ///      (baked into facet bytecode at construction), so this function is skipped there.
     function _validateDeployedArtifactCode(ResolvedDeployment memory actual, IPoolManager expectedPoolManager)
         internal
         view
     {
-        if (actual.lpTokenImplementation.code.length == 0) {
-            revert ExistingHookLPTokenImplementationCodeMissing(actual.lpTokenImplementation);
-        }
         _requireFacetPoolManager(actual.swapFacet, expectedPoolManager);
         _requireFacetPoolManager(actual.dynamicFeeFacet, expectedPoolManager);
         _requireFacetPoolManager(actual.settlementFacet, expectedPoolManager);

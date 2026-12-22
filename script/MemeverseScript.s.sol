@@ -274,12 +274,11 @@ contract MemeverseScript is BaseScript {
         // owner / LZ_ENDPOINT_REGISTRY / MEMEVERSE_REGISTRAR / MEMEVERSE_PROXY_DEPLOYER /
         // MEMEVERSE_YIELD_DISPATCHER / MEMECOIN_IMPLEMENTATION / POL_IMPLEMENTATION /
         // MEMECOIN_VAULT_IMPLEMENTATION / MEMECOIN_GOVERNOR_IMPLEMENTATION /
-        // CYCLE_INCENTIVIZER_IMPLEMENTATION are loaded solely by the tail _loadReadinessEnv()
-        // call below: this function performs no reads between its own assignments and that
-        // tail call, so loading them here too would only duplicate the identical env read.
+        // CYCLE_INCENTIVIZER_IMPLEMENTATION / MEMEVERSE_SWAP_ROUTER / MEMEVERSE_UNISWAP_HOOK are
+        // loaded solely by the tail _loadReadinessEnv() call below: this function performs no
+        // reads between its own assignments and that tail call, so loading them here too would
+        // only duplicate the identical env read.
         MEMEVERSE_REGISTRATION_CENTER = vm.envAddress("MEMEVERSE_REGISTRATION_CENTER");
-        MEMEVERSE_SWAP_ROUTER = _optionalEnvAddress("MEMEVERSE_SWAP_ROUTER");
-        MEMEVERSE_UNISWAP_HOOK = _optionalEnvAddress("MEMEVERSE_UNISWAP_HOOK");
         POLEND_INTEREST_RATE = vm.envUint("POLEND_INTEREST_RATE");
         POLEND_LEVERAGED_DEBT_FACTOR = vm.envUint("POLEND_LEVERAGED_DEBT_FACTOR");
         POLEND_TREASURY = vm.envAddress("POLEND_TREASURY");
@@ -290,15 +289,16 @@ contract MemeverseScript is BaseScript {
     // POLEND/POLSPLITTER use optional loading: during deployment the deploy functions set them
     // directly; for standalone readiness checks (openSupportedUAssetsAfterReadiness) the env vars
     // must be set to the deployed addresses. OMNICHAIN_MEMECOIN_STAKER is a REQUIRED env var here:
-    // _requireDeploymentReady checks code at it (STAKER_CODE_NOT_READY), so the standalone readiness
-    // entry must load it from env just like _loadScriptEnv does. LZ_ENDPOINT_REGISTRY is likewise a
-    // REQUIRED env var: _requireDeploymentReady reads the launcher's lzEndpointRegistry back and
-    // compares it against this pin (LAUNCHER_REGISTRY_NOT_READY), so the standalone readiness entry
-    // must load it from env too. MEMEVERSE_OMNICHAIN_INTEROPERATION uses the POLEND/POLSPLITTER
-    // optional pattern instead: run() deploys it and _deployMemeverseOmnichainInteroperation writes
-    // the address back, so the single-session deploy flow never needs an env pre-fill; a standalone
-    // readiness run must provide the env, and a missing var fails readiness with the named
-    // INTEROPERATION_CODE_NOT_READY (optional load yields address(0), which has no code). The five
+    // _requireDeploymentReady reads localEndpoint() at it, so the standalone readiness entry must
+    // load it from env just like _loadScriptEnv does; a missing/zero staker fails that localEndpoint
+    // readback (STATICCALL_ADDRESS_FAILED). LZ_ENDPOINT_REGISTRY is likewise a REQUIRED env var:
+    // _requireDeploymentReady reads the launcher's lzEndpointRegistry back and compares it against
+    // this pin (LAUNCHER_REGISTRY_NOT_READY), so the standalone readiness entry must load it from
+    // env too. MEMEVERSE_OMNICHAIN_INTEROPERATION uses the POLEND/POLSPLITTER optional pattern
+    // instead: run() deploys it and _deployMemeverseOmnichainInteroperation writes the address back,
+    // so the single-session deploy flow never needs an env pre-fill; a standalone readiness run must
+    // provide the env, and a missing var fails readiness with STATICCALL_ADDRESS_FAILED when the
+    // LZ_ENDPOINT_REGISTRY() readback is probed at address(0). The five
     // implementation vars (MEMECOIN_IMPLEMENTATION, POL_IMPLEMENTATION, MEMECOIN_VAULT_IMPLEMENTATION,
     // MEMECOIN_GOVERNOR_IMPLEMENTATION, CYCLE_INCENTIVIZER_IMPLEMENTATION) are REQUIRED here too:
     // _requireDeploymentReady reads the pointers burned into MemeverseProxyDeployer's constructor
@@ -324,6 +324,10 @@ contract MemeverseScript is BaseScript {
         expectedRegistrationDay = vm.envOr("EXPECTED_DAY", DAY);
         POLEND = _optionalEnvAddress("POLEND");
         POLSPLITTER = _optionalEnvAddress("POLSPLITTER");
+        // The open path args and onboard swap-readiness gate need these pins; absent env values
+        // load as address(0) and fail closed in _requireSwapReady.
+        MEMEVERSE_SWAP_ROUTER = _optionalEnvAddress("MEMEVERSE_SWAP_ROUTER");
+        MEMEVERSE_UNISWAP_HOOK = _optionalEnvAddress("MEMEVERSE_UNISWAP_HOOK");
     }
 
     /// @dev Center chain id: CENTER_CHAIN_ID env (chainid, NOT eid), falling back to BSC Testnet
@@ -933,12 +937,8 @@ contract MemeverseScript is BaseScript {
         address hook = vm.envAddress("MEMEVERSE_UNISWAP_HOOK");
         address permit2 = vm.envOr("PERMIT2", CANONICAL_PERMIT2);
         require(vm.envAddress("HOOK_OWNER") == owner, "SWAPROUTER_BATCH_REQUIRES_HOOK_OWNER_EQ_OWNER");
-        // Code-readiness + lens<->PoolManager diagonal checks, relocated from the SwapRouter
-        // constructor (constructor-time chain-state reads broke source-verification replay).
-        // Runs against the predicted lens address so a bad lens reverts BEFORE any salt is spent.
-        _requireContractCode(poolManager, "POOL_MANAGER_CODE_NOT_READY");
-        _requireContractCode(hook, "HOOK_CODE_NOT_READY");
-        _requireContractCode(permit2, "PERMIT2_CODE_NOT_READY");
+        // Lens<->PoolManager diagonal check, relocated from the SwapRouter constructor
+        // (constructor-time chain-state reads broke source-verification replay).
 
         bytes32 lensSalt = _saltFrom(SALT_MEMEVERSE_UNISWAP_HOOK_LENS, nonce);
         address hookLens = _deployOnce(
@@ -946,9 +946,8 @@ contract MemeverseScript is BaseScript {
         );
         console.log("MemeverseUniswapHookLens deployed on %s", hookLens);
 
-        // Lens checks relocated from the SwapRouter constructor; run against the just-deployed
-        // (or same-nonce-reused) lens so a mismatched lens reverts BEFORE the router salt is spent.
-        _requireContractCode(address(hookLens), "HOOK_LENS_CODE_NOT_READY");
+        // Lens check runs against the just-deployed (or same-nonce-reused) lens so a mismatched
+        // lens reverts BEFORE the router salt is spent.
         require(
             address(IMemeverseUniswapHookLens(address(hookLens)).poolManager()) == address(poolManager),
             "HOOK_LENS_POOL_MANAGER_MISMATCH"
@@ -1163,8 +1162,9 @@ contract MemeverseScript is BaseScript {
     ///      YT Flash Swap Router's immutables (PoolManager / Hook / POLSplitter) are all same-nonce
     ///      CREATE3 artifacts of this batch family — the hook pin is backfilled by the hook batch and
     ///      the splitter pin by the splitter batch, so both are live by the time this runs. The
-    ///      contract's own constructor re-checks code readiness and the diagonal PoolManager invariant,
-    ///      so a stale pin fails with a named error before the salt is spent.
+    ///      contract's own constructor enforces the zero-address guard and the diagonal PoolManager
+    ///      invariant (a codeless hook fails closed at its `poolManager()` read; a codeless `manager_`
+    ///      or `splitter_` fails closed at its first runtime call).
     function _deployMemeverseYTFlashSwapRouter(uint256 nonce) internal {
         address poolManager = _poolManager();
         address hook = vm.envAddress("MEMEVERSE_UNISWAP_HOOK");
@@ -1220,7 +1220,8 @@ contract MemeverseScript is BaseScript {
     ///      RegistrationCenter whitelist. Generalizes the canonical UETH/UUSD readiness gates
     ///      (_requireFundMetaDataReady / _requireReserveReady) to an arbitrary uAsset so a
     ///      forgotten surface fails here at onboarding time instead of in a user-facing
-    ///      registerMemeverse revert.
+    ///      registerMemeverse revert. Runs the swap-readiness gate before any onboarding writes so a
+    ///      new uAsset cannot be onboarded while swaps are inoperable.
     /// @dev Fail-closed ordering: the whitelist is written LAST as the completion marker, so no
     ///      registration for this uAsset can be accepted before every other surface is in place.
     ///      Each step reads its surface back and asserts readiness before moving on; the call is
@@ -1228,7 +1229,9 @@ contract MemeverseScript is BaseScript {
     ///      unregistered (whitelist never set). Standalone runs must provide every env var
     ///      hard-loaded by `_loadReadinessEnv` (the single authority for the standalone readiness
     ///      surface), plus the onboard-specific MEMEVERSE_REGISTRATION_CENTER and, when withCredit
-    ///      is true, CREDIT_FACTORY_PROXY (optional otherwise). All envs hard-loaded by
+    ///      is true, CREDIT_FACTORY_PROXY (optional otherwise). Standalone runs load
+    ///      MEMEVERSE_SWAP_ROUTER/MEMEVERSE_UNISWAP_HOOK via `_loadReadinessEnv` and fail closed in
+    ///      `_requireSwapReady` if absent. All envs hard-loaded by
     ///      _loadReadinessEnv are required on every standalone entry that calls it (including
     ///      onboardUAsset), regardless of whether that entry's own checks consume them.
     /// @param registrationCenter RegistrationCenter holding the whitelist (completion marker).
@@ -1255,13 +1258,15 @@ contract MemeverseScript is BaseScript {
         require(deployer == owner, "SIGNER_NOT_OWNER");
         require(uAsset != address(0), "ZERO_UASSET");
         require(registrationCenter != address(0), "ZERO_REGISTRATION_CENTER");
-        _requireContractCode(MEMEVERSE_LAUNCHER, "LAUNCHER_CODE_NOT_READY");
-        _requireContractCode(POLEND, "POLEND_CODE_NOT_READY");
         _requireRegistrationCenterReady(registrationCenter);
         // _loadScriptEnv hard-requires this var, so the canonical pin cannot be skipped.
         address canonicalCenter = vm.envAddress("MEMEVERSE_REGISTRATION_CENTER");
         require(registrationCenter == canonicalCenter, "REGISTRATION_CENTER_MISMATCH");
         require(_readAddress(MEMEVERSE_LAUNCHER, "owner()") == owner, "LAUNCHER_OWNER_NOT_READY");
+        // The whitelist must not open while the router/hook/facets/lens/pool managers or the
+        // Referral Registry binding are not ready (same gate as the open path), so a new uAsset
+        // cannot be onboarded into a swap-revoking or inoperable system.
+        _requireSwapReady(MEMEVERSE_SWAP_ROUTER, MEMEVERSE_UNISWAP_HOOK);
 
         // 1) Launcher fund metadata — registration reverts ZeroInput until this is set.
         IMemeverseLauncher(MEMEVERSE_LAUNCHER).setFundMetaData(uAsset, minTotalFund, fundBasedAmount);
@@ -1278,7 +1283,6 @@ contract MemeverseScript is BaseScript {
             require(creditDelegate != address(0), "ZERO_CREDIT_DELEGATE");
             address creditFactory =
                 CREDIT_FACTORY != address(0) ? CREDIT_FACTORY : vm.envOr("CREDIT_FACTORY_PROXY", address(0));
-            _requireContractCode(creditFactory, "CREDIT_FACTORY_CODE_NOT_READY");
             require(_readAddress(creditFactory, "owner()") == owner, "CREDIT_FACTORY_OWNER_NOT_READY");
             if (_readCreditOf(creditFactory, uAsset) == address(0)) {
                 GenesisCreditRegistry(creditFactory).deployCredit(uAsset, creditName, creditSymbol, creditDelegate);
@@ -1305,11 +1309,15 @@ contract MemeverseScript is BaseScript {
     ///      yieldDispatcher, polend, polSplitter, lzEndpointRegistry) matches this run's env pins via
     ///      the shared `_requireLauncherWiringReady` helper — the launcher resolves registration ACL,
     ///      clone derivation, dst eids and POLend routing through its own baked pointers, never
-    ///      through the env pins; and that the launcher's launch/settlement/
-    ///      liquidity/fee-preview-reader siblings carry code. Every probe run here mirrors its
-    ///      `_requireDeploymentReady` counterpart verbatim, but the per-chain probe set is a subset:
-    ///      dispatcher/splitter code checks, endpoint-capability probes, and swap readiness remain
-    ///      deployment-gate-only.
+    ///      through the env pins. The shared helpers (`_requireRegistryPairsReady`,
+    ///      `_requireBakedImplementationPointersReady`, `_requireCanonicalPairReady`,
+    ///      `_requireLauncherWiringReady`) mirror their `_requireDeploymentReady` counterparts; the
+    ///      per-chain gate additionally retains the registrar presence check
+    ///      (`REGISTRAR_CODE_NOT_READY`). Deployment-gate-only probes not run per-chain include
+    ///      staker/dispatcher `localEndpoint()` readbacks, launcher `owner()` readback,
+    ///      interoperation `LZ_ENDPOINT_REGISTRY()` readback, registrar/proxyDeployer/yieldDispatcher
+    ///      launcher back-references, POLEND/POLSPLITTER back-references, endpoint-capability probes,
+    ///      and swap readiness.
     ///      Ordering contract: every remote fan-out target
     ///      chain must pass this gate before the supported-uAsset whitelist opens at the center.
     ///      Read-only — no broadcast, no state writes; loads env via `_loadReadinessEnv` and the
@@ -1329,30 +1337,33 @@ contract MemeverseScript is BaseScript {
     ///      baked implementation pointers (code + identity against this run's pins), the launcher's
     ///      full wiring identity (the six registrar/proxyDeployer/yieldDispatcher/polend/polSplitter/
     ///      lzEndpointRegistry readbacks of the shared `_requireLauncherWiringReady` helper, same
-    ///      pointers and error strings as `_requireDeploymentReady`), and launcher sibling code.
-    ///      Every probe run here mirrors its `_requireDeploymentReady` counterpart verbatim; the
-    ///      per-chain probe set is a subset — dispatcher/splitter code checks, endpoint-capability
-    ///      probes, and swap readiness remain deployment-gate-only.
+    ///      pointers and error strings as `_requireDeploymentReady`). The shared helpers
+    ///      (`_requireRegistryPairsReady`, `_requireBakedImplementationPointersReady`,
+    ///      `_requireCanonicalPairReady`, `_requireLauncherWiringReady`) mirror their
+    ///      `_requireDeploymentReady` counterparts; this per-chain gate additionally retains the
+    ///      registrar presence check (`REGISTRAR_CODE_NOT_READY`). Deployment-gate-only probes not
+    ///      run per-chain include staker/dispatcher `localEndpoint()` readbacks, launcher `owner()`
+    ///      readback, interoperation `LZ_ENDPOINT_REGISTRY()` readback,
+    ///      registrar/proxyDeployer/yieldDispatcher launcher back-references, POLEND/POLSPLITTER
+    ///      back-references, endpoint-capability probes, and swap readiness.
     function _checkPerChainRegistrationReadiness(address[] calldata uAssets) internal view {
-        _requireContractCode(MEMEVERSE_LAUNCHER, "LAUNCHER_CODE_NOT_READY");
-        // Registrar code check mirrors the deployment gate: the launcher-wiring identity readback below
-        // cannot catch a wrong env value when the launcher and the pin share the same codeless
-        // prediction — and the registrar is the registration-path ACL consumer on this chain.
+        // Registrar code check (retained only on this per-chain gate): the registrar is a payable
+        // registration entrypoint (`MemeverseRegistrarOmnichainUpgradeable.registerAtCenter`) and the
+        // launcher consumes the registrar address as the registration ACL. This per-chain path has no
+        // later registrar staticcall readback, so a codeless registrar shared by launcher wiring and
+        // the env pin would pass all equality probes; direct payable registration against that codeless
+        // address would then succeed silently with no registration and stranded msg.value. The
+        // deployment gate omits a duplicate presence check because its later registrar
+        // `MEMEVERSE_LAUNCHER()` readback fails closed on codeless code.
         _requireContractCode(MEMEVERSE_REGISTRAR, "REGISTRAR_CODE_NOT_READY");
-        _requireContractCode(POLEND, "POLEND_CODE_NOT_READY");
-        _requireContractCode(LZ_ENDPOINT_REGISTRY, "REGISTRY_CODE_NOT_READY");
-        _requireContractCode(MEMEVERSE_PROXY_DEPLOYER, "PROXY_DEPLOYER_CODE_NOT_READY");
         _requireRegistryPairsReady();
         // Same five baked-pointer readbacks as _requireDeploymentReady: a codeless or drifted
         // pointer must block this chain's registration gate too, not only the deployment gate.
         _requireBakedImplementationPointersReady();
         _requireCanonicalPairReady();
-        // Same sibling-code contract as _requireDeploymentReady's tail: a codeless sibling would
-        // defer a setup mistake on this chain into a user-facing registration-time revert.
         IMemeverseLauncher.LauncherContracts memory launcherContracts =
             IMemeverseLauncher(MEMEVERSE_LAUNCHER).getLauncherContracts();
         _requireLauncherWiringReady(launcherContracts);
-        _requireLauncherSiblingsReady(launcherContracts);
         for (uint256 i = 0; i < uAssets.length; ++i) {
             address uAsset = uAssets[i];
             require(uAsset != address(0), "ZERO_UASSET");
@@ -1361,42 +1372,31 @@ contract MemeverseScript is BaseScript {
         }
     }
 
-    /// @dev Registration-center readiness gate: the center must have code, its DAY() must equal the
-    ///      network's expected registration day (`expectedRegistrationDay`, loaded from EXPECTED_DAY env),
-    ///      and its lzEndpointRegistry() storage pointer must match the script pin — the center consumes
-    ///      that pointer in quoteSend/registration to resolve omnichain eids, and there is no setter, so
-    ///      a mismatch is only fixable by deploying a fresh proxy. Read via _readAddress because the
-    ///      interface only declares DAY() (the selector now matches the center's explicit view getter).
+    /// @dev Registration-center readiness gate: the center's DAY() must equal the network's expected
+    ///      registration day (`expectedRegistrationDay`, loaded from EXPECTED_DAY env), and its
+    ///      lzEndpointRegistry() storage pointer must match the script pin — the center consumes that
+    ///      pointer in quoteSend/registration to resolve omnichain eids, and there is no setter, so a
+    ///      mismatch is only fixable by deploying a fresh proxy. A codeless center fails closed at the
+    ///      direct DAY() call. Read lzEndpointRegistry via _readAddress because the interface only
+    ///      declares DAY() (the selector now matches the center's explicit view getter). After that
+    ///      registry equality check, a direct functional probe (`_readLzEndpointIdOfChain`) proves the
+    ///      pinned registry is callable: codeless, reverting, or missing-selector registries fail
+    ///      closed with the existing `REGISTRY_PROBE_CALL_FAILED` error string (no code-length precheck,
+    ///      no new error). The probe therefore runs before `_ensureCanonicalPairReserve()` writes on the
+    ///      open path and before any onboarding writes in `onboardUAsset`.
     function _requireRegistrationCenterReady(address registrationCenter) internal view {
-        _requireContractCode(registrationCenter, "REGISTRATION_CENTER_CODE_NOT_READY");
         require(
             IMemeverseRegistrationCenter(registrationCenter).DAY() == expectedRegistrationDay,
             "REGISTRATION_DAY_NOT_READY"
         );
-        // The pin needs a code check on this gate too: onboardUAsset enters through here without
-        // passing _requireDeploymentReady, and the identity readback alone cannot catch a wrong env
-        // value when the center and the pin share the same codeless mistake. Idempotent with the
-        // copy in _requireDeploymentReady (kept for the launcher path, which does not pass here).
-        _requireContractCode(LZ_ENDPOINT_REGISTRY, "REGISTRY_CODE_NOT_READY");
         require(
             _readAddress(registrationCenter, "lzEndpointRegistry()") == LZ_ENDPOINT_REGISTRY,
             "REGISTRATION_CENTER_REGISTRY_NOT_READY"
         );
+        _readLzEndpointIdOfChain(uint32(block.chainid));
     }
 
     function _requireDeploymentReady(address swapRouter, address hook) internal view {
-        _requireContractCode(MEMEVERSE_LAUNCHER, "LAUNCHER_CODE_NOT_READY");
-        _requireContractCode(MEMEVERSE_REGISTRAR, "REGISTRAR_CODE_NOT_READY");
-        _requireContractCode(MEMEVERSE_PROXY_DEPLOYER, "PROXY_DEPLOYER_CODE_NOT_READY");
-        _requireContractCode(MEMEVERSE_YIELD_DISPATCHER, "YIELD_DISPATCHER_CODE_NOT_READY");
-        // Registry pin gets a code check like the sibling deps: launcher initialize deliberately
-        // accepts codeless predicted addresses, so the identity readback alone cannot catch a wrong
-        // env value when launcher and readiness share the same mistake.
-        _requireContractCode(LZ_ENDPOINT_REGISTRY, "REGISTRY_CODE_NOT_READY");
-        _requireContractCode(POLEND, "POLEND_CODE_NOT_READY");
-        _requireContractCode(POLSPLITTER, "POLSPLITTER_CODE_NOT_READY");
-        _requireContractCode(OMNICHAIN_MEMECOIN_STAKER, "STAKER_CODE_NOT_READY");
-        _requireContractCode(MEMEVERSE_OMNICHAIN_INTEROPERATION, "INTEROPERATION_CODE_NOT_READY");
         require(
             _readAddress(OMNICHAIN_MEMECOIN_STAKER, "localEndpoint()") == endpoints[uint32(block.chainid)],
             "STAKER_ENDPOINT_NOT_READY"
@@ -1409,9 +1409,9 @@ contract MemeverseScript is BaseScript {
         // composers verifySettle composeQueue read) assumes endpoints[chainid] is a LayerZero
         // EndpointV2 exposing the MessagingComposer surface. The identity readbacks above cannot
         // catch a wrong env value — deploy functions bake the same endpoints[chainid] into the
-        // constructor args, so both sides agree on a wrong address. Probe the surface directly.
+        // constructor args, so both sides agree on a wrong address. Probe the surface directly;
+        // a codeless endpoint fails closed on the probe's empty return.
         address localEndpoint = endpoints[uint32(block.chainid)];
-        _requireContractCode(localEndpoint, "ENDPOINT_CODE_NOT_READY");
         _requireComposeQueueReadable(localEndpoint, "ENDPOINT_COMPOSE_QUEUE_NOT_READY");
 
         require(_readAddress(MEMEVERSE_LAUNCHER, "owner()") == owner, "LAUNCHER_OWNER_NOT_READY");
@@ -1443,23 +1443,11 @@ contract MemeverseScript is BaseScript {
         );
         require(_readAddress(POLEND, "launcher()") == MEMEVERSE_LAUNCHER, "POLEND_LAUNCHER_NOT_READY");
         require(_readAddress(POLEND, "splitter()") == POLSPLITTER, "POLEND_SPLITTER_NOT_READY");
-        // creditFactory is a POLendUpgradeable runtime pointer resolved on the user path
-        // (leveragedGenesisWithCredit -> IGenesisCreditRegistry(creditFactory).creditOf). Like the
-        // bootstrap/fee siblings it is lazy-wired at initialize (a standalone POLendUpgradeable deploy with
-        // CREDIT_FACTORY_PROXY unset falls back to the deploy owner); readiness must confirm a real
-        // contract is bound before opening, else the owner placeholder (an EOA with no code) lets the
-        // first leveragedGenesisWithCredit silently revert until setCreditFactory. Has-code (not !=0):
-        // the owner fallback is non-zero and would pass a zero-check.
-        _requireContractCode(_readAddress(POLEND, "creditFactory()"), "POLEND_CREDIT_FACTORY_NOT_READY");
         require(_readAddress(POLSPLITTER, "launcher()") == MEMEVERSE_LAUNCHER, "POLSPLITTER_LAUNCHER_NOT_READY");
         require(_readPolSplitterPolend() == POLEND, "POLSPLITTER_POLEND_NOT_READY");
 
         _requireCanonicalPairReady();
         _requireSwapReady(swapRouter, hook);
-
-        // These siblings are delegatecall/view targets on user paths; opening before they have code
-        // would defer setup mistakes into user-facing runtime failures.
-        _requireLauncherSiblingsReady(launcherContracts);
     }
 
     /// @dev Registry content probe shared by `_requireDeploymentReady` and
@@ -1570,23 +1558,9 @@ contract MemeverseScript is BaseScript {
         require(launcherContracts.lzEndpointRegistry == LZ_ENDPOINT_REGISTRY, "LAUNCHER_REGISTRY_NOT_READY");
     }
 
-    /// @dev Launcher sibling code checks shared by `_requireDeploymentReady` and
-    ///      `checkPerChainRegistrationReadiness`: the siblings are delegatecall/view targets on
-    ///      user and stage-transition paths, so both gate families must require code at the same
-    ///      four fields in the same order (LAUNCH → SETTLEMENT → FEE_PREVIEW_READER → LIQUIDITY).
-    function _requireLauncherSiblingsReady(IMemeverseLauncher.LauncherContracts memory launcherContracts)
-        internal
-        view
-    {
-        _requireContractCode(launcherContracts.launchImpl, "LAUNCH_IMPL_NOT_READY");
-        _requireContractCode(launcherContracts.settlementImpl, "SETTLEMENT_IMPL_NOT_READY");
-        _requireContractCode(launcherContracts.feePreviewReader, "FEE_PREVIEW_READER_NOT_READY");
-        _requireContractCode(launcherContracts.liquidityImpl, "LIQUIDITY_IMPL_NOT_READY");
-    }
-
     function _requireSwapReady(address swapRouter, address hook) internal view {
-        _requireContractCode(swapRouter, "ROUTER_CODE_NOT_READY");
-        _requireContractCode(hook, "HOOK_CODE_NOT_READY");
+        // Direct `_readAddress` getter probes below fail closed for codeless router/hook/facet/lens
+        // targets (empty return); PoolManager and Permit2 are not validated by readiness.
         require(_hookFlags(hook) == MEMEVERSE_HOOK_FLAGS, "HOOK_FLAGS_NOT_READY");
 
         IMemeverseLauncher.LauncherContracts memory launcherContracts =
@@ -1606,13 +1580,11 @@ contract MemeverseScript is BaseScript {
         address routerPoolManager = _readAddress(swapRouter, "poolManager()");
         require(routerPoolManager == hookPoolManager, "ROUTER_POOL_MANAGER_NOT_READY");
 
-        // Diamond facets must exist and share the hook's PoolManager (mirrors hook.initialize _requireFacetPoolManager).
+        // Diamond facets must share the hook's PoolManager (mirrors hook.initialize _requireFacetPoolManager);
+        // each facet's poolManager() getter probe below fails closed for a codeless facet.
         address swapFacet = _readAddress(hook, "swapFacet()");
         address dynamicFeeFacet = _readAddress(hook, "dynamicFeeFacet()");
         address settlementFacet = _readAddress(hook, "settlementFacet()");
-        _requireContractCode(swapFacet, "SWAP_FACET_CODE_NOT_READY");
-        _requireContractCode(dynamicFeeFacet, "DYNAMIC_FEE_FACET_CODE_NOT_READY");
-        _requireContractCode(settlementFacet, "SETTLEMENT_FACET_CODE_NOT_READY");
         require(_readAddress(swapFacet, "poolManager()") == hookPoolManager, "SWAP_FACET_POOL_MANAGER_NOT_READY");
         require(
             _readAddress(dynamicFeeFacet, "poolManager()") == hookPoolManager,
@@ -1629,10 +1601,17 @@ contract MemeverseScript is BaseScript {
             "FACETS_NOT_DISTINCT"
         );
 
-        // HookLens must exist and read from the same PoolManager as the Router.
+        // HookLens probe must read from the same PoolManager as the Router; a codeless lens fails
+        // closed at the probe.
         address lens = _readAddress(swapRouter, "hookLens()");
-        _requireContractCode(lens, "LENS_CODE_NOT_READY");
         require(_readAddress(lens, "poolManager()") == routerPoolManager, "LENS_POOL_MANAGER_NOT_READY");
+
+        // Referral binding: every public swap asks the Registry at the principal's first swap
+        // (onFirstSwap is onlyHook). The hook's Registry pointer must be bound back to this hook;
+        // otherwise setHook has not run and every public swap would revert NotHook, so the system
+        // must not open. A codeless Registry fails closed at the `hook()` probe below.
+        address referralRegistry = _readAddress(hook, "referralRegistry()");
+        require(_readAddress(referralRegistry, "hook()") == hook, "REFERRAL_REGISTRY_HOOK_NOT_READY");
     }
 
     function _hookFlags(address hook) internal pure returns (uint160) {

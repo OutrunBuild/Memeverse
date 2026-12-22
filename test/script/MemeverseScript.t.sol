@@ -55,10 +55,6 @@ contract MockScriptLauncher is LauncherReadinessMockBase {
         FundMetaData memory data = metadata[uAsset];
         return (data.minTotalFund, data.fundBasedAmount);
     }
-
-    function setLaunchImpl(address impl) external {
-        launchImpl = impl;
-    }
 }
 
 contract MockScriptRegistrar {
@@ -156,7 +152,6 @@ contract MockScriptYieldDispatcher {
 contract MockScriptPOLend {
     address public launcher;
     address public splitter;
-    address public creditFactory;
     mapping(address => DustState) internal dustStates;
 
     struct DustState {
@@ -167,15 +162,10 @@ contract MockScriptPOLend {
     constructor(address launcher_, address splitter_) {
         launcher = launcher_;
         splitter = splitter_;
-        creditFactory = address(this);
     }
 
     function setSplitter(address splitter_) external {
         splitter = splitter_;
-    }
-
-    function setCreditFactory(address creditFactory_) external {
-        creditFactory = creditFactory_;
     }
 
     function setSettlementDustState(address uAsset, uint128 reserve, uint128 maxReserve) external {
@@ -203,16 +193,6 @@ contract MockScriptPOLSplitter {
 
     function setPolend(address polend_) external {
         polend = polend_;
-    }
-}
-
-contract MockScriptHook {
-    address public launcher;
-    address public poolInitializer;
-
-    constructor(address launcher_, address poolInitializer_) {
-        launcher = launcher_;
-        poolInitializer = poolInitializer_;
     }
 }
 
@@ -321,16 +301,16 @@ contract MemeverseScriptHarness is MemeverseScript {
         expectedRegistrationDay = day;
     }
 
-    /// @dev Reaches onboardUAsset's DAY gate without `_loadReadinessEnv`, so the second
-    ///      `_requireRegistrationCenterReady` call site is pinned via storage setters (env vars are
-    ///      not set in these tests). Mirrors onboardUAsset's checks up to the DAY gate.
+    /// @dev Reaches onboardUAsset's DAY/swap-readiness checks without `_loadReadinessEnv`, so
+    ///      the second `_requireRegistrationCenterReady` call site is pinned via storage setters (env
+    ///      vars are not set in these tests). It does not mirror the env-dependent canonical-center
+    ///      comparison or the launcher owner readback.
     function onboardUAssetForTest(address registrationCenter, address uAsset) external {
         require(deployer == owner, "SIGNER_NOT_OWNER");
         require(uAsset != address(0), "ZERO_UASSET");
         require(registrationCenter != address(0), "ZERO_REGISTRATION_CENTER");
-        _requireContractCode(MEMEVERSE_LAUNCHER, "LAUNCHER_CODE_NOT_READY");
-        _requireContractCode(POLEND, "POLEND_CODE_NOT_READY");
         _requireRegistrationCenterReady(registrationCenter);
+        _requireSwapReady(MEMEVERSE_SWAP_ROUTER, MEMEVERSE_UNISWAP_HOOK);
     }
 
     /// @dev Reaches the per-chain registration readiness gate without `_loadReadinessEnv` /
@@ -486,11 +466,8 @@ contract MemeverseScriptTest is Test {
     address internal constant READY_SWAP_FACET = address(uint160(0xFAB1));
     address internal constant READY_DYNAMIC_FEE_FACET = address(uint160(0xFAB2));
     address internal constant READY_SETTLEMENT_FACET = address(uint160(0xFAB3));
-    // Launcher sibling slots wired with code for every readiness path (launchImpl is the mock's
-    // constructor-baked dummy and already coded); _configureReadySwap re-wires these same slots.
-    address internal constant SIBLING_SETTLEMENT_IMPL = address(uint160(0x5002));
-    address internal constant SIBLING_FEE_PREVIEW_READER = address(uint160(0x5003));
-    address internal constant SIBLING_LIQUIDITY_IMPL = address(uint160(0x5004));
+    // Registry address whose hook() mock reports the ready hook; wired by _mockReferralBindingOnHook.
+    address internal constant READY_REFERRAL_REGISTRY = address(uint160(0x9001));
     // Minimum green launcher fund metadata: the smallest (minTotalFund, fundBasedAmount) pair whose
     // derived virtual buffer rounds above zero (143 * 1 * 7 / 1000 = 1 > 0); one tick below on
     // minTotalFund rounds V to zero and readiness keeps registration closed.
@@ -522,24 +499,11 @@ contract MemeverseScriptTest is Test {
         splitter = new MockScriptPOLSplitter(address(launcher), address(0));
         polend = new MockScriptPOLend(address(launcher), address(splitter));
         splitter.setPolend(address(polend));
-        // readiness checks POLendUpgradeable.creditFactory() points at a contract with code
-        // (POLEND_CREDIT_FACTORY_NOT_READY); wire a coded address so the check passes.
-        vm.etch(address(0x6001), address(lens).code);
-        polend.setCreditFactory(address(0x6001));
 
         launcher.setOwner(address(script));
         launcher.setLauncherDependencies(address(registrar), address(proxyDeployer), address(yieldDispatcher));
         launcher.setPolend(address(polend));
         launcher.setPolSplitter(address(splitter));
-        // Readiness wiring: _requireDeploymentReady's tail and the per-chain registration gate both
-        // require code at the launcher's settlement/liquidity/fee-preview siblings before the system
-        // opens (launchImpl is the constructor-baked dummy and already has code).
-        vm.etch(SIBLING_SETTLEMENT_IMPL, address(lens).code);
-        vm.etch(SIBLING_FEE_PREVIEW_READER, address(lens).code);
-        vm.etch(SIBLING_LIQUIDITY_IMPL, address(lens).code);
-        launcher.setSettlementImpl(SIBLING_SETTLEMENT_IMPL);
-        launcher.setFeePreviewReader(SIBLING_FEE_PREVIEW_READER);
-        launcher.setLiquidityImpl(SIBLING_LIQUIDITY_IMPL);
         // Minimum config that passes the derived virtual-buffer guard (143 * 1 * 7 / 1000 = 1 > 0);
         // values below 143 would round V to zero and keep registration closed.
         launcher.setFundMetaData(UETH, MIN_GREEN_MIN_TOTAL_FUND, MIN_GREEN_FUND_BASED_AMOUNT);
@@ -555,22 +519,21 @@ contract MemeverseScriptTest is Test {
             address(polend),
             address(splitter)
         );
-        // Readiness wiring: _requireDeploymentReady now requires code at OMNICHAIN_MEMECOIN_STAKER and
-        // consistency between the dispatcher's localEndpoint() and the harness endpoints mapping.
-        vm.etch(STAKER, address(lens).code);
-        // Readiness reads back staker.localEndpoint() (STAKER_ENDPOINT_NOT_READY); the etched lens code
-        // has no such getter, so mock it to match endpoints[block.chainid].
+        // Readiness wiring: _requireDeploymentReady reads back staker.localEndpoint() and compares it
+        // with endpoints[block.chainid] (STAKER_ENDPOINT_NOT_READY); a missing/zero staker fails the
+        // readback with STATICCALL_ADDRESS_FAILED. Mock the low-level probe to match endpoints[block.chainid].
         vm.mockCall(STAKER, abi.encodeWithSignature("localEndpoint()"), abi.encode(LOCAL_ENDPOINT));
         script.setOmnichainMemecoinStakerForTest(STAKER);
         yieldDispatcher.setLocalEndpoint(LOCAL_ENDPOINT);
         script.setEndpointForTest(uint32(block.chainid), LOCAL_ENDPOINT);
-        // Readiness wiring: _requireDeploymentReady checks code at the registry pin
-        // (REGISTRY_CODE_NOT_READY), reads the launcher's lzEndpointRegistry back against the same
-        // pin (LAUNCHER_REGISTRY_NOT_READY), and probes the registry's chain->eid pairs against the
-        // harness endpointIds plus a local anchor against the endpoint's own eid()
-        // (REGISTRY_PAIR_NOT_READY / REGISTRY_LOCAL_EID_NOT_READY). Deploy a REAL registry with
-        // owner-written pairs so the probes exercise the production contract; the pin is therefore
-        // an setUp-assigned address, not a fixed constant.
+        // Readiness wiring: _requireDeploymentReady reads the launcher's lzEndpointRegistry back
+        // against the same pin (LAUNCHER_REGISTRY_NOT_READY) and probes the registry's chain->eid
+        // pairs against the harness endpointIds plus a local anchor against the endpoint's own eid()
+        // (REGISTRY_PAIR_NOT_READY / REGISTRY_LOCAL_EID_NOT_READY); there is no separate registry
+        // code check — a codeless pin fails the lzEndpointIdOfChain probe with
+        // REGISTRY_PROBE_CALL_FAILED. Deploy a REAL registry with owner-written pairs so the probes
+        // exercise the production contract; the pin is therefore an setUp-assigned address, not a
+        // fixed constant.
         lzEndpointRegistry = new LzEndpointRegistry(address(this));
         ILzEndpointRegistry.LzEndpointIdPair[] memory registryPairs = new ILzEndpointRegistry.LzEndpointIdPair[](3);
         registryPairs[0] =
@@ -594,10 +557,10 @@ contract MemeverseScriptTest is Test {
         // Local anchor: the probe reads the endpoint's eid() back on-chain, so satisfy it with the
         // value the registry maps for the local chain (mockCall, like the composeQueue probe above).
         vm.mockCall(LOCAL_ENDPOINT, abi.encodeWithSignature("eid()"), abi.encode(LOCAL_ENDPOINT_EID));
-        // Readiness wiring: _requireDeploymentReady checks code at the interoperation address and
-        // reads its constructor-baked LZ_ENDPOINT_REGISTRY immutable back against the same pin
-        // (INTEROPERATION_CODE_NOT_READY / INTEROPERATION_REGISTRY_NOT_READY). The deployed mock is a
-        // real contract, so the address has code without an extra etch.
+        // Readiness wiring: _requireDeploymentReady reads the interoperation's constructor-baked
+        // LZ_ENDPOINT_REGISTRY immutable back against the same pin
+        // (INTEROPERATION_REGISTRY_NOT_READY); a zero/codeless interoperation fails that _readAddress
+        // readback with STATICCALL_ADDRESS_FAILED. The deployed mock is a real contract.
         interoperation = new MockScriptInteroperation(LZ_ENDPOINT_REGISTRY);
         script.setMemeverseOmnichainInteroperationForTest(address(interoperation));
         // Readiness wiring: _requireDeploymentReady reads the deployer's five implementation
@@ -613,11 +576,10 @@ contract MemeverseScriptTest is Test {
         // _deployYieldDispatcher reads PROTOCOL_TREASURY (UASSET no-code settlement sink). Default it to a non-zero
         // address so the dispatcher deploy tests pass; the zero-treasury test overrides it.
         script.setProtocolTreasuryForTest(address(0xBEEF));
-        // Endpoint capability check: _requireDeploymentReady now requires the endpoint to have code
-        // and expose the MessagingComposer composeQueue getter. The harness endpoint has no real
-        // code, so etch lens bytecode and mock the probe with the exact placeholder calldata the
-        // script uses (vm.mockCall cannot fake EXTCODESIZE; etch provides the code length).
-        vm.etch(LOCAL_ENDPOINT, address(lens).code);
+        // Endpoint capability check: _requireDeploymentReady probes the endpoint's MessagingComposer
+        // composeQueue getter; there is no separate endpoint code check (a codeless endpoint fails the
+        // probe with ENDPOINT_COMPOSE_QUEUE_NOT_READY on the empty return). Mock the low-level probe
+        // with the exact placeholder calldata the script uses.
         vm.mockCall(
             LOCAL_ENDPOINT,
             abi.encodeWithSignature(
@@ -632,16 +594,6 @@ contract MemeverseScriptTest is Test {
         polend.setSettlementDustState(UUSD, 0, 1);
 
         vm.expectRevert("UETH_RESERVE_NOT_READY");
-        script.requireDeploymentReady(address(0), address(0));
-    }
-
-    // readiness check: POLendUpgradeable.creditFactory() must point to a contract with code (POLEND_CREDIT_FACTORY_NOT_READY).
-    // This check runs before the reserve/sibling checks; after wiring all dependencies, blanking creditFactory
-    // should revert immediately.
-    function testReadinessRevertsWhenPolendCreditFactoryHasNoCode() external {
-        polend.setCreditFactory(address(0));
-
-        vm.expectRevert("POLEND_CREDIT_FACTORY_NOT_READY");
         script.requireDeploymentReady(address(0), address(0));
     }
 
@@ -666,15 +618,12 @@ contract MemeverseScriptTest is Test {
 
         MockScriptRouter badRouter = new MockScriptRouter(badHook, address(lens), MOCK_POOL_MANAGER);
         MockScriptRouter goodRouter = new MockScriptRouter(goodHook, address(lens), MOCK_POOL_MANAGER);
-        MockScriptHook hookImpl = new MockScriptHook(address(launcher), address(goodRouter));
-
-        vm.etch(badHook, address(hookImpl).code);
-        vm.etch(goodHook, address(hookImpl).code);
         vm.mockCall(badHook, abi.encodeWithSignature("launcher()"), abi.encode(address(launcher)));
         vm.mockCall(badHook, abi.encodeWithSignature("poolInitializer()"), abi.encode(address(badRouter)));
         vm.mockCall(goodHook, abi.encodeWithSignature("launcher()"), abi.encode(address(launcher)));
         vm.mockCall(goodHook, abi.encodeWithSignature("poolInitializer()"), abi.encode(address(goodRouter)));
         _mockFacetsOnHook(goodHook);
+        _mockReferralBindingOnHook(goodHook);
 
         launcher.setMemeverseSwapRouter(address(badRouter));
         launcher.setMemeverseUniswapHook(badHook);
@@ -690,10 +639,11 @@ contract MemeverseScriptTest is Test {
 
     function testSwapReadinessRevertsWhenSwapFacetCodeMissing() external {
         (address readyRouter, address readyHook) = _configureReadySwap();
-        // Override swapFacet() to return an address with no code.
+        // Override swapFacet() to return an address with no code; the direct poolManager() probe fails
+        // closed on the empty return.
         vm.mockCall(readyHook, abi.encodeWithSignature("swapFacet()"), abi.encode(address(0xDEAD)));
 
-        vm.expectRevert("SWAP_FACET_CODE_NOT_READY");
+        vm.expectRevert("STATICCALL_ADDRESS_FAILED");
         script.requireSwapReady(readyRouter, readyHook);
     }
 
@@ -701,7 +651,7 @@ contract MemeverseScriptTest is Test {
         (address readyRouter, address readyHook) = _configureReadySwap();
         vm.mockCall(readyHook, abi.encodeWithSignature("dynamicFeeFacet()"), abi.encode(address(0xDEAD)));
 
-        vm.expectRevert("DYNAMIC_FEE_FACET_CODE_NOT_READY");
+        vm.expectRevert("STATICCALL_ADDRESS_FAILED");
         script.requireSwapReady(readyRouter, readyHook);
     }
 
@@ -709,7 +659,7 @@ contract MemeverseScriptTest is Test {
         (address readyRouter, address readyHook) = _configureReadySwap();
         vm.mockCall(readyHook, abi.encodeWithSignature("settlementFacet()"), abi.encode(address(0xDEAD)));
 
-        vm.expectRevert("SETTLEMENT_FACET_CODE_NOT_READY");
+        vm.expectRevert("STATICCALL_ADDRESS_FAILED");
         script.requireSwapReady(readyRouter, readyHook);
     }
 
@@ -732,6 +682,51 @@ contract MemeverseScriptTest is Test {
 
         vm.expectRevert("ROUTER_POOL_MANAGER_NOT_READY");
         script.requireSwapReady(readyRouter, readyHook);
+    }
+
+    function testSwapReadinessRevertsWhenReferralRegistryHasNoCode() external {
+        (address readyRouter, address readyHook) = _configureReadySwap();
+        vm.mockCall(readyHook, abi.encodeWithSignature("referralRegistry()"), abi.encode(address(0)));
+
+        // A zero or codeless Registry fails closed at the direct hook() probe's empty return.
+        vm.expectRevert("STATICCALL_ADDRESS_FAILED");
+        script.requireSwapReady(readyRouter, readyHook);
+
+        vm.mockCall(readyHook, abi.encodeWithSignature("referralRegistry()"), abi.encode(address(0xDEAD)));
+
+        vm.expectRevert("STATICCALL_ADDRESS_FAILED");
+        script.requireSwapReady(readyRouter, readyHook);
+    }
+
+    function testSwapReadinessRevertsWhenReferralRegistryIsUnbound() external {
+        (address readyRouter, address readyHook) = _configureReadySwap();
+        vm.mockCall(READY_REFERRAL_REGISTRY, abi.encodeWithSignature("hook()"), abi.encode(address(0)));
+
+        vm.expectRevert("REFERRAL_REGISTRY_HOOK_NOT_READY");
+        script.requireSwapReady(readyRouter, readyHook);
+    }
+
+    function testSwapReadinessRevertsWhenReferralRegistryBoundToAnotherHook() external {
+        (address readyRouter, address readyHook) = _configureReadySwap();
+        vm.mockCall(READY_REFERRAL_REGISTRY, abi.encodeWithSignature("hook()"), abi.encode(address(0xBEEF)));
+
+        vm.expectRevert("REFERRAL_REGISTRY_HOOK_NOT_READY");
+        script.requireSwapReady(readyRouter, readyHook);
+    }
+
+    function testOpenSupportedUAssetsAfterReadinessDoesNotOpenWhenReferralRegistryUnbound() external {
+        MockScriptRegistrationCenter center = new MockScriptRegistrationCenter();
+        center.setLzEndpointRegistry(LZ_ENDPOINT_REGISTRY);
+        (address readyRouter, address readyHook) = _configureReadySwap();
+        polend.setSettlementDustState(UETH, 0, 1);
+        polend.setSettlementDustState(UUSD, 0, 1);
+        vm.mockCall(READY_REFERRAL_REGISTRY, abi.encodeWithSignature("hook()"), abi.encode(address(0)));
+
+        vm.expectRevert("REFERRAL_REGISTRY_HOOK_NOT_READY");
+        script.openSupportedUAssetsAfterReadinessForTest(address(center), readyRouter, readyHook);
+
+        assertFalse(center.supportedUAssets(UETH));
+        assertFalse(center.supportedUAssets(UUSD));
     }
 
     function testOpenSupportedUAssetsAfterReadinessDoesNotOpenWhenReadinessFails() external {
@@ -770,13 +765,42 @@ contract MemeverseScriptTest is Test {
         assertTrue(center.supportedUAssets(UUSD));
     }
 
+    // A codeless RegistrationCenter fails closed at the direct typed DAY() call (empty revert).
     function testOpenSupportedUAssetsAfterReadinessRejectsMissingRegistrationCenterCode() external {
         (address readyRouter, address readyHook) = _configureReadySwap();
         polend.setSettlementDustState(UETH, 0, 1);
         polend.setSettlementDustState(UUSD, 0, 1);
 
-        vm.expectRevert("REGISTRATION_CENTER_CODE_NOT_READY");
+        vm.expectRevert(bytes(""));
         script.openSupportedUAssetsAfterReadinessForTest(address(0xCAFE), readyRouter, readyHook);
+    }
+
+    // Registry probe runs inside _requireRegistrationCenterReady before the open path's reserve
+    // writes: a codeless registry shared by the center pointer and the script pin passes the pointer
+    // equality check, then fails closed at the lzEndpointIdOfChain probe with
+    // REGISTRY_PROBE_CALL_FAILED. The mocked reserve setter would revert with a distinct tripwire
+    // string, so the expected revert proves the probe precedes _ensureCanonicalPairReserve().
+    function testOpenSupportedUAssetsAfterReadinessRejectsCodelessSharedRegistryBeforeReserveWrite() external {
+        address codelessRegistry = makeAddr("codelessRegistry");
+        MockScriptRegistrationCenter center = new MockScriptRegistrationCenter();
+        center.setLzEndpointRegistry(codelessRegistry);
+        script.setLzEndpointRegistryForTest(codelessRegistry);
+
+        vm.mockCallRevert(
+            address(polend),
+            abi.encodeWithSignature("setMaxSettlementDustReserve(address,uint128)", UETH, uint128(1e9)),
+            bytes("RESERVE_WRITE_REACHED")
+        );
+
+        vm.expectRevert("REGISTRY_PROBE_CALL_FAILED");
+        script.openSupportedUAssetsAfterReadinessForTest(address(center), address(0), address(0));
+
+        (, uint128 uethMaxReserve) = polend.settlementDustStates(UETH);
+        (, uint128 uusdMaxReserve) = polend.settlementDustStates(UUSD);
+        assertEq(uethMaxReserve, 0);
+        assertEq(uusdMaxReserve, 0);
+        assertFalse(center.supportedUAssets(UETH));
+        assertFalse(center.supportedUAssets(UUSD));
     }
 
     function testOpenSupportedUAssetsAfterReadinessOpensWhenReadinessPasses() external {
@@ -839,12 +863,71 @@ contract MemeverseScriptTest is Test {
         script.onboardUAssetForTest(address(center), UETH);
     }
 
-    // Readiness gate: a no-code staker must reject with STAKER_CODE_NOT_READY (the center code/DAY
-    // check and the other dependency code checks pass; only the staker code check fails).
+    // Regression: onboardUAsset must fail closed on swap readiness before any onboarding write, so
+    // a new uAsset cannot be whitelisted into a swap-revoking or inoperable system. Drives the
+    // production entrypoint with the readiness env pinned to the setUp fixtures.
+    function testOnboardUAssetRevertsWhenReferralRegistryUnbound() external {
+        script.setBroadcastSender(address(script));
+        address newAsset = address(0x1003);
+        MockScriptRegistrationCenter center = new MockScriptRegistrationCenter();
+        center.setLzEndpointRegistry(LZ_ENDPOINT_REGISTRY);
+        (address readyRouter, address readyHook) = _configureReadySwap();
+        vm.mockCall(READY_REFERRAL_REGISTRY, abi.encodeWithSignature("hook()"), abi.encode(address(0)));
+
+        _setOnboardEnv(address(center), readyRouter, readyHook, LZ_ENDPOINT_REGISTRY);
+
+        vm.expectRevert("REFERRAL_REGISTRY_HOOK_NOT_READY");
+        script.onboardUAsset(address(center), newAsset, 100, 1, 100, false, "", "", address(0));
+
+        assertFalse(center.supportedUAssets(newAsset));
+        (uint256 minTotalFund, uint256 fundBasedAmount) = launcher.fundMetaDatas(newAsset);
+        assertEq(minTotalFund, 0);
+        assertEq(fundBasedAmount, 0);
+        (, uint128 maxReserve) = polend.settlementDustStates(newAsset);
+        assertEq(maxReserve, 0);
+    }
+
+    // Registry probe runs inside _requireRegistrationCenterReady before any onboarding write: a
+    // codeless registry shared by the center pointer and the LZ_ENDPOINT_REGISTRY env pin passes the
+    // pointer equality check, then fails closed with REGISTRY_PROBE_CALL_FAILED. Swap readiness is
+    // configured green so absent the probe onboarding would otherwise complete.
+    function testOnboardUAssetRevertsWhenSharedRegistryHasNoCode() external {
+        script.setBroadcastSender(address(script));
+        address newAsset = address(0x1004);
+        address codelessRegistry = makeAddr("codelessRegistry");
+        MockScriptRegistrationCenter center = new MockScriptRegistrationCenter();
+        center.setLzEndpointRegistry(codelessRegistry);
+        (address readyRouter, address readyHook) = _configureReadySwap();
+
+        _setOnboardEnv(address(center), readyRouter, readyHook, codelessRegistry);
+
+        vm.expectRevert("REGISTRY_PROBE_CALL_FAILED");
+        script.onboardUAsset(
+            address(center),
+            newAsset,
+            MIN_GREEN_MIN_TOTAL_FUND,
+            MIN_GREEN_FUND_BASED_AMOUNT,
+            100,
+            false,
+            "",
+            "",
+            address(0)
+        );
+
+        assertFalse(center.supportedUAssets(newAsset));
+        (uint256 minTotalFund, uint256 fundBasedAmount) = launcher.fundMetaDatas(newAsset);
+        assertEq(minTotalFund, 0);
+        assertEq(fundBasedAmount, 0);
+        (, uint128 maxReserve) = polend.settlementDustStates(newAsset);
+        assertEq(maxReserve, 0);
+    }
+
+    // Readiness gate: a codeless staker fails the localEndpoint() readback with
+    // STATICCALL_ADDRESS_FAILED (a missing/zero staker cannot answer the probe).
     function testReadinessRevertsWhenStakerHasNoCode() external {
         script.setOmnichainMemecoinStakerForTest(address(0xDEAD));
 
-        vm.expectRevert("STAKER_CODE_NOT_READY");
+        vm.expectRevert("STATICCALL_ADDRESS_FAILED");
         script.requireDeploymentReady(address(0), address(0));
     }
 
@@ -867,15 +950,16 @@ contract MemeverseScriptTest is Test {
         script.requireDeploymentReady(address(0), address(0));
     }
 
-    // Readiness gate: the registry pin must point at a contract with code like every other launcher
-    // dependency pin — launcher initialize deliberately accepts codeless predicted addresses, so
-    // equality alone cannot catch a wrong env value when both sides share the same mistake.
+    // Readiness gate: a codeless registry pin cannot answer lzEndpointIdOfChain, so the shared
+    // registry content probe fails with REGISTRY_PROBE_CALL_FAILED. Align the launcher and
+    // interoperation pointers with the codeless pin so readiness reaches the content probe.
     function testReadinessRevertsWhenRegistryPinHasNoCode() external {
         address codelessRegistry = address(0x9999);
         launcher.setLzEndpointRegistry(codelessRegistry);
+        interoperation.setLzEndpointRegistry(codelessRegistry);
         script.setLzEndpointRegistryForTest(codelessRegistry);
 
-        vm.expectRevert("REGISTRY_CODE_NOT_READY");
+        vm.expectRevert("REGISTRY_PROBE_CALL_FAILED");
         script.requireDeploymentReady(address(0), address(0));
     }
 
@@ -953,6 +1037,38 @@ contract MemeverseScriptTest is Test {
         ];
 
         for (uint256 i = 0; i < expectedErrors.length; i++) {
+            proxyDeployer.setMemecoinImplementation(i == 0 ? codelessPin : MEMECOIN_IMPL);
+            proxyDeployer.setPolImplementation(i == 1 ? codelessPin : POL_IMPL);
+            proxyDeployer.setVaultImplementation(i == 2 ? codelessPin : VAULT_IMPL);
+            proxyDeployer.setGovernorImplementation(i == 3 ? codelessPin : GOVERNOR_IMPL);
+            proxyDeployer.setIncentivizerImplementation(i == 4 ? codelessPin : INCENTIVIZER_IMPL);
+
+            vm.expectRevert(bytes(expectedErrors[i]));
+            script.requireDeploymentReady(address(0), address(0));
+        }
+    }
+
+    // Readiness gate: a codeless implementation shared by the deployer pointer and the script pin
+    // passes any identity comparison, so the code probe must fail each slot with its own named error.
+    // Parametrized over the five slots, rebuild both sides on every pass so no codeless value leaks.
+    function testReadinessRevertsWhenCodelessImplementationSharedByDeployerAndPin() external {
+        address codelessPin = address(0xDEAD);
+        string[5] memory expectedErrors = [
+            "MEMECOIN_IMPLEMENTATION_CODE_NOT_READY",
+            "POL_IMPLEMENTATION_CODE_NOT_READY",
+            "VAULT_IMPLEMENTATION_CODE_NOT_READY",
+            "GOVERNOR_IMPLEMENTATION_CODE_NOT_READY",
+            "INCENTIVIZER_IMPLEMENTATION_CODE_NOT_READY"
+        ];
+
+        for (uint256 i = 0; i < expectedErrors.length; i++) {
+            script.setImplementationPinsForTest(
+                i == 0 ? codelessPin : MEMECOIN_IMPL,
+                i == 1 ? codelessPin : POL_IMPL,
+                i == 2 ? codelessPin : VAULT_IMPL,
+                i == 3 ? codelessPin : GOVERNOR_IMPL,
+                i == 4 ? codelessPin : INCENTIVIZER_IMPL
+            );
             proxyDeployer.setMemecoinImplementation(i == 0 ? codelessPin : MEMECOIN_IMPL);
             proxyDeployer.setPolImplementation(i == 1 ? codelessPin : POL_IMPL);
             proxyDeployer.setVaultImplementation(i == 2 ? codelessPin : VAULT_IMPL);
@@ -1116,13 +1232,12 @@ contract MemeverseScriptTest is Test {
         script.checkPerChainRegistrationReadinessForTest(uAssets);
     }
 
-    // Per-chain readiness gate (registrar code check): the registrar is the registration-path ACL
-    // consumer on this chain, and the launcher-wiring identity readback cannot catch a wrong env
-    // value when the launcher and the pin share the same codeless prediction — so the per-chain
-    // gate must require code at the pin with the deployment gate's named error. Both the launcher
-    // wiring and the script pin point at the same codeless address, so the identity readback would
-    // agree and only the code check can fire; it runs ahead of every other per-chain probe, so no
-    // reserve wiring is needed.
+    // Per-chain readiness gate (registrar code check): only the per-chain gate retains the
+    // REGISTRAR_CODE_NOT_READY requirement because it has no later registrar readback. The
+    // deployment gate omits the duplicate check because its later registrar MEMEVERSE_LAUNCHER()
+    // readback fails closed on codeless code. Both the launcher wiring and the script pin point
+    // at the same codeless address, so the identity readback would agree and only the code check
+    // can fire; it runs ahead of every other per-chain probe, so no reserve wiring is needed.
     function testCheckPerChainRegistrationReadinessRevertsWhenRegistrarPinHasNoCode() external {
         address codelessRegistrar = address(0x9999);
         launcher.setLauncherDependencies(codelessRegistrar, address(proxyDeployer), address(yieldDispatcher));
@@ -1145,22 +1260,6 @@ contract MemeverseScriptTest is Test {
         address[] memory uAssets = new address[](0);
 
         vm.expectRevert("PROXY_DEPLOYER_MEMECOIN_IMPLEMENTATION_NOT_READY");
-        script.checkPerChainRegistrationReadinessForTest(uAssets);
-    }
-
-    // Per-chain readiness gate (launcher sibling code check): a liquidityImpl without code would
-    // defer this chain's setup mistake into a user-facing registration-time revert, so the gate must
-    // block with LIQUIDITY_IMPL_NOT_READY — the deployment gate's tail probe reached through the
-    // per-chain entry. Canonical reserves are wired green so the revert pins the sibling probe, not
-    // the canonical reserve check that runs before it.
-    function testCheckPerChainRegistrationReadinessRevertsWhenLiquidityImplHasNoCode() external {
-        launcher.setLiquidityImpl(address(0xDEAD));
-        polend.setSettlementDustState(UETH, 0, 1);
-        polend.setSettlementDustState(UUSD, 0, 1);
-
-        address[] memory uAssets = new address[](0);
-
-        vm.expectRevert("LIQUIDITY_IMPL_NOT_READY");
         script.checkPerChainRegistrationReadinessForTest(uAssets);
     }
 
@@ -1699,7 +1798,7 @@ contract MemeverseScriptTest is Test {
     // writes nothing back). When the pin still points at a stale (old-nonce) address while CREATE3
     // deploys a fresh staker, the fresh staker would be orphaned while interoperation irreversibly
     // wires itself to the stale env address — the deploy must fail fast instead. The stale pin is
-    // modeled by setUp's etched STAKER constant.
+    // modeled by setUp's STAKER constant.
     function testDeployOmnichainMemecoinStakerRevertsWhenPinMismatchesCreate3Address() external {
         OutrunDeployer realDeployer = new OutrunDeployer(address(script));
         script.setOutrunDeployerForTest(address(realDeployer));
@@ -2074,18 +2173,18 @@ contract MemeverseScriptTest is Test {
         assertEq(deployer.lastCreationCode(), bytes(""));
     }
 
-    // Endpoint capability check: readiness must reject an endpoint address with no code.
-    // The endpoint identity readbacks (STAKER/YIELD_DISPATCHER_ENDPOINT_NOT_READY) compare against
-    // the same endpoints[chainid] the deploy functions bake, so a wrong env value passes them; the
-    // capability probe catches it. The readbacks run before the probe, so realign staker/dispatcher
-    // localEndpoint to the new endpoint value to isolate the ENDPOINT_CODE_NOT_READY revert.
+    // Endpoint capability check: readiness must reject a codeless endpoint. There is no separate
+    // endpoint code check; the composeQueue probe catches it on the empty return. The endpoint
+    // identity readbacks (STAKER/YIELD_DISPATCHER_ENDPOINT_NOT_READY) compare against the same
+    // endpoints[chainid] the deploy functions bake, so a wrong env value passes them; realign
+    // staker/dispatcher localEndpoint to the new endpoint value to isolate the probe revert.
     function testReadinessRevertsWhenEndpointHasNoCode() external {
         address badEndpoint = address(0xDEAD);
         script.setEndpointForTest(uint32(block.chainid), badEndpoint);
         vm.mockCall(STAKER, abi.encodeWithSignature("localEndpoint()"), abi.encode(badEndpoint));
         yieldDispatcher.setLocalEndpoint(badEndpoint);
 
-        vm.expectRevert("ENDPOINT_CODE_NOT_READY");
+        vm.expectRevert("ENDPOINT_COMPOSE_QUEUE_NOT_READY");
         script.requireDeploymentReady(address(0), address(0));
     }
 
@@ -2111,44 +2210,54 @@ contract MemeverseScriptTest is Test {
         script.requireDeploymentReady(address(0), address(0));
     }
 
+    function _setOnboardEnv(address center, address router, address hook, address endpointRegistry) private {
+        vm.setEnv("OWNER", vm.toString(address(script)));
+        vm.setEnv("UUSD", vm.toString(UUSD));
+        vm.setEnv("UETH", vm.toString(UETH));
+        vm.setEnv("MEMEVERSE_LAUNCHER", vm.toString(address(launcher)));
+        vm.setEnv("MEMEVERSE_REGISTRAR", vm.toString(address(registrar)));
+        vm.setEnv("MEMEVERSE_PROXY_DEPLOYER", vm.toString(address(proxyDeployer)));
+        vm.setEnv("MEMEVERSE_YIELD_DISPATCHER", vm.toString(address(yieldDispatcher)));
+        vm.setEnv("LZ_ENDPOINT_REGISTRY", vm.toString(endpointRegistry));
+        vm.setEnv("OMNICHAIN_MEMECOIN_STAKER", vm.toString(STAKER));
+        vm.setEnv("MEMECOIN_IMPLEMENTATION", vm.toString(MEMECOIN_IMPL));
+        vm.setEnv("POL_IMPLEMENTATION", vm.toString(POL_IMPL));
+        vm.setEnv("MEMECOIN_VAULT_IMPLEMENTATION", vm.toString(VAULT_IMPL));
+        vm.setEnv("MEMECOIN_GOVERNOR_IMPLEMENTATION", vm.toString(GOVERNOR_IMPL));
+        vm.setEnv("CYCLE_INCENTIVIZER_IMPLEMENTATION", vm.toString(INCENTIVIZER_IMPL));
+        vm.setEnv("MEMEVERSE_OMNICHAIN_INTEROPERATION", vm.toString(address(interoperation)));
+        vm.setEnv("POLEND", vm.toString(address(polend)));
+        vm.setEnv("POLSPLITTER", vm.toString(address(splitter)));
+        vm.setEnv("MEMEVERSE_SWAP_ROUTER", vm.toString(router));
+        vm.setEnv("MEMEVERSE_UNISWAP_HOOK", vm.toString(hook));
+        vm.setEnv("MEMEVERSE_REGISTRATION_CENTER", vm.toString(center));
+        vm.setEnv("EXPECTED_DAY", "86400");
+    }
+
     function _configureReadySwap() internal returns (address readyRouter, address readyHook) {
         readyHook = address(uint160(0x28cc));
         MockScriptRouter router = new MockScriptRouter(readyHook, address(lens), MOCK_POOL_MANAGER);
-        MockScriptHook hookImpl = new MockScriptHook(address(launcher), address(router));
-        vm.etch(readyHook, address(hookImpl).code);
         vm.mockCall(readyHook, abi.encodeWithSignature("launcher()"), abi.encode(address(launcher)));
         vm.mockCall(readyHook, abi.encodeWithSignature("poolInitializer()"), abi.encode(address(router)));
         _mockFacetsOnHook(readyHook);
+        _mockReferralBindingOnHook(readyHook);
         launcher.setMemeverseSwapRouter(address(router));
         launcher.setMemeverseUniswapHook(readyHook);
-
-        // Readiness requires code at every launch/settlement/view/liquidity sibling before opening.
-        // The three setUp-wired slots are re-pointed at the shared constants; launchImpl keeps a
-        // dedicated address so this helper mirrors the deploy flow's fresh sibling wiring.
-        address launchImplAddr = address(uint160(0x5001));
-        bytes memory siblingCode = address(hookImpl).code;
-        vm.etch(launchImplAddr, siblingCode);
-        vm.etch(SIBLING_SETTLEMENT_IMPL, siblingCode);
-        vm.etch(SIBLING_FEE_PREVIEW_READER, siblingCode);
-        vm.etch(SIBLING_LIQUIDITY_IMPL, siblingCode);
-        launcher.setLaunchImpl(launchImplAddr);
-        launcher.setSettlementImpl(SIBLING_SETTLEMENT_IMPL);
-        launcher.setFeePreviewReader(SIBLING_FEE_PREVIEW_READER);
-        launcher.setLiquidityImpl(SIBLING_LIQUIDITY_IMPL);
         return (address(router), readyHook);
     }
 
+    function _mockReferralBindingOnHook(address readyHook) internal {
+        vm.mockCall(readyHook, abi.encodeWithSignature("referralRegistry()"), abi.encode(READY_REFERRAL_REGISTRY));
+        vm.mockCall(READY_REFERRAL_REGISTRY, abi.encodeWithSignature("hook()"), abi.encode(readyHook));
+    }
+
     function _mockFacetsOnHook(address readyHook) internal {
-        // vm.etch does not copy storage, so mock each getter individually.
+        // Mock every hook and facet getter individually; readiness probes them with low-level staticcalls.
         vm.mockCall(readyHook, abi.encodeWithSignature("swapFacet()"), abi.encode(READY_SWAP_FACET));
         vm.mockCall(readyHook, abi.encodeWithSignature("dynamicFeeFacet()"), abi.encode(READY_DYNAMIC_FEE_FACET));
         vm.mockCall(readyHook, abi.encodeWithSignature("settlementFacet()"), abi.encode(READY_SETTLEMENT_FACET));
         vm.mockCall(readyHook, abi.encodeWithSignature("poolManager()"), abi.encode(MOCK_POOL_MANAGER));
-        // Each facet must have code and report the hook's PoolManager (mirrors _requireFacetPoolManager).
-        bytes memory facetCode = address(this).code;
-        vm.etch(READY_SWAP_FACET, facetCode);
-        vm.etch(READY_DYNAMIC_FEE_FACET, facetCode);
-        vm.etch(READY_SETTLEMENT_FACET, facetCode);
+        // Mock each facet's poolManager() probe to report the hook's PoolManager (mirrors readiness).
         vm.mockCall(READY_SWAP_FACET, abi.encodeWithSignature("poolManager()"), abi.encode(MOCK_POOL_MANAGER));
         vm.mockCall(READY_DYNAMIC_FEE_FACET, abi.encodeWithSignature("poolManager()"), abi.encode(MOCK_POOL_MANAGER));
         vm.mockCall(READY_SETTLEMENT_FACET, abi.encodeWithSignature("poolManager()"), abi.encode(MOCK_POOL_MANAGER));

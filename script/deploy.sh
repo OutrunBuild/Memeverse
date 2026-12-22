@@ -6,6 +6,7 @@
 #   chain: bsc_testnet | sepolia | base_sepolia | arbitrum_sepolia
 #   batch: predict core launcher splitter governor impls infra center hook
 #          poolmanager swaprouter open bootstrap   (MemeverseScript / DeployMemeverseHookProxy)
+#          referral referralwire                  (DeployReferralRegistry)
 #
 # The optimizer tier is derived from the batch and applied via the matching
 # [profile.t<N>] in foundry.toml (FOUNDRY_PROFILE) — deploy, post-hoc rebuild and
@@ -17,7 +18,7 @@ script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 repo_root="$(cd -- "$script_dir/.." && pwd)"
 
 if [ $# -lt 2 ]; then
-    echo "usage: $0 <bsc_testnet|sepolia|base_sepolia|arbitrum_sepolia> <predict|core|launcher|splitter|governor|impls|infra|center|hook|poolmanager|swaprouter|open|bootstrap|lzsmoke> [extra forge args...]" >&2
+    echo "usage: $0 <bsc_testnet|sepolia|base_sepolia|arbitrum_sepolia> <predict|core|launcher|splitter|governor|impls|infra|center|hook|poolmanager|swaprouter|open|bootstrap|referral|referralwire|lzsmoke> [extra forge args...]" >&2
     exit 1
 fi
 chain="$1"; batch="$2"; shift 2
@@ -25,16 +26,20 @@ chain="$1"; batch="$2"; shift 2
 case "$batch" in
     governor) optimizer_runs=500 ;;      # governor impl exceeds EIP-170 at 5000+
     hook)     optimizer_runs=10000 ;;    # hook stack (six contracts in DeployMemeverseHookProxy)
+    referral|referralwire) optimizer_runs=10000 ;; # referral Registry (DeployReferralRegistry); same tier as the hook batch
     splitter) optimizer_runs=15000 ;;
     launcher) optimizer_runs=25000 ;;
     predict|core|impls|infra|center|poolmanager|swaprouter|open|bootstrap|lzsmoke) optimizer_runs=100000 ;;
     *) echo "unknown batch: $batch" >&2; exit 1 ;;
 esac
-# The hook batch runs its own script; every other batch shares MemeverseScript (dispatched via
-# the BATCH env var)
+# The hook, lzsmoke, referral and referralwire batches run their own scripts; every other batch
+# shares MemeverseScript (dispatched via the BATCH env var)
 script_fqn="script/MemeverseScript.s.sol:MemeverseScript"
 if [ "$batch" = "hook" ]; then script_fqn="script/DeployMemeverseHookProxy.s.sol:DeployMemeverseHookProxy"; fi
 if [ "$batch" = "lzsmoke" ]; then script_fqn="script/LzCreditSmoke.s.sol:LzCreditSmoke"; fi
+if [ "$batch" = "referral" ] || [ "$batch" = "referralwire" ]; then
+    script_fqn="script/DeployReferralRegistry.s.sol:DeployReferralRegistry"
+fi
 profile="t$optimizer_runs"
 
 case "$chain" in
@@ -153,7 +158,7 @@ fi
 # library predeploy and startBroadcast(deployer) (same address) broadcastable. (Harmless for
 # the hook script, kept for one uniform invocation.)
 forge_batch_rc=0
-FOUNDRY_PROFILE="$profile" forge script "$script_fqn" --rpc-url "$chain" \
+FOUNDRY_PROFILE="$profile" bash "$repo_root/script/harness/forge-serialize.sh" script "$script_fqn" --rpc-url "$chain" \
     --private-key "$PRIVATE_KEY" \
     "${chain_flags[@]}" \
     "${broadcast_flags[@]}" \

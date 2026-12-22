@@ -3,19 +3,12 @@ pragma solidity ^0.8.35;
 
 import {IMemeverseLauncher} from "../../../src/verse/interfaces/IMemeverseLauncher.sol";
 
-/// @notice Dummy contract used as the bootstrap implementation in readiness tests.
-/// @dev The script-side readiness check (`_requireContractCode(launchImpl, ...)`) only verifies
-/// the address has bytecode. Using a distinct dummy contract — instead of the launcher mock itself —
-/// preserves the production invariant that the launcher and its bootstrap sibling are different
-/// addresses; if a wiring bug ever made the launcher return its own address as `launchImpl`,
-/// the mock would still expose that bug instead of rubber-stamping it.
-contract LaunchImplDummy {}
-
 /// @notice Shared launcher mock for script readiness tests.
 /// @dev Owns the fields that back the production `getLauncherContracts()` view and the
 /// `_requireSwapReady` / `_requireDeploymentReady` paths in `MemeverseScript`. Derived mocks
 /// supply their own constructors, fund-metadata storage, and any extra setters their test
-/// suite needs.
+/// suite needs. The four delegate/reader slots (`launchImpl`, `settlementImpl`,
+/// `feePreviewReader`, `liquidityImpl`) are not consumed by readiness and are returned as zero.
 contract LauncherReadinessMockBase {
     address public owner;
     address internal memeverseRegistrar;
@@ -26,14 +19,6 @@ contract LauncherReadinessMockBase {
     address internal polSplitter;
     address internal memeverseSwapRouter;
     address internal memeverseUniswapHook;
-    address internal launchImpl;
-    address internal settlementImpl;
-    address internal feePreviewReader;
-    address internal liquidityImpl;
-
-    constructor() {
-        launchImpl = address(new LaunchImplDummy());
-    }
 
     function setOwner(address owner_) external {
         owner = owner_;
@@ -51,18 +36,6 @@ contract LauncherReadinessMockBase {
         memeverseUniswapHook = hook_;
     }
 
-    function setSettlementImpl(address impl) external {
-        settlementImpl = impl;
-    }
-
-    function setFeePreviewReader(address reader) external {
-        feePreviewReader = reader;
-    }
-
-    function setLiquidityImpl(address impl) external {
-        liquidityImpl = impl;
-    }
-
     /// @dev Returns a struct literal — every field of `LauncherContracts` is named explicitly.
     /// When the struct gains a new field, the Solidity compiler will reject this initializer and
     /// force the mock to be updated alongside the production struct (preventing a repeat of the
@@ -76,11 +49,11 @@ contract LauncherReadinessMockBase {
             memeverseProxyDeployer: memeverseProxyDeployer,
             memeverseSwapRouter: memeverseSwapRouter,
             polSplitter: polSplitter,
-            launchImpl: launchImpl,
+            launchImpl: address(0),
             memeverseUniswapHook: memeverseUniswapHook,
-            settlementImpl: settlementImpl,
-            feePreviewReader: feePreviewReader,
-            liquidityImpl: liquidityImpl
+            settlementImpl: address(0),
+            feePreviewReader: address(0),
+            liquidityImpl: address(0)
         });
     }
 

@@ -17,6 +17,21 @@ import {LauncherReadinessMockBase} from "../mocks/verse/LauncherReadinessMockBas
 import {IOutrunDeployer} from "../../script/deployment/interfaces/IOutrunDeployer.sol";
 import {MemeverseScript} from "../../script/MemeverseScript.s.sol";
 
+/// @notice The ten addresses a launcher deployment run needs, grouped so the harness setters take one
+///         stack word instead of ten (the deployment optimizer profile hits stack-too-deep otherwise).
+struct LauncherDeploymentConfig {
+    address localEndpoint;
+    address memeverseRegistrar;
+    address memeverseProxyDeployer;
+    address yieldDispatcher;
+    address lzEndpointRegistry;
+    address polend;
+    address polSplitter;
+    address outrunDeployer;
+    address ueth;
+    address uusd;
+}
+
 contract MockScriptOutrunDeployer is IOutrunDeployer {
     address public lastDeployed;
     address public lastDeployCaller;
@@ -65,10 +80,6 @@ contract MockReadinessLauncher is LauncherReadinessMockBase {
 
     function fundMetaDatas(address uAsset) external view returns (uint256, uint256) {
         return (minTotalFunds[uAsset], fundBasedAmounts[uAsset]);
-    }
-
-    function setLaunchImpl(address impl) external {
-        launchImpl = impl;
     }
 }
 
@@ -137,22 +148,16 @@ contract MockReadinessYieldDispatcher {
 contract MockReadinessPOLend {
     address public launcher;
     address public splitter;
-    address public creditFactory;
     mapping(address uAsset => uint128 maxReserve) internal maxReserves;
 
     constructor(address launcher_, address splitter_) {
         launcher = launcher_;
         splitter = splitter_;
-        creditFactory = address(this);
     }
 
     function setDependencies(address launcher_, address splitter_) external {
         launcher = launcher_;
         splitter = splitter_;
-    }
-
-    function setCreditFactory(address creditFactory_) external {
-        creditFactory = creditFactory_;
     }
 
     function setReserve(address uAsset, uint128 maxReserve) external {
@@ -205,58 +210,32 @@ contract MockReadinessHook {
     address public poolManager;
 }
 
-contract TestableMemeverseScript is MemeverseScript {
-    function configureLauncherDeployment(
-        address localEndpoint_,
-        address memeverseRegistrar_,
-        address memeverseProxyDeployer_,
-        address yieldDispatcher_,
-        address lzEndpointRegistry_,
-        address polend_,
-        address polSplitter_,
-        address outrunDeployer_,
-        address ueth_,
-        address uusd_
-    ) external {
-        configureLauncherDeploymentWithOwner(
-            address(this),
-            localEndpoint_,
-            memeverseRegistrar_,
-            memeverseProxyDeployer_,
-            yieldDispatcher_,
-            lzEndpointRegistry_,
-            polend_,
-            polSplitter_,
-            outrunDeployer_,
-            ueth_,
-            uusd_
-        );
+/// @notice Shared harness base applying the launcher deployment configuration for both test harnesses.
+abstract contract MemeverseScriptHarnessBase is MemeverseScript {
+    function _applyLauncherDeploymentConfig(address initialOwner_, LauncherDeploymentConfig memory config) internal {
+        owner = initialOwner_;
+        MEMEVERSE_REGISTRAR = config.memeverseRegistrar;
+        MEMEVERSE_PROXY_DEPLOYER = config.memeverseProxyDeployer;
+        MEMEVERSE_YIELD_DISPATCHER = config.yieldDispatcher;
+        LZ_ENDPOINT_REGISTRY = config.lzEndpointRegistry;
+        POLEND = config.polend;
+        POLSPLITTER = config.polSplitter;
+        OUTRUN_DEPLOYER = config.outrunDeployer;
+        UETH = config.ueth;
+        UUSD = config.uusd;
+        endpoints[uint32(block.chainid)] = config.localEndpoint;
+    }
+}
+
+contract TestableMemeverseScript is MemeverseScriptHarnessBase {
+    function configureLauncherDeployment(LauncherDeploymentConfig memory config) external {
+        configureLauncherDeploymentWithOwner(address(this), config);
     }
 
-    function configureLauncherDeploymentWithOwner(
-        address initialOwner_,
-        address localEndpoint_,
-        address memeverseRegistrar_,
-        address memeverseProxyDeployer_,
-        address yieldDispatcher_,
-        address lzEndpointRegistry_,
-        address polend_,
-        address polSplitter_,
-        address outrunDeployer_,
-        address ueth_,
-        address uusd_
-    ) public {
-        owner = initialOwner_;
-        MEMEVERSE_REGISTRAR = memeverseRegistrar_;
-        MEMEVERSE_PROXY_DEPLOYER = memeverseProxyDeployer_;
-        MEMEVERSE_YIELD_DISPATCHER = yieldDispatcher_;
-        LZ_ENDPOINT_REGISTRY = lzEndpointRegistry_;
-        POLEND = polend_;
-        POLSPLITTER = polSplitter_;
-        OUTRUN_DEPLOYER = outrunDeployer_;
-        UETH = ueth_;
-        UUSD = uusd_;
-        endpoints[uint32(block.chainid)] = localEndpoint_;
+    function configureLauncherDeploymentWithOwner(address initialOwner_, LauncherDeploymentConfig memory config)
+        public
+    {
+        _applyLauncherDeploymentConfig(initialOwner_, config);
     }
 
     function deployMemeverseLauncherHarness(uint256 nonce) external {
@@ -323,31 +302,11 @@ contract TestableMemeverseScript is MemeverseScript {
 ///         no-op (no `vm.startPrank(initialOwner)`). This mirrors how the script actually runs under
 ///         `forge script --broadcast`, where no prank rescues onlyOwner calls. Used by regression
 ///         tests that must exercise the real deployer != owner deployment path.
-contract ProductionFaithfulMemeverseScript is MemeverseScript {
-    function configureLauncherDeploymentWithOwner(
-        address initialOwner_,
-        address localEndpoint_,
-        address memeverseRegistrar_,
-        address memeverseProxyDeployer_,
-        address yieldDispatcher_,
-        address lzEndpointRegistry_,
-        address polend_,
-        address polSplitter_,
-        address outrunDeployer_,
-        address ueth_,
-        address uusd_
-    ) external {
-        owner = initialOwner_;
-        MEMEVERSE_REGISTRAR = memeverseRegistrar_;
-        MEMEVERSE_PROXY_DEPLOYER = memeverseProxyDeployer_;
-        MEMEVERSE_YIELD_DISPATCHER = yieldDispatcher_;
-        LZ_ENDPOINT_REGISTRY = lzEndpointRegistry_;
-        POLEND = polend_;
-        POLSPLITTER = polSplitter_;
-        OUTRUN_DEPLOYER = outrunDeployer_;
-        UETH = ueth_;
-        UUSD = uusd_;
-        endpoints[uint32(block.chainid)] = localEndpoint_;
+contract ProductionFaithfulMemeverseScript is MemeverseScriptHarnessBase {
+    function configureLauncherDeploymentWithOwner(address initialOwner_, LauncherDeploymentConfig memory config)
+        external
+    {
+        _applyLauncherDeploymentConfig(initialOwner_, config);
     }
 
     function deployMemeverseLauncherHarness(uint256 nonce) external {
@@ -383,16 +342,18 @@ contract MemeverseScriptLauncherDeploymentTest is Test {
         productionHarness = new ProductionFaithfulMemeverseScript();
         outrunDeployer = new MockScriptOutrunDeployer();
         scriptHarness.configureLauncherDeployment(
-            LOCAL_ENDPOINT,
-            REGISTRAR,
-            PROXY_DEPLOYER,
-            YIELD_DISPATCHER,
-            LZ_ENDPOINT_REGISTRY,
-            POLEND,
-            POLSPLITTER,
-            address(outrunDeployer),
-            UETH,
-            UUSD
+            LauncherDeploymentConfig({
+                localEndpoint: LOCAL_ENDPOINT,
+                memeverseRegistrar: REGISTRAR,
+                memeverseProxyDeployer: PROXY_DEPLOYER,
+                yieldDispatcher: YIELD_DISPATCHER,
+                lzEndpointRegistry: LZ_ENDPOINT_REGISTRY,
+                polend: POLEND,
+                polSplitter: POLSPLITTER,
+                outrunDeployer: address(outrunDeployer),
+                ueth: UETH,
+                uusd: UUSD
+            })
         );
     }
 
@@ -457,16 +418,18 @@ contract MemeverseScriptLauncherDeploymentTest is Test {
         bytes32 polSplitterSalt = keccak256(abi.encodePacked("POLSplitter", nonce));
         scriptHarness.configureLauncherDeploymentWithOwner(
             initialOwner,
-            LOCAL_ENDPOINT,
-            REGISTRAR,
-            PROXY_DEPLOYER,
-            YIELD_DISPATCHER,
-            LZ_ENDPOINT_REGISTRY,
-            POLEND,
-            POLSPLITTER,
-            address(outrunDeployer),
-            UETH,
-            UUSD
+            LauncherDeploymentConfig({
+                localEndpoint: LOCAL_ENDPOINT,
+                memeverseRegistrar: REGISTRAR,
+                memeverseProxyDeployer: PROXY_DEPLOYER,
+                yieldDispatcher: YIELD_DISPATCHER,
+                lzEndpointRegistry: LZ_ENDPOINT_REGISTRY,
+                polend: POLEND,
+                polSplitter: POLSPLITTER,
+                outrunDeployer: address(outrunDeployer),
+                ueth: UETH,
+                uusd: UUSD
+            })
         );
 
         address predictedProxy = outrunDeployer.getDeployed(deployCaller, launcherSalt);
@@ -502,16 +465,18 @@ contract MemeverseScriptLauncherDeploymentTest is Test {
         bytes32 launcherSalt = keccak256(abi.encodePacked("MemeverseLauncher", nonce));
         scriptHarness.configureLauncherDeploymentWithOwner(
             initialOwner,
-            LOCAL_ENDPOINT,
-            REGISTRAR,
-            PROXY_DEPLOYER,
-            YIELD_DISPATCHER,
-            LZ_ENDPOINT_REGISTRY,
-            POLEND,
-            POLSPLITTER,
-            address(outrunDeployer),
-            UETH,
-            UUSD
+            LauncherDeploymentConfig({
+                localEndpoint: LOCAL_ENDPOINT,
+                memeverseRegistrar: REGISTRAR,
+                memeverseProxyDeployer: PROXY_DEPLOYER,
+                yieldDispatcher: YIELD_DISPATCHER,
+                lzEndpointRegistry: LZ_ENDPOINT_REGISTRY,
+                polend: POLEND,
+                polSplitter: POLSPLITTER,
+                outrunDeployer: address(outrunDeployer),
+                ueth: UETH,
+                uusd: UUSD
+            })
         );
 
         scriptHarness.deployMemeverseLauncherHarness(nonce);
@@ -561,16 +526,18 @@ contract MemeverseScriptLauncherDeploymentTest is Test {
         // deployer (= productionHarness address) != owner; the harness does not prank the owner.
         productionHarness.configureLauncherDeploymentWithOwner(
             initialOwner,
-            LOCAL_ENDPOINT,
-            REGISTRAR,
-            PROXY_DEPLOYER,
-            YIELD_DISPATCHER,
-            LZ_ENDPOINT_REGISTRY,
-            POLEND,
-            POLSPLITTER,
-            address(outrunDeployer),
-            UETH,
-            UUSD
+            LauncherDeploymentConfig({
+                localEndpoint: LOCAL_ENDPOINT,
+                memeverseRegistrar: REGISTRAR,
+                memeverseProxyDeployer: PROXY_DEPLOYER,
+                yieldDispatcher: YIELD_DISPATCHER,
+                lzEndpointRegistry: LZ_ENDPOINT_REGISTRY,
+                polend: POLEND,
+                polSplitter: POLSPLITTER,
+                outrunDeployer: address(outrunDeployer),
+                ueth: UETH,
+                uusd: UUSD
+            })
         );
 
         // Bootstrap wiring is deferred to the owner; the deploy completes.
@@ -583,16 +550,18 @@ contract MemeverseScriptLauncherDeploymentTest is Test {
 
     function testDeployMemeverseLauncherRevertsWhenUethUnset() external {
         scriptHarness.configureLauncherDeployment(
-            LOCAL_ENDPOINT,
-            REGISTRAR,
-            PROXY_DEPLOYER,
-            YIELD_DISPATCHER,
-            LZ_ENDPOINT_REGISTRY,
-            POLEND,
-            POLSPLITTER,
-            address(outrunDeployer),
-            address(0),
-            UUSD
+            LauncherDeploymentConfig({
+                localEndpoint: LOCAL_ENDPOINT,
+                memeverseRegistrar: REGISTRAR,
+                memeverseProxyDeployer: PROXY_DEPLOYER,
+                yieldDispatcher: YIELD_DISPATCHER,
+                lzEndpointRegistry: LZ_ENDPOINT_REGISTRY,
+                polend: POLEND,
+                polSplitter: POLSPLITTER,
+                outrunDeployer: address(outrunDeployer),
+                ueth: address(0),
+                uusd: UUSD
+            })
         );
 
         vm.expectRevert("ZERO_UETH");
@@ -601,16 +570,18 @@ contract MemeverseScriptLauncherDeploymentTest is Test {
 
     function testDeployMemeverseLauncherRevertsWhenUusdUnset() external {
         scriptHarness.configureLauncherDeployment(
-            LOCAL_ENDPOINT,
-            REGISTRAR,
-            PROXY_DEPLOYER,
-            YIELD_DISPATCHER,
-            LZ_ENDPOINT_REGISTRY,
-            POLEND,
-            POLSPLITTER,
-            address(outrunDeployer),
-            UETH,
-            address(0)
+            LauncherDeploymentConfig({
+                localEndpoint: LOCAL_ENDPOINT,
+                memeverseRegistrar: REGISTRAR,
+                memeverseProxyDeployer: PROXY_DEPLOYER,
+                yieldDispatcher: YIELD_DISPATCHER,
+                lzEndpointRegistry: LZ_ENDPOINT_REGISTRY,
+                polend: POLEND,
+                polSplitter: POLSPLITTER,
+                outrunDeployer: address(outrunDeployer),
+                ueth: UETH,
+                uusd: address(0)
+            })
         );
 
         vm.expectRevert("ZERO_UUSD");
@@ -619,16 +590,18 @@ contract MemeverseScriptLauncherDeploymentTest is Test {
 
     function testDeployMemeverseLauncherRevertsWhenLzEndpointRegistryUnset() external {
         scriptHarness.configureLauncherDeployment(
-            LOCAL_ENDPOINT,
-            REGISTRAR,
-            PROXY_DEPLOYER,
-            YIELD_DISPATCHER,
-            address(0),
-            POLEND,
-            POLSPLITTER,
-            address(outrunDeployer),
-            UETH,
-            UUSD
+            LauncherDeploymentConfig({
+                localEndpoint: LOCAL_ENDPOINT,
+                memeverseRegistrar: REGISTRAR,
+                memeverseProxyDeployer: PROXY_DEPLOYER,
+                yieldDispatcher: YIELD_DISPATCHER,
+                lzEndpointRegistry: address(0),
+                polend: POLEND,
+                polSplitter: POLSPLITTER,
+                outrunDeployer: address(outrunDeployer),
+                ueth: UETH,
+                uusd: UUSD
+            })
         );
 
         vm.expectRevert("ZERO_LZ_ENDPOINT_REGISTRY");
@@ -643,16 +616,18 @@ contract MemeverseScriptLauncherDeploymentTest is Test {
 
         // Config POLEND is zero — deployer ignores it and computes from CREATE3.
         scriptHarness.configureLauncherDeployment(
-            LOCAL_ENDPOINT,
-            REGISTRAR,
-            PROXY_DEPLOYER,
-            YIELD_DISPATCHER,
-            LZ_ENDPOINT_REGISTRY,
-            address(0),
-            POLSPLITTER,
-            address(outrunDeployer),
-            UETH,
-            UUSD
+            LauncherDeploymentConfig({
+                localEndpoint: LOCAL_ENDPOINT,
+                memeverseRegistrar: REGISTRAR,
+                memeverseProxyDeployer: PROXY_DEPLOYER,
+                yieldDispatcher: YIELD_DISPATCHER,
+                lzEndpointRegistry: LZ_ENDPOINT_REGISTRY,
+                polend: address(0),
+                polSplitter: POLSPLITTER,
+                outrunDeployer: address(outrunDeployer),
+                ueth: UETH,
+                uusd: UUSD
+            })
         );
         scriptHarness.deployMemeverseLauncherHarness(nonce);
 
@@ -669,16 +644,18 @@ contract MemeverseScriptLauncherDeploymentTest is Test {
 
         // Config POLSPLITTER is zero — deployer ignores it and computes from CREATE3.
         scriptHarness.configureLauncherDeployment(
-            LOCAL_ENDPOINT,
-            REGISTRAR,
-            PROXY_DEPLOYER,
-            YIELD_DISPATCHER,
-            LZ_ENDPOINT_REGISTRY,
-            POLEND,
-            address(0),
-            address(outrunDeployer),
-            UETH,
-            UUSD
+            LauncherDeploymentConfig({
+                localEndpoint: LOCAL_ENDPOINT,
+                memeverseRegistrar: REGISTRAR,
+                memeverseProxyDeployer: PROXY_DEPLOYER,
+                yieldDispatcher: YIELD_DISPATCHER,
+                lzEndpointRegistry: LZ_ENDPOINT_REGISTRY,
+                polend: POLEND,
+                polSplitter: address(0),
+                outrunDeployer: address(outrunDeployer),
+                ueth: UETH,
+                uusd: UUSD
+            })
         );
         scriptHarness.deployMemeverseLauncherHarness(nonce);
 
@@ -718,49 +695,6 @@ contract MemeverseScriptLauncherDeploymentTest is Test {
         _configureReadyDependencies(address(0), address(0), address(0), address(0xDEAD));
 
         vm.expectRevert("YIELD_DISPATCHER_LAUNCHER_NOT_READY");
-        scriptHarness.requireDeploymentReadyHarness(readySwapRouter, readySwapHook);
-    }
-
-    function testRequireDeploymentReadyRevertsWhenSettlementImplNotSet() external {
-        // Readiness must reject opening when the settlement delegatecall sibling has no code.
-        MockReadinessLauncher readyLauncher =
-            _configureReadyDependencies(address(0), address(0), address(0), address(0));
-        readyLauncher.setSettlementImpl(address(0));
-
-        vm.expectRevert("SETTLEMENT_IMPL_NOT_READY");
-        scriptHarness.requireDeploymentReadyHarness(readySwapRouter, readySwapHook);
-    }
-
-    // Readiness checks launchImpl before the other sibling contracts.
-    function testRequireDeploymentReadyRevertsWhenLaunchImplNotSet() external {
-        MockReadinessLauncher readyLauncher =
-            _configureReadyDependencies(address(0), address(0), address(0), address(0));
-        readyLauncher.setLaunchImpl(address(0));
-
-        vm.expectRevert("LAUNCH_IMPL_NOT_READY");
-        scriptHarness.requireDeploymentReadyHarness(readySwapRouter, readySwapHook);
-    }
-
-    // Readiness checks the independent fee preview reader after launch and settlement siblings.
-    function testRequireDeploymentReadyRevertsWhenFeePreviewReaderNotSet() external {
-        MockReadinessLauncher readyLauncher =
-            _configureReadyDependencies(address(0), address(0), address(0), address(0));
-        readyLauncher.setFeePreviewReader(address(0));
-
-        vm.expectRevert("FEE_PREVIEW_READER_NOT_READY");
-        scriptHarness.requireDeploymentReadyHarness(readySwapRouter, readySwapHook);
-    }
-
-    // readiness check: POLendUpgradeable.creditFactory() must point to a contract with code (POLEND_CREDIT_FACTORY_NOT_READY).
-    // This check runs before the reserve/sibling checks; after wiring all dependencies, blanking creditFactory
-    // should revert immediately.
-    function testRequireDeploymentReadyRevertsWhenPolendCreditFactoryHasNoCode() external {
-        MockReadinessLauncher readyLauncher =
-            _configureReadyDependencies(address(0), address(0), address(0), address(0));
-        MockReadinessPOLend polend = MockReadinessPOLend(readyLauncher.polend());
-        polend.setCreditFactory(address(0));
-
-        vm.expectRevert("POLEND_CREDIT_FACTORY_NOT_READY");
         scriptHarness.requireDeploymentReadyHarness(readySwapRouter, readySwapHook);
     }
 
@@ -807,18 +741,16 @@ contract MemeverseScriptLauncherDeploymentTest is Test {
             memecoinImpl, polImpl, vaultImpl, governorImpl, incentivizerImpl
         );
         // Readiness reads back launcher.lzEndpointRegistry and compares it with the script-side pin
-        // (set to LZ_ENDPOINT_REGISTRY by setUp's configureLauncherDeployment); keep them consistent
-        // and give the pin code (REGISTRY_CODE_NOT_READY) like the creditFactory/staker etches below.
+        // (set to LZ_ENDPOINT_REGISTRY by setUp's configureLauncherDeployment); keep them consistent.
+        // The pin's lzEndpointIdOfChain probe is mocked below.
         launcher.setLzEndpointRegistry(LZ_ENDPOINT_REGISTRY);
-        vm.etch(LZ_ENDPOINT_REGISTRY, type(MockReadinessHook).creationCode);
         // Readiness reads back dispatcher.localEndpoint() and compares it with endpoints[block.chainid]
         // (set to LOCAL_ENDPOINT by setUp's configureLauncherDeployment); keep them consistent.
         dispatcher.setLocalEndpoint(LOCAL_ENDPOINT);
-        // Endpoint capability check: _requireDeploymentReady now requires the endpoint to have code
-        // and expose the MessagingComposer composeQueue getter (ENDPOINT_CODE_NOT_READY /
-        // ENDPOINT_COMPOSE_QUEUE_NOT_READY). LOCAL_ENDPOINT (0x1001) has no code, so etch and mock
-        // the probe like the staker/creditFactory etches above (mockCall cannot fake EXTCODESIZE).
-        vm.etch(LOCAL_ENDPOINT, type(MockReadinessHook).creationCode);
+        // Endpoint capability check: _requireDeploymentReady probes the endpoint's MessagingComposer
+        // composeQueue getter (ENDPOINT_COMPOSE_QUEUE_NOT_READY); there is no separate endpoint code
+        // check — a codeless endpoint fails the probe on the empty return. LOCAL_ENDPOINT (0x1001) stays
+        // codeless and the low-level probe is mocked below to see the placeholder answer.
         vm.mockCall(
             LOCAL_ENDPOINT,
             abi.encodeWithSignature(
@@ -828,25 +760,17 @@ contract MemeverseScriptLauncherDeploymentTest is Test {
         );
         polend.setDependencies(launcherAddress, address(splitter));
         splitter.setDependencies(launcherAddress, address(polend));
-        // readiness checks POLendUpgradeable.creditFactory() points at a contract with code
-        // (POLEND_CREDIT_FACTORY_NOT_READY); wire a coded address so the check passes.
-        address creditFactoryAddr = address(uint160(0x6001));
-        vm.etch(creditFactoryAddr, type(MockReadinessHook).creationCode);
-        polend.setCreditFactory(creditFactoryAddr);
-        // Readiness requires code at OMNICHAIN_MEMECOIN_STAKER (STAKER_CODE_NOT_READY); wire a
-        // coded address like the creditFactory etch above.
+        // Readiness reads back staker.localEndpoint() (STAKER_ENDPOINT_NOT_READY) and compares it with
+        // endpoints[block.chainid] (LOCAL_ENDPOINT, kept consistent with the dispatcher above); a
+        // missing/zero staker fails the direct readback with STATICCALL_ADDRESS_FAILED. Mock the
+        // low-level localEndpoint() probe for the codeless staker.
         address stakerAddr = address(uint160(0x6005));
-        vm.etch(stakerAddr, type(MockReadinessHook).creationCode);
         scriptHarness.setOmnichainMemecoinStakerForTest(stakerAddr);
-        // Readiness reads back staker.localEndpoint() (STAKER_ENDPOINT_NOT_READY); the etched
-        // MockReadinessHook has no such getter, so mock it to match endpoints[block.chainid]
-        // (LOCAL_ENDPOINT, kept consistent with the dispatcher above).
         vm.mockCall(stakerAddr, abi.encodeWithSignature("localEndpoint()"), abi.encode(LOCAL_ENDPOINT));
-        // Readiness requires code at MEMEVERSE_OMNICHAIN_INTEROPERATION and reads its constructor-baked
-        // LZ_ENDPOINT_REGISTRY immutable back against the pin (INTEROPERATION_CODE_NOT_READY /
-        // INTEROPERATION_REGISTRY_NOT_READY); etch code and mock the getter like the staker above
-        // (mockCall cannot fake EXTCODESIZE).
-        vm.etch(MEMEVERSE_OMNICHAIN_INTEROPERATION, type(MockReadinessHook).creationCode);
+        // Readiness reads the interoperation's constructor-baked LZ_ENDPOINT_REGISTRY immutable back
+        // against the pin (INTEROPERATION_REGISTRY_NOT_READY); a zero/codeless address fails the
+        // _readAddress readback with STATICCALL_ADDRESS_FAILED. Mock the low-level getter probe like
+        // the staker above.
         vm.mockCall(
             MEMEVERSE_OMNICHAIN_INTEROPERATION,
             abi.encodeWithSignature("LZ_ENDPOINT_REGISTRY()"),
@@ -875,13 +799,12 @@ contract MemeverseScriptLauncherDeploymentTest is Test {
         MockReadinessRouter router = new MockReadinessRouter(
             address(0), address(new MemeverseUniswapHookLens(IPoolManager(poolManager))), poolManager
         );
-        MockReadinessHook hookImpl = new MockReadinessHook();
         readySwapHook = address(uint160(0x28cc));
-        vm.etch(readySwapHook, address(hookImpl).code);
         vm.mockCall(readySwapHook, abi.encodeWithSignature("launcher()"), abi.encode(launcherAddress));
         vm.mockCall(readySwapHook, abi.encodeWithSignature("poolInitializer()"), abi.encode(address(router)));
 
-        // Diamond facets must exist and share the hook's PoolManager (readiness mirrors _requireFacetPoolManager).
+        // Diamond facet poolManager() probes are mocked to the hook's PoolManager (readiness mirrors
+        // _requireFacetPoolManager).
         address swapFacet = address(uint160(0xFAB1));
         address dynamicFeeFacet = address(uint160(0xFAB2));
         address settlementFacet = address(uint160(0xFAB3));
@@ -889,33 +812,18 @@ contract MemeverseScriptLauncherDeploymentTest is Test {
         vm.mockCall(readySwapHook, abi.encodeWithSignature("dynamicFeeFacet()"), abi.encode(dynamicFeeFacet));
         vm.mockCall(readySwapHook, abi.encodeWithSignature("settlementFacet()"), abi.encode(settlementFacet));
         vm.mockCall(readySwapHook, abi.encodeWithSignature("poolManager()"), abi.encode(poolManager));
-        bytes memory facetCode = type(MockReadinessHook).creationCode;
-        vm.etch(swapFacet, facetCode);
-        vm.etch(dynamicFeeFacet, facetCode);
-        vm.etch(settlementFacet, facetCode);
         vm.mockCall(swapFacet, abi.encodeWithSignature("poolManager()"), abi.encode(poolManager));
         vm.mockCall(dynamicFeeFacet, abi.encodeWithSignature("poolManager()"), abi.encode(poolManager));
         vm.mockCall(settlementFacet, abi.encodeWithSignature("poolManager()"), abi.encode(poolManager));
+
+        address referralRegistry = address(uint160(0x9001));
+        vm.mockCall(readySwapHook, abi.encodeWithSignature("referralRegistry()"), abi.encode(referralRegistry));
+        vm.mockCall(referralRegistry, abi.encodeWithSignature("hook()"), abi.encode(readySwapHook));
 
         router.setHook(readySwapHook);
         readySwapRouter = address(router);
         launcher.setMemeverseSwapRouter(readySwapRouter);
         launcher.setMemeverseUniswapHook(readySwapHook);
-
-        // Readiness requires code at every launch/settlement/view/liquidity sibling before opening.
-        address launchImplAddr = address(uint160(0x5001));
-        address settlementImplAddr = address(uint160(0x5002));
-        address feePreviewReaderAddr = address(uint160(0x5003));
-        address liquidityImplAddr = address(uint160(0x5004));
-        bytes memory siblingCode = type(MockReadinessHook).creationCode;
-        vm.etch(launchImplAddr, siblingCode);
-        vm.etch(settlementImplAddr, siblingCode);
-        vm.etch(feePreviewReaderAddr, siblingCode);
-        vm.etch(liquidityImplAddr, siblingCode);
-        launcher.setLaunchImpl(launchImplAddr);
-        launcher.setSettlementImpl(settlementImplAddr);
-        launcher.setFeePreviewReader(feePreviewReaderAddr);
-        launcher.setLiquidityImpl(liquidityImplAddr);
 
         scriptHarness.configureReadinessHarness(
             launcherAddress,

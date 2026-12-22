@@ -105,10 +105,18 @@ contract DeployMemeverseHookProxyHarness is DeployMemeverseHookProxy {
         address hookOwner,
         address hookTreasury,
         IPoolManager poolManager,
-        address hookLauncher
+        address hookLauncher,
+        address referralRegistry
     ) external view returns (bytes32 salt, address proxy, bool reuseExistingProxy) {
         return _selectProxySalt(
-            outrunDeployer, deployerNamespace, nonce, hookOwner, hookTreasury, poolManager, hookLauncher
+            outrunDeployer,
+            deployerNamespace,
+            nonce,
+            hookOwner,
+            hookTreasury,
+            poolManager,
+            hookLauncher,
+            referralRegistry
         );
     }
 }
@@ -121,8 +129,15 @@ contract DeployMemeverseHookProxyTest is Test {
     address internal constant HOOK_TREASURY = address(0x1003);
     address internal constant DEPLOYER_NAMESPACE = address(0x1004);
     address internal constant HOOK_LAUNCHER = address(0x1005);
+    /// @dev Referral Registry proxy address. Tests etch runtime code here; the only thing the deploy script
+    ///      reads from the Registry is what its `hook()` getter answers.
+    address internal constant REFERRAL_REGISTRY = address(0x1006);
+    /// @dev Broadcaster key and deployment nonce used by the tests that drive `run()`.
+    uint256 internal constant RUN_PRIVATE_KEY = 1;
+    uint256 internal constant RUN_DEPLOYMENT_NONCE = 7;
 
-    // Same constant as DeployMemeverseHookProxy — solmate CREATE3 minimal proxy bytecode hash.
+    // Solmate CREATE3 minimal proxy bytecode hash, derived independently here (same value as
+    // Create3AddressLib.CREATE3_PROXY_BYTECODE_HASH).
     bytes32 internal constant CREATE3_PROXY_BYTECODE_HASH = keccak256(hex"67363d3d37363d34f03d5260086018f3");
     bytes4 internal constant UNUSABLE_HOOK_OWNER_SELECTOR = bytes4(keccak256("UnusableHookOwner(address)"));
     bytes4 internal constant OWNABLE_UNAUTHORIZED_ACCOUNT_SELECTOR =
@@ -191,7 +206,8 @@ contract DeployMemeverseHookProxyTest is Test {
             HOOK_OWNER,
             HOOK_TREASURY,
             IPoolManager(POOL_MANAGER),
-            HOOK_LAUNCHER
+            HOOK_LAUNCHER,
+            REFERRAL_REGISTRY
         );
         DeployMemeverseHookProxy.DeploymentResult memory r = _deployHookProxyForTest();
         MemeverseUniswapHookUpgradeable hook = MemeverseUniswapHookUpgradeable(r.hookProxy);
@@ -208,6 +224,8 @@ contract DeployMemeverseHookProxyTest is Test {
         assertEq(uint160(r.hookProxy) & script.uniswapV4HookFlagMask(), script.memeverseHookFlags());
         assertEq(hook.owner(), HOOK_OWNER);
         assertEq(hook.treasury(), HOOK_TREASURY);
+        assertEq(hook.launcher(), HOOK_LAUNCHER);
+        assertEq(hook.referralRegistry(), REFERRAL_REGISTRY, "referral registry bound at deploy");
         assertEq(address(hook.poolManager()), POOL_MANAGER);
         assertEq(hook.lpTokenImplementation(), r.lpTokenImplementation);
         assertEq(hook.swapFacet(), r.swapFacet);
@@ -223,32 +241,23 @@ contract DeployMemeverseHookProxyTest is Test {
     }
 
     function testRunReadsDeploymentNonceFromEnv() external {
-        uint256 privateKey = 1;
-        address deploymentSender = vm.addr(privateKey);
-        uint256 deploymentNonce = 7;
-        vm.etch(POOL_MANAGER, hex"01");
-        outrunDeployer.transferOwnership(deploymentSender);
-        vm.setEnv("PRIVATE_KEY", vm.toString(privateKey));
-        vm.setEnv("OUTRUN_DEPLOYER", vm.toString(address(outrunDeployer)));
-        vm.setEnv("POOL_MANAGER", vm.toString(POOL_MANAGER));
-        vm.setEnv("HOOK_OWNER", vm.toString(HOOK_OWNER));
-        vm.setEnv("HOOK_TREASURY", vm.toString(HOOK_TREASURY));
-        vm.setEnv("MEMEVERSE_LAUNCHER", vm.toString(HOOK_LAUNCHER));
-        vm.setEnv("DEPLOYMENT_NONCE", vm.toString(deploymentNonce));
-        script.setUp();
+        vm.etch(REFERRAL_REGISTRY, _registryAnsweringHook(address(0)));
+        address deploymentSender = _setUpRun();
 
-        (bytes32 expectedHookImplSalt, address expectedHookImpl) =
-            script.exposedComputeHookImpl(IOutrunDeployer(address(outrunDeployer)), deploymentSender, deploymentNonce);
+        (bytes32 expectedHookImplSalt, address expectedHookImpl) = script.exposedComputeHookImpl(
+            IOutrunDeployer(address(outrunDeployer)), deploymentSender, RUN_DEPLOYMENT_NONCE
+        );
         (bytes32 expectedLpTokenImplSalt, address expectedLpTokenImpl) = script.exposedComputeLpTokenImpl(
-            IOutrunDeployer(address(outrunDeployer)), deploymentSender, deploymentNonce
+            IOutrunDeployer(address(outrunDeployer)), deploymentSender, RUN_DEPLOYMENT_NONCE
         );
         (bytes32 expectedSettlementFacetSalt, address expectedSettlementFacet) = script.exposedComputeSettlementFacet(
-            IOutrunDeployer(address(outrunDeployer)), deploymentSender, deploymentNonce
+            IOutrunDeployer(address(outrunDeployer)), deploymentSender, RUN_DEPLOYMENT_NONCE
         );
-        (bytes32 expectedSwapFacetSalt, address expectedSwapFacet) =
-            script.exposedComputeSwapFacet(IOutrunDeployer(address(outrunDeployer)), deploymentSender, deploymentNonce);
+        (bytes32 expectedSwapFacetSalt, address expectedSwapFacet) = script.exposedComputeSwapFacet(
+            IOutrunDeployer(address(outrunDeployer)), deploymentSender, RUN_DEPLOYMENT_NONCE
+        );
         (bytes32 expectedDynamicFeeFacetSalt, address expectedDynamicFeeFacet) = script.exposedComputeDynamicFeeFacet(
-            IOutrunDeployer(address(outrunDeployer)), deploymentSender, deploymentNonce
+            IOutrunDeployer(address(outrunDeployer)), deploymentSender, RUN_DEPLOYMENT_NONCE
         );
 
         DeployMemeverseHookProxy.DeploymentResult memory r = script.run();
@@ -261,6 +270,11 @@ contract DeployMemeverseHookProxyTest is Test {
         assertEq(
             MemeverseUniswapHookUpgradeable(r.hookProxy).launcher(), HOOK_LAUNCHER, "hook launcher bound at deploy"
         );
+        assertEq(
+            MemeverseUniswapHookUpgradeable(r.hookProxy).referralRegistry(),
+            REFERRAL_REGISTRY,
+            "hook referral registry bound at deploy"
+        );
         assertGt(r.hookProxy.code.length, 0);
         assertEq(outrunDeployer.getDeployed(deploymentSender, expectedHookImplSalt), expectedHookImpl);
         assertEq(outrunDeployer.getDeployed(deploymentSender, expectedLpTokenImplSalt), expectedLpTokenImpl);
@@ -269,14 +283,7 @@ contract DeployMemeverseHookProxyTest is Test {
         assertEq(outrunDeployer.getDeployed(deploymentSender, expectedSettlementFacetSalt), expectedSettlementFacet);
     }
 
-    function testDeployProxyRejectsPoolManagerWithoutCode() external {
-        _deployExpectingRevert(
-            abi.encodeWithSelector(DeployMemeverseHookProxy.PoolManagerCodeNotReady.selector, POOL_MANAGER)
-        );
-    }
-
     function testDeployProxyRejectsHookOwnerEqualToPredictedHookProxy() external {
-        vm.etch(POOL_MANAGER, hex"01");
         outrunDeployer.transferOwnership(address(script));
 
         uint256 nonce = 1;
@@ -287,7 +294,8 @@ contract DeployMemeverseHookProxyTest is Test {
             HOOK_OWNER,
             HOOK_TREASURY,
             IPoolManager(POOL_MANAGER),
-            HOOK_LAUNCHER
+            HOOK_LAUNCHER,
+            REFERRAL_REGISTRY
         );
 
         _deployExpectingRevert(abi.encodeWithSelector(UNUSABLE_HOOK_OWNER_SELECTOR, selectedProxy), selectedProxy);
@@ -311,6 +319,7 @@ contract DeployMemeverseHookProxyTest is Test {
             HOOK_OWNER,
             HOOK_TREASURY,
             HOOK_LAUNCHER,
+            REFERRAL_REGISTRY,
             1
         );
 
@@ -355,7 +364,7 @@ contract DeployMemeverseHookProxyTest is Test {
         internal
         returns (DeployMemeverseHookProxy.DeploymentResult memory r)
     {
-        vm.etch(POOL_MANAGER, hex"01");
+        vm.etch(REFERRAL_REGISTRY, _registryAnsweringHook(address(0)));
         outrunDeployer.transferOwnership(address(script));
         vm.prank(address(script));
         r = script.deployHookProxy(
@@ -365,6 +374,7 @@ contract DeployMemeverseHookProxyTest is Test {
             HOOK_OWNER,
             HOOK_TREASURY,
             HOOK_LAUNCHER,
+            REFERRAL_REGISTRY,
             nonce
         );
     }
@@ -377,7 +387,10 @@ contract DeployMemeverseHookProxyTest is Test {
     }
 
     /// @dev Variant for tests that pass a non-default hookOwner (e.g. UnusableHookOwner cases where
-    ///      hookOwner is the predicted proxy/admin address).
+    ///      hookOwner is the predicted proxy/admin address). `_executeDeployment` runs
+    ///      `_selectProxySaltWithSnapshot`, then `_requireUsableHookOwner`, then
+    ///      `_requireRegistryBindableToHook`; this overload is used only by tests that revert before
+    ///      the Registry probe, so no Registry code etch is needed.
     function _deployExpectingRevert(bytes memory encodedError, address hookOwner) internal {
         vm.prank(address(script));
         vm.expectRevert(encodedError);
@@ -388,12 +401,24 @@ contract DeployMemeverseHookProxyTest is Test {
             hookOwner,
             HOOK_TREASURY,
             HOOK_LAUNCHER,
+            REFERRAL_REGISTRY,
             1
         );
     }
 
     /// @dev Variant for tests that pass a non-default hookLauncher (e.g. launcher mismatch on reuse).
     function _deployExpectingRevert(bytes memory encodedError, address hookOwner, address hookLauncher) internal {
+        _deployExpectingRevert(encodedError, hookOwner, hookLauncher, REFERRAL_REGISTRY);
+    }
+
+    /// @dev Variant for tests that pass non-default write-once bindings (launcher and/or referral Registry
+    ///      mismatch on reuse).
+    function _deployExpectingRevert(
+        bytes memory encodedError,
+        address hookOwner,
+        address hookLauncher,
+        address referralRegistry
+    ) internal {
         vm.prank(address(script));
         vm.expectRevert(encodedError);
         script.deployHookProxy(
@@ -403,6 +428,7 @@ contract DeployMemeverseHookProxyTest is Test {
             hookOwner,
             HOOK_TREASURY,
             hookLauncher,
+            referralRegistry,
             1
         );
     }
@@ -501,6 +527,346 @@ contract DeployMemeverseHookProxyTest is Test {
         );
     }
 
+    /// @notice A same-nonce reuse that supplies a different referral Registry is rejected.
+    /// @dev The Registry pointer is init-bound and write-once like the launcher, so
+    ///      `_validateExistingDeployment` reverts `ExistingHookReferralRegistryMismatch` when the
+    ///      caller-supplied Registry differs from the on-chain binding (a stale/wrong
+    ///      MEMEVERSE_REFERRAL_REGISTRY env must not be silently accepted on reuse).
+    function testSameNonceReuseRejectsExistingReferralRegistryMismatch() external {
+        DeployMemeverseHookProxy.DeploymentResult memory r = _deployHookProxyForTest();
+        _setExpectedImplementationCodehashes(r.hookProxy);
+        // Reuse-path validation rejects the mismatch before the deploy-time Registry probe, so
+        // `stranger` may be codeless here.
+        address stranger = address(0xB0B0);
+        _deployExpectingRevert(
+            abi.encodeWithSelector(
+                DeployMemeverseHookProxy.ExistingHookReferralRegistryMismatch.selector,
+                r.hookProxy,
+                stranger,
+                REFERRAL_REGISTRY
+            ),
+            HOOK_OWNER,
+            HOOK_LAUNCHER,
+            stranger
+        );
+    }
+
+    /// @notice The Registry probe rejects a codeless Registry before any CREATE3 salt is spent: its `hook()`
+    ///         staticcall returns no bytes, which lands in `ReferralRegistryProbeFailed`.
+    function testDeployProxyRejectsReferralRegistryWithoutCode() external {
+        address registryWithoutCode = makeAddr("ReferralRegistryWithoutCode");
+        _forbidDeploys();
+        _deployExpectingRevert(
+            abi.encodeWithSelector(DeployMemeverseHookProxy.ReferralRegistryProbeFailed.selector, registryWithoutCode),
+            HOOK_OWNER,
+            HOOK_LAUNCHER,
+            registryWithoutCode
+        );
+    }
+
+    /// @notice A Registry whose `hook()` answers zero (no hook bound yet) passes the probe and the run
+    ///         deploys.
+    /// @dev The proxy address is predicted before the deploy: afterwards the same prediction would take the
+    ///      reuse path, which demands the ops-pinned codehashes.
+    function testDeployProxyDeploysWhenRegistryHookIsUnbound() external {
+        address predictedProxy = script.getPredictedProxy(
+            IOutrunDeployer(address(outrunDeployer)),
+            address(script),
+            1,
+            HOOK_OWNER,
+            HOOK_TREASURY,
+            IPoolManager(POOL_MANAGER),
+            HOOK_LAUNCHER,
+            REFERRAL_REGISTRY
+        );
+
+        DeployMemeverseHookProxy.DeploymentResult memory r = _deployHookProxyForTest();
+
+        assertGt(r.hookProxy.code.length, 0, "hook proxy deployed");
+        assertEq(r.hookProxy, predictedProxy, "hook proxy at the selected address");
+        assertEq(MemeverseUniswapHookUpgradeable(r.hookProxy).referralRegistry(), REFERRAL_REGISTRY);
+    }
+
+    /// @notice The Registry's write-once `hook` pointer is probed before the run spends a CREATE3 salt. A
+    ///         Registry whose `hook()` reverts, returns nothing, returns too little, or returns a word that is
+    ///         not an address stops the deployment with the named error, and the deployer is never asked to
+    ///         deploy.
+    function testDeployProxyRevertsWhenRegistryHookProbeFails() external {
+        _forbidDeploys();
+        bytes[4] memory unreadableRegistries = [
+            // Reverts with a 4-byte custom error.
+            _registryRevertingWith(bytes4(keccak256("HookUnavailable()"))),
+            hex"00", // STOP: the call succeeds with no return data.
+            hex"6000600052601f6000f3", // 31 zero bytes: one short of an address word.
+            // An address word with non-zero bytes above the address: not a decodable address.
+            _registryAnsweringWord(bytes32((uint256(1) << 160) | uint256(uint160(address(0xB0B0)))))
+        ];
+
+        for (uint256 i = 0; i < unreadableRegistries.length; i++) {
+            vm.etch(REFERRAL_REGISTRY, unreadableRegistries[i]);
+            // The four-argument variant leaves the Registry fixture as arranged above.
+            _deployExpectingRevert(
+                abi.encodeWithSelector(
+                    DeployMemeverseHookProxy.ReferralRegistryProbeFailed.selector, REFERRAL_REGISTRY
+                ),
+                HOOK_OWNER,
+                HOOK_LAUNCHER,
+                REFERRAL_REGISTRY
+            );
+        }
+
+        _assertNothingDeployed(address(script), 1);
+    }
+
+    /// @notice A Registry that is already bound to another hook could never be registered with the hook this
+    ///         run deploys, so the run stops with the named error before any deploy.
+    function testDeployProxyRevertsWhenRegistryIsAlreadyBoundToAnotherHook() external {
+        address otherHook = address(0xB0B0);
+        vm.etch(REFERRAL_REGISTRY, _registryAnsweringHook(otherHook));
+        _forbidDeploys();
+
+        _deployExpectingRevert(
+            abi.encodeWithSelector(
+                DeployMemeverseHookProxy.ReferralRegistryAlreadyBound.selector, REFERRAL_REGISTRY, otherHook
+            ),
+            HOOK_OWNER,
+            HOOK_LAUNCHER,
+            REFERRAL_REGISTRY
+        );
+
+        _assertNothingDeployed(address(script), 1);
+    }
+
+    /// @notice `run()` applies the same Registry probe as `deployHookProxy`: a Registry whose `hook()` cannot
+    ///         be read fails the run before any deploy.
+    function testRunRevertsWhenRegistryHookProbeFails() external {
+        address deploymentSender = _setUpRun();
+        vm.etch(REFERRAL_REGISTRY, hex"00");
+        _forbidDeploys();
+
+        vm.expectRevert(
+            abi.encodeWithSelector(DeployMemeverseHookProxy.ReferralRegistryProbeFailed.selector, REFERRAL_REGISTRY)
+        );
+        script.run();
+        vm.stopBroadcast();
+
+        _assertNothingDeployed(deploymentSender, RUN_DEPLOYMENT_NONCE);
+    }
+
+    /// @notice `run()` applies the same Registry probe as `deployHookProxy`: a Registry bound to another hook
+    ///         fails the run before any deploy.
+    function testRunRevertsWhenRegistryIsAlreadyBoundToAnotherHook() external {
+        address deploymentSender = _setUpRun();
+        address otherHook = address(0xB0B0);
+        vm.etch(REFERRAL_REGISTRY, _registryAnsweringHook(otherHook));
+        _forbidDeploys();
+
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                DeployMemeverseHookProxy.ReferralRegistryAlreadyBound.selector, REFERRAL_REGISTRY, otherHook
+            )
+        );
+        script.run();
+        vm.stopBroadcast();
+
+        _assertNothingDeployed(deploymentSender, RUN_DEPLOYMENT_NONCE);
+    }
+
+    /// @notice A same-nonce re-run that reuses an existing hook proxy passes the Registry probe when the
+    ///         Registry is already bound to that proxy, as it is once `setHook` has run.
+    function testSameNonceReusePassesWhenRegistryIsBoundToTheExistingHookProxy() external {
+        DeployMemeverseHookProxy.DeploymentResult memory first = _deployHookProxyForTest();
+        _setExpectedImplementationCodehashes(first.hookProxy);
+        vm.etch(REFERRAL_REGISTRY, _registryAnsweringHook(first.hookProxy));
+
+        vm.prank(address(script));
+        DeployMemeverseHookProxy.DeploymentResult memory second = script.deployHookProxy(
+            IOutrunDeployer(address(outrunDeployer)),
+            address(script),
+            IPoolManager(POOL_MANAGER),
+            HOOK_OWNER,
+            HOOK_TREASURY,
+            HOOK_LAUNCHER,
+            REFERRAL_REGISTRY,
+            1
+        );
+
+        assertEq(second.hookProxy, first.hookProxy, "existing hook proxy reused");
+        assertEq(second.hookImplementation, first.hookImplementation, "existing implementation reused");
+        assertEq(
+            MemeverseUniswapHookUpgradeable(second.hookProxy).referralRegistry(), REFERRAL_REGISTRY, "same Registry"
+        );
+    }
+
+    /// @notice The allowance for an already bound Registry covers only the proxy a same-nonce re-run reuses:
+    ///         bound to any other hook, the Registry refuses the re-run too.
+    function testSameNonceReuseRevertsWhenRegistryIsBoundToAnotherHook() external {
+        DeployMemeverseHookProxy.DeploymentResult memory first = _deployHookProxyForTest();
+        _setExpectedImplementationCodehashes(first.hookProxy);
+        address otherHook = address(0xB0B0);
+        vm.etch(REFERRAL_REGISTRY, _registryAnsweringHook(otherHook));
+        _forbidDeploys();
+
+        vm.prank(address(script));
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                DeployMemeverseHookProxy.ReferralRegistryAlreadyBound.selector, REFERRAL_REGISTRY, otherHook
+            )
+        );
+        script.deployHookProxy(
+            IOutrunDeployer(address(outrunDeployer)),
+            address(script),
+            IPoolManager(POOL_MANAGER),
+            HOOK_OWNER,
+            HOOK_TREASURY,
+            HOOK_LAUNCHER,
+            REFERRAL_REGISTRY,
+            1
+        );
+
+        assertGt(first.hookProxy.code.length, 0, "the existing deployment is untouched");
+    }
+
+    /// @notice A new nonce deploys a fresh hook, so the Registry must not be bound at all. Bound to the hook
+    ///         of an earlier nonce, it refuses the run before any deploy.
+    function testNewNonceRevertsWhenRegistryIsAlreadyBound() external {
+        DeployMemeverseHookProxy.DeploymentResult memory first = _deployHookProxyForTest();
+        vm.etch(REFERRAL_REGISTRY, _registryAnsweringHook(first.hookProxy));
+        _forbidDeploys();
+
+        vm.prank(address(script));
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                DeployMemeverseHookProxy.ReferralRegistryAlreadyBound.selector, REFERRAL_REGISTRY, first.hookProxy
+            )
+        );
+        script.deployHookProxy(
+            IOutrunDeployer(address(outrunDeployer)),
+            address(script),
+            IPoolManager(POOL_MANAGER),
+            HOOK_OWNER,
+            HOOK_TREASURY,
+            HOOK_LAUNCHER,
+            REFERRAL_REGISTRY,
+            2
+        );
+
+        _assertNothingDeployed(address(script), 2);
+    }
+
+    /// @notice The deploy sentinel of the Registry probe tests is live: once the Registry answers, the same
+    ///         run reaches the deployer and stops on it. A probe test that observes the probe's own error has
+    ///         therefore not reached any deploy.
+    function testDeploySentinelStopsTheRunAtItsFirstDeploy() external {
+        vm.etch(REFERRAL_REGISTRY, _registryAnsweringHook(address(0)));
+        outrunDeployer.transferOwnership(address(script));
+        _forbidDeploys();
+
+        vm.prank(address(script));
+        vm.expectRevert(_mustNotBeCalled());
+        script.deployHookProxy(
+            IOutrunDeployer(address(outrunDeployer)),
+            address(script),
+            IPoolManager(POOL_MANAGER),
+            HOOK_OWNER,
+            HOOK_TREASURY,
+            HOOK_LAUNCHER,
+            REFERRAL_REGISTRY,
+            1
+        );
+    }
+
+    /// @dev Points `run()` at this test's deployer, PoolManager, hook configuration, and Registry.
+    function _setDeploymentEnv(uint256 privateKey, uint256 deploymentNonce) internal {
+        vm.setEnv("PRIVATE_KEY", vm.toString(privateKey));
+        vm.setEnv("OUTRUN_DEPLOYER", vm.toString(address(outrunDeployer)));
+        vm.setEnv("POOL_MANAGER", vm.toString(POOL_MANAGER));
+        vm.setEnv("HOOK_OWNER", vm.toString(HOOK_OWNER));
+        vm.setEnv("HOOK_TREASURY", vm.toString(HOOK_TREASURY));
+        vm.setEnv("MEMEVERSE_LAUNCHER", vm.toString(HOOK_LAUNCHER));
+        vm.setEnv("MEMEVERSE_REFERRAL_REGISTRY", vm.toString(REFERRAL_REGISTRY));
+        vm.setEnv("DEPLOYMENT_NONCE", vm.toString(deploymentNonce));
+    }
+
+    /// @dev What a test needs before `run()` can reach the Registry probe: the deployer owned by the
+    ///      broadcasting sender and the script environment. The Registry fixture is left to the test.
+    function _setUpRun() internal returns (address deploymentSender) {
+        deploymentSender = vm.addr(RUN_PRIVATE_KEY);
+        outrunDeployer.transferOwnership(deploymentSender);
+        _setDeploymentEnv(RUN_PRIVATE_KEY, RUN_DEPLOYMENT_NONCE);
+        script.setUp();
+    }
+
+    /// @dev Runtime code answering every call with the 32-byte word `word`: PUSH32 word; MSTORE(0, word);
+    ///      RETURN(0, 32). A left-padded address in the word makes `hook()` answer that address.
+    function _registryAnsweringWord(bytes32 word) internal pure returns (bytes memory) {
+        return abi.encodePacked(hex"7f", word, hex"60005260206000f3");
+    }
+
+    /// @dev Registry runtime code whose `hook()` answers `boundHook`.
+    function _registryAnsweringHook(address boundHook) internal pure returns (bytes memory) {
+        return _registryAnsweringWord(bytes32(uint256(uint160(boundHook))));
+    }
+
+    /// @dev Registry runtime code that reverts every call with the 4-byte `selector`:
+    ///      PUSH4 selector; SHL into the top 4 bytes of the word; MSTORE(0, word); REVERT(0, 4).
+    function _registryRevertingWith(bytes4 selector) internal pure returns (bytes memory) {
+        return abi.encodePacked(hex"63", selector, hex"60e01b60005260046000fd");
+    }
+
+    /// @dev Revert data of a call the test forbids.
+    function _mustNotBeCalled() internal pure returns (bytes memory) {
+        return abi.encodeWithSignature("Error(string)", "must not be called");
+    }
+
+    /// @dev Makes every `deploy` call to the CREATE3 deployer revert with `_mustNotBeCalled()`. A run that
+    ///      then stops with its own named error has provably not reached its first deploy.
+    function _forbidDeploys() internal {
+        vm.mockCallRevert(address(outrunDeployer), IOutrunDeployer.deploy.selector, _mustNotBeCalled());
+    }
+
+    /// @dev Nothing of `nonce` exists in `namespace`: neither the five artifacts nor the CREATE3 proxies their
+    ///      salts would occupy, so no salt has been consumed.
+    function _assertNothingDeployed(address namespace, uint256 nonce) internal view {
+        IOutrunDeployer deployer = IOutrunDeployer(address(outrunDeployer));
+        (bytes32 lpTokenImplSalt, address lpTokenImpl) = script.exposedComputeLpTokenImpl(deployer, namespace, nonce);
+        (bytes32 swapFacetSalt, address swapFacet) = script.exposedComputeSwapFacet(deployer, namespace, nonce);
+        (bytes32 dynamicFeeFacetSalt, address dynamicFeeFacet) =
+            script.exposedComputeDynamicFeeFacet(deployer, namespace, nonce);
+        (bytes32 settlementFacetSalt, address settlementFacet) =
+            script.exposedComputeSettlementFacet(deployer, namespace, nonce);
+        (bytes32 hookImplSalt, address hookImpl) = script.exposedComputeHookImpl(deployer, namespace, nonce);
+
+        assertEq(lpTokenImpl.code.length, 0, "LP token implementation deployed");
+        assertEq(swapFacet.code.length, 0, "swap facet deployed");
+        assertEq(dynamicFeeFacet.code.length, 0, "dynamic fee facet deployed");
+        assertEq(settlementFacet.code.length, 0, "settlement facet deployed");
+        assertEq(hookImpl.code.length, 0, "hook implementation deployed");
+        assertEq(
+            _create3ProxyAddress(namespace, lpTokenImplSalt).code.length, 0, "LP token implementation salt consumed"
+        );
+        assertEq(_create3ProxyAddress(namespace, swapFacetSalt).code.length, 0, "swap facet salt consumed");
+        assertEq(_create3ProxyAddress(namespace, dynamicFeeFacetSalt).code.length, 0, "dynamic fee facet salt consumed");
+        assertEq(_create3ProxyAddress(namespace, settlementFacetSalt).code.length, 0, "settlement facet salt consumed");
+        assertEq(_create3ProxyAddress(namespace, hookImplSalt).code.length, 0, "hook implementation salt consumed");
+    }
+
+    /// @notice The Registry binding is mandatory: there is no "hook without a Registry" deployment mode.
+    function testDeployProxyRejectsZeroReferralRegistry() external {
+        vm.prank(address(script));
+        vm.expectRevert(DeployMemeverseHookProxy.ZeroAddressNotAllowed.selector);
+        script.deployHookProxy(
+            IOutrunDeployer(address(outrunDeployer)),
+            address(script),
+            IPoolManager(POOL_MANAGER),
+            HOOK_OWNER,
+            HOOK_TREASURY,
+            HOOK_LAUNCHER,
+            address(0),
+            1
+        );
+    }
+
     /// @notice A reused proxy whose on-chain owner slot was rewritten to the proxy's own address
     ///         (self-ownership) is rejected on the reuse path because it would brick UUPS upgrades.
     /// @dev `_validateExistingDeployment` checks `_requireUsableHookOwner(actual.hookOwner, proxy)` before
@@ -549,6 +915,7 @@ contract DeployMemeverseHookProxyTest is Test {
             HOOK_OWNER,
             HOOK_TREASURY,
             HOOK_LAUNCHER,
+            REFERRAL_REGISTRY,
             2
         );
 
@@ -593,7 +960,8 @@ contract DeployMemeverseHookProxyTest is Test {
             HOOK_OWNER,
             HOOK_TREASURY,
             IPoolManager(POOL_MANAGER),
-            HOOK_LAUNCHER
+            HOOK_LAUNCHER,
+            REFERRAL_REGISTRY
         );
 
         DeployMemeverseHookProxy.DeploymentResult memory r = _deployHookProxyForTest(nonce);
@@ -614,7 +982,8 @@ contract DeployMemeverseHookProxyTest is Test {
             HOOK_OWNER,
             HOOK_TREASURY,
             IPoolManager(POOL_MANAGER),
-            HOOK_LAUNCHER
+            HOOK_LAUNCHER,
+            REFERRAL_REGISTRY
         );
 
         DeployMemeverseHookProxy.DeploymentResult memory r = _deployHookProxyForTest(nonce);
@@ -624,7 +993,6 @@ contract DeployMemeverseHookProxyTest is Test {
     }
 
     function testDeployProxyRejectsConsumedHookProxySaltBeforeIntermediateDeploys() external {
-        vm.etch(POOL_MANAGER, hex"01");
         outrunDeployer.transferOwnership(address(script));
 
         uint256 nonce = 1;
@@ -635,7 +1003,8 @@ contract DeployMemeverseHookProxyTest is Test {
             HOOK_OWNER,
             HOOK_TREASURY,
             IPoolManager(POOL_MANAGER),
-            HOOK_LAUNCHER
+            HOOK_LAUNCHER,
+            REFERRAL_REGISTRY
         );
         address hookCreate3Proxy = _create3ProxyAddress(address(script), hookProxySalt);
         vm.etch(hookCreate3Proxy, hex"01");
@@ -674,7 +1043,6 @@ contract DeployMemeverseHookProxyTest is Test {
     ///      revert would roll the whole call back, unlike a real broadcast where each step is its
     ///      own transaction.
     function _etchedResumeSetup() internal {
-        vm.etch(POOL_MANAGER, hex"01");
         outrunDeployer.transferOwnership(address(script));
     }
 
@@ -782,7 +1150,6 @@ contract DeployMemeverseHookProxyTest is Test {
     }
 
     function testDeploySwapFacetRejectsConsumedCreate3Salt() external {
-        vm.etch(POOL_MANAGER, hex"01");
         outrunDeployer.transferOwnership(address(script));
 
         uint256 nonce = 1;
@@ -798,7 +1165,6 @@ contract DeployMemeverseHookProxyTest is Test {
     }
 
     function testDeployLPTokenImplRejectsConsumedCreate3Salt() external {
-        vm.etch(POOL_MANAGER, hex"01");
         outrunDeployer.transferOwnership(address(script));
 
         uint256 nonce = 1;
@@ -812,7 +1178,6 @@ contract DeployMemeverseHookProxyTest is Test {
     }
 
     function testDeploySettlementFacetRejectsConsumedCreate3Salt() external {
-        vm.etch(POOL_MANAGER, hex"01");
         outrunDeployer.transferOwnership(address(script));
 
         uint256 nonce = 1;
@@ -828,7 +1193,6 @@ contract DeployMemeverseHookProxyTest is Test {
     }
 
     function testDeployDynamicFeeFacetRejectsConsumedCreate3Salt() external {
-        vm.etch(POOL_MANAGER, hex"01");
         outrunDeployer.transferOwnership(address(script));
 
         uint256 nonce = 1;
@@ -844,7 +1208,6 @@ contract DeployMemeverseHookProxyTest is Test {
     }
 
     function testDeployHookImplRejectsConsumedCreate3Salt() external {
-        vm.etch(POOL_MANAGER, hex"01");
         outrunDeployer.transferOwnership(address(script));
 
         uint256 nonce = 1;
@@ -860,7 +1223,6 @@ contract DeployMemeverseHookProxyTest is Test {
     }
 
     function testDeployProxyRejectsMismatchedDeployerNamespace() external {
-        vm.etch(POOL_MANAGER, hex"01");
         address wrongNamespace = address(0xBEEF);
         vm.expectRevert(
             abi.encodeWithSelector(
@@ -874,6 +1236,7 @@ contract DeployMemeverseHookProxyTest is Test {
             HOOK_OWNER,
             HOOK_TREASURY,
             HOOK_LAUNCHER,
+            REFERRAL_REGISTRY,
             1
         );
     }

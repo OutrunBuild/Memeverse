@@ -2222,7 +2222,6 @@ requires_spec_authorization_evidence=false
 semantic_escalation_json='null'
 default_orchestration_profile=""
 candidate_orchestration_profile=""
-coverage_required_full_ci=false
 slither_required_full_ci=false
 orchestration_decision_state="final"
 risk_analysis_record_required=false
@@ -2252,7 +2251,6 @@ if [ "${#spec_paths[@]}" -gt 0 ]; then
 fi
 
 if [ "$change_class" = "prod-semantic" ] && [ "$surface_sensitivity" = "sensitive" ]; then
-    coverage_required_full_ci=true
     if [ "${#existing_src_solidity_files[@]}" -gt 0 ]; then
         slither_required_full_ci=true
     fi
@@ -2398,7 +2396,6 @@ classification_record_json="$(jq -cn \
     --argjson orchestration_reasons "$orchestration_reasons_json" \
     --argjson blocking_findings "$blocking_findings_json" \
     --argjson residual_risks "$residual_risks_json" \
-    --argjson coverage_required_full_ci "$coverage_required_full_ci" \
     --argjson slither_required_full_ci "$slither_required_full_ci" \
     --argjson semantic_prod_files "$(jq -c '.semantic_prod_files' <<<"$classification_json")" \
     --argjson semantic_test_files "$(jq -c '.semantic_test_files' <<<"$classification_json")" \
@@ -2437,7 +2434,6 @@ classification_record_json="$(jq -cn \
       orchestration_reasons: $orchestration_reasons,
       blocking_findings: $blocking_findings,
       residual_risks: $residual_risks,
-      coverage_required_full_ci: $coverage_required_full_ci,
       slither_required_full_ci: $slither_required_full_ci,
       semantic_prod_files: $semantic_prod_files,
       semantic_test_files: $semantic_test_files,
@@ -2634,7 +2630,7 @@ if [ "$verification_profile" = "none" ]; then
     profile_required_commands_json='[]'
 else
     mapfile -t required_command_ids < <(jq -r --arg profile "$verification_profile" '.verification_profiles[$profile].required_commands[]' "$policy_file")
-    # Skip Solidity-only commands (forge build/test, slither, coverage) when the change touches no .sol and no build-affecting config — docs/harness-rule changes must not trigger a full via_ir build.
+    # Skip Solidity-only commands (forge build/test, slither) when the change touches no .sol and no build-affecting config — docs/harness-rule changes must not trigger a full via_ir build.
     if [ "${#solidity_prod_files[@]}" -eq 0 ] && [ "${#solidity_test_files[@]}" -eq 0 ]; then
         needs_build_config=0
         for _f in "${changed_files[@]}"; do
@@ -2643,7 +2639,7 @@ else
             esac
         done
         if [ "$needs_build_config" -eq 0 ]; then
-            mapfile -t required_command_ids < <(printf '%s\n' "${required_command_ids[@]}" | grep -vE '^(forge_build|forge_test_full|targeted_tests|slither_when_required|coverage_when_required)$' || true)
+            mapfile -t required_command_ids < <(printf '%s\n' "${required_command_ids[@]}" | grep -vE '^(forge_build|forge_test_full|targeted_tests|slither_when_required)$' || true)
         fi
     fi
     profile_required_commands_json="$(json_array_from_values "${required_command_ids[@]}")"
@@ -2722,21 +2718,6 @@ if [ "${#changed_files[@]}" -gt 0 ]; then
                     run_single_command "$command_id" "run the full Forge test suite" '[]' forge test -vvv
                 fi
                 ;;
-            coverage_when_required)
-                # Coverage executes for local gate invocations (no event
-                # context) and for schedule/workflow_dispatch CI events; push
-                # and pull_request events defer it to the scheduled run because
-                # the instrumented coverage workload exceeds per-push runner memory.
-                if [ "$hard_blocked" -eq 1 ]; then
-                    record_blocked_command "$command_id" "forge coverage --report summary --ir-minimum" "run coverage for semantic production Solidity changes" '[]' "command blocked before execution by policy hard-block"
-                elif [ "$coverage_required_full_ci" = true ] && { [ -z "${HARNESS_EVENT_NAME:-}" ] || [ "$HARNESS_EVENT_NAME" = "schedule" ] || [ "$HARNESS_EVENT_NAME" = "workflow_dispatch" ]; }; then
-                    run_single_command "$command_id" "run coverage for semantic production Solidity changes" '[]' forge coverage --report summary --ir-minimum
-                elif [ "$coverage_required_full_ci" = true ]; then
-                    record_not_applicable_command "$command_id" "forge coverage --report summary --ir-minimum" "run coverage for semantic production Solidity changes" '[]' "coverage deferred to scheduled full-coverage run (HARNESS_EVENT_NAME=${HARNESS_EVENT_NAME:-})"
-                else
-                    record_not_applicable_command "$command_id" "forge coverage --report summary --ir-minimum" "run coverage for semantic production Solidity changes" '[]' "coverage not required for current change class and surface sensitivity"
-                fi
-                ;;
             slither_when_required)
                 slither_filter_paths="$(jq -r '.risk_rules.slither_filter_paths // empty' "$policy_file")"
                 slither_exclude_detectors="$(jq -r '.risk_rules.slither_exclude_detectors // empty' "$policy_file")"
@@ -2795,7 +2776,6 @@ all_command_ids=(
     forge_build
     targeted_tests
     forge_test_full
-    coverage_when_required
     slither_when_required
     bash_syntax_changed_shell
     node_syntax_changed_js

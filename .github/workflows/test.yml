@@ -6,9 +6,7 @@ on:
   push:
   pull_request:
   workflow_dispatch:
-  # Nightly full run: gate.sh defers the coverage command on push/pull_request
-  # events (the instrumented coverage workload exceeds per-push runner memory)
-  # and executes it only for schedule/workflow_dispatch events.
+  # Nightly full run.
   schedule:
     - cron: "0 19 * * *"
 
@@ -20,9 +18,9 @@ jobs:
     # stable image while the ubuntu-latest label rolls to 26.04.
     runs-on: ubuntu-24.04
     # The gate:ci step below runs CPU-capped to bound its memory peak, which
-    # roughly doubles the parallel compile/test phases vs 4 cores: a push run
-    # needs ~65-75 min and the nightly coverage run ~90-110 min. The bound
-    # only guards against a hang burning included minutes for hours.
+    # roughly doubles the parallel compile/test phases vs 4 cores: a gate:ci
+    # run needs ~65-75 min. The bound only guards against a hang burning
+    # included minutes for hours.
     timeout-minutes: 150
     permissions:
       contents: read

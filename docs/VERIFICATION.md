@@ -52,7 +52,7 @@ For `fast` verification, `targeted_tests` starts from the exact file set selecte
 
 Test-mapping coverage classification is fail-closed for changed existing production Solidity files or planned target paths (including not-yet-created targets): each must match at least one `test_mapping` rule path or be listed in `testing_gaps`; otherwise classify-only and verify emit a blocking finding `test_mapping_missing` and block. Deleted or renamed-away old paths do not trigger `test_mapping_missing`. Test selection itself stays explicit path matching against configured rule entries, without import-graph expansion or implicit fallback. Changes to paths listed in `testing_gaps` emit residual-risk findings recording the declared testing gap: `residual-risk` emits a medium residual-risk finding, while `full-review` emits the same medium residual-risk finding with full-review-minimum wording only for non-no-op changes; neither enforcement value blocks the change, alters `orchestration_profile`, or changes targeted-test selection.
 
-CI runs the full gate over every surface file regardless of the diff: `script/harness/ci-gate-entrypoint.sh` invokes `gate:ci -- --all` on every push, PR, and `workflow_dispatch`. This is the full backstop for the local `gate:fast` pre-push (which only runs targeted tests): it runs the full test suite (`forge_test_full`), build, coverage, slither, and all fmt/lint/bash/node checks.
+CI runs the full gate over every surface file regardless of the diff: `script/harness/ci-gate-entrypoint.sh` invokes `gate:ci -- --all` on every push, PR, and `workflow_dispatch`. This is the full backstop for the local `gate:fast` pre-push (which only runs targeted tests): it runs the full test suite (`forge_test_full`), build, slither, and all fmt/lint/bash/node checks.
 
 Diff evidence must not be created as persistent repository files. Prefer `GATE_DIFF_BASE=<git-ref>`; when `CHANGE_CLASSIFIER_DIFF_FILE` is needed, point it at a `mktemp` file outside the repository and remove it after `gate.sh` exits.
 
@@ -60,8 +60,7 @@ Diff evidence must not be created as persistent repository files. Prefer `GATE_D
 
 | Command | Condition |
 |---|---|
-| `forge coverage` | `change_class=prod-semantic` and `surface_sensitivity=sensitive` |
-| `slither` | same as coverage, only when changed production Solidity includes `src/**/*.sol` |
+| `slither` | `change_class=prod-semantic` and `surface_sensitivity=sensitive`, only when changed production Solidity includes `src/**/*.sol` |
 
 `full-subagent` is an orchestration profile, not a gate profile. It means an independent verifier is required; the verifier runs the selected `fast`, `full`, or `ci` profile.
 

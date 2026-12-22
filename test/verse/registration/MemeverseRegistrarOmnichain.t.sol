@@ -176,8 +176,7 @@ contract MockRegistrarOmnichainEndpoint {
 }
 
 /// @dev Probe shell with deployed code but no `endpoint()` getter at all: the `_authorizeUpgrade`
-///      endpoint probe's catch branch must fold this honest-failure class into the named
-///      `UpgradeEndpointUnreadable` instead of a bare revert.
+///      direct endpoint read reverts fail-closed.
 contract RegistrarEndpointGetterMissingShell {
     /// @notice Unrelated placeholder whose only job is to give the shell deployed code.
     /// @return Fixed marker value.
@@ -187,8 +186,8 @@ contract RegistrarEndpointGetterMissingShell {
 }
 
 /// @dev Probe shell exposing a MATCHING `endpoint()` getter but none of the registrar's immutable
-///      trio getters, so the endpoint probe passes and the immutable probe's catch branch
-///      (`UpgradeImmutablesUnreadable`) is the branch under test.
+///      trio getters, so the endpoint check passes and the direct immutable getter read reverts
+///      fail-closed.
 contract RegistrarImmutableGettersMissingShell {
     address private immutable _endpoint;
 
@@ -534,7 +533,7 @@ contract MemeverseRegistrarOmnichainTest is Test {
             registrar.lzReceive(_centerOrigin(uint64(i + 1)), bytes32("guid"), message, address(0), "");
         }
 
-        bytes4[] memory absorbSelectors = new bytes4[](33);
+        bytes4[] memory absorbSelectors = new bytes4[](31);
         absorbSelectors[0] = IMemeverseRegistrarOmnichain.InsufficientLzFee.selector; // hub retries; spoke absorbs
         absorbSelectors[1] = IMemeverseRegistrationCenter.InvalidUAsset.selector;
         absorbSelectors[2] = IMemeverseRegistrationCenter.InvalidInput.selector;
@@ -542,32 +541,30 @@ contract MemeverseRegistrarOmnichainTest is Test {
         absorbSelectors[4] = IMemeverseRegistrationCenter.InvalidDurationDays.selector;
         absorbSelectors[5] = IMemeverseRegistrationCenter.SymbolNotUnlock.selector;
         absorbSelectors[6] = IMemeverseRegistrationCenter.UpgradeEndpointMismatch.selector;
-        absorbSelectors[7] = IMemeverseRegistrationCenter.UpgradeEndpointUnreadable.selector;
-        absorbSelectors[8] = IMemeverseRegistrationCenter.UpgradeTargetCodeNotReady.selector;
-        absorbSelectors[9] = IMemeverseLauncher.InvalidLength.selector; // same selector as the center's, still absorbed
-        absorbSelectors[10] = IMemeverseLauncher.InvalidClaim.selector;
-        absorbSelectors[11] = IMemeverseLauncher.NoPOLAvailable.selector;
-        absorbSelectors[12] = IMemeverseLauncher.InvalidPreorderSettlementConfig.selector;
-        absorbSelectors[13] = IMemeverseLauncher.HookAlreadyConfigured.selector;
-        absorbSelectors[14] = IMemeverseLauncher.NotRefundStage.selector;
-        absorbSelectors[15] = IMemeverseLauncher.InvalidVerseId.selector;
-        absorbSelectors[16] = IMemeverseLauncher.NotGenesisStage.selector;
-        absorbSelectors[17] = IMemeverseLauncher.FeeRateOverFlow.selector;
-        absorbSelectors[18] = IMemeverseLauncher.NotUnlockedStage.selector;
-        absorbSelectors[19] = IMemeverseLauncher.InvalidLzFee.selector;
-        absorbSelectors[20] = IMemeverseLauncher.ReachedFinalStage.selector;
-        absorbSelectors[21] = IMemeverseLauncher.InsufficientLPBalance.selector;
-        absorbSelectors[22] = IMemeverseLauncher.SlippageProtectionRequired.selector;
-        absorbSelectors[23] = IMemeverseLauncher.NotReachedLockedStage.selector;
-        absorbSelectors[24] = IMemeverseLauncher.StillInGenesisStage.selector;
-        absorbSelectors[25] = IMemeverseLauncher.FundBasedAmountTooHigh.selector;
-        absorbSelectors[26] = IMemeverseLauncher.TotalGenesisFundsTooHigh.selector;
-        absorbSelectors[27] = IMemeverseLauncher.VirtualAssetsTooLow.selector;
-        absorbSelectors[28] = IMemeverseLauncher.SettlementImplNotSet.selector;
-        absorbSelectors[29] = IMemeverseLauncher.LiquidityImplNotSet.selector;
-        absorbSelectors[30] = IMemeverseLauncher.RegistrationExpired.selector; // the spoke's natural absorb
-        absorbSelectors[31] = ICrossChainSendErrors.DustAmount.selector; // launcher's cross-chain send guard
-        absorbSelectors[32] = IMemeverseRegistrarAtLocal.ZeroAddress.selector;
+        absorbSelectors[7] = IMemeverseLauncher.InvalidLength.selector; // same selector as the center's, still absorbed
+        absorbSelectors[8] = IMemeverseLauncher.InvalidClaim.selector;
+        absorbSelectors[9] = IMemeverseLauncher.NoPOLAvailable.selector;
+        absorbSelectors[10] = IMemeverseLauncher.InvalidPreorderSettlementConfig.selector;
+        absorbSelectors[11] = IMemeverseLauncher.HookAlreadyConfigured.selector;
+        absorbSelectors[12] = IMemeverseLauncher.NotRefundStage.selector;
+        absorbSelectors[13] = IMemeverseLauncher.InvalidVerseId.selector;
+        absorbSelectors[14] = IMemeverseLauncher.NotGenesisStage.selector;
+        absorbSelectors[15] = IMemeverseLauncher.FeeRateOverFlow.selector;
+        absorbSelectors[16] = IMemeverseLauncher.NotUnlockedStage.selector;
+        absorbSelectors[17] = IMemeverseLauncher.InvalidLzFee.selector;
+        absorbSelectors[18] = IMemeverseLauncher.ReachedFinalStage.selector;
+        absorbSelectors[19] = IMemeverseLauncher.InsufficientLPBalance.selector;
+        absorbSelectors[20] = IMemeverseLauncher.SlippageProtectionRequired.selector;
+        absorbSelectors[21] = IMemeverseLauncher.NotReachedLockedStage.selector;
+        absorbSelectors[22] = IMemeverseLauncher.StillInGenesisStage.selector;
+        absorbSelectors[23] = IMemeverseLauncher.FundBasedAmountTooHigh.selector;
+        absorbSelectors[24] = IMemeverseLauncher.TotalGenesisFundsTooHigh.selector;
+        absorbSelectors[25] = IMemeverseLauncher.VirtualAssetsTooLow.selector;
+        absorbSelectors[26] = IMemeverseLauncher.SettlementImplNotSet.selector;
+        absorbSelectors[27] = IMemeverseLauncher.LiquidityImplNotSet.selector;
+        absorbSelectors[28] = IMemeverseLauncher.RegistrationExpired.selector; // the spoke's natural absorb
+        absorbSelectors[29] = ICrossChainSendErrors.DustAmount.selector; // launcher's cross-chain send guard
+        absorbSelectors[30] = IMemeverseRegistrarAtLocal.ZeroAddress.selector;
 
         for (uint256 i = 0; i < absorbSelectors.length; ++i) {
             bytes memory reason = abi.encodePacked(absorbSelectors[i]);
@@ -652,11 +649,9 @@ contract MemeverseRegistrarOmnichainTest is Test {
     ///         and behavior preserved across a valid upgrade.
     /// @dev Four immutables are shared by every upgrade (endpoint, launcher, center eid, center chain
     ///      id); an implementation built with any of them different is rejected fail-closed with its
-    ///      named guard. Unreadable/unready targets are likewise rejected with the probe's named
-    ///      errors (codeless -> `UpgradeTargetCodeNotReady`, endpoint getter missing ->
-    ///      `UpgradeEndpointUnreadable`, immutable getters missing -> `UpgradeImmutablesUnreadable`),
-    ///      mirroring the center's upgrade tests. A same-quartet implementation upgrades cleanly and
-    ///      the ERC-7201 gas schedule plus the quote path survive.
+    ///      named guard. A codeless target or missing getter is likewise rejected fail-closed by the
+    ///      direct endpoint/immutable reads, mirroring the center's upgrade tests. A same-quartet
+    ///      implementation upgrades cleanly and the ERC-7201 gas schedule plus the quote path survive.
     function testUpgradePathOwnerGatedAndImmutablesDriftGuarded() external {
         MemeverseRegistrarOmnichainUpgradeable validImpl2 = new MemeverseRegistrarOmnichainUpgradeable(
             address(endpoint), address(launcher), CENTER_EID, CENTER_CHAIN_ID
@@ -703,29 +698,19 @@ contract MemeverseRegistrarOmnichainTest is Test {
         );
         registrar.upgradeToAndCall(address(driftedChainId), "");
 
-        // Probe branches: codeless / endpoint-unreadable / immutable-unreadable targets each fail
-        // closed with their named error, never a bare revert.
+        // Probe branches: codeless / endpoint-missing / immutable-getter-missing targets each fail
+        // closed at the direct external reads.
         address codelessTarget = address(0xDEAD);
-        vm.expectRevert(
-            abi.encodeWithSelector(IMemeverseRegistrationCenter.UpgradeTargetCodeNotReady.selector, codelessTarget)
-        );
+        vm.expectRevert();
         registrar.upgradeToAndCall(codelessTarget, "");
 
         RegistrarEndpointGetterMissingShell endpointMissing = new RegistrarEndpointGetterMissingShell();
-        vm.expectRevert(
-            abi.encodeWithSelector(
-                IMemeverseRegistrationCenter.UpgradeEndpointUnreadable.selector, address(endpointMissing)
-            )
-        );
+        vm.expectRevert();
         registrar.upgradeToAndCall(address(endpointMissing), "");
 
         RegistrarImmutableGettersMissingShell immutablesMissing =
             new RegistrarImmutableGettersMissingShell(address(endpoint));
-        vm.expectRevert(
-            abi.encodeWithSelector(
-                MemeverseRegistrarOmnichainUpgradeable.UpgradeImmutablesUnreadable.selector, address(immutablesMissing)
-            )
-        );
+        vm.expectRevert();
         registrar.upgradeToAndCall(address(immutablesMissing), "");
 
         // Same-quartet implementation upgrades cleanly; ERC-7201 storage and quote behavior survive.

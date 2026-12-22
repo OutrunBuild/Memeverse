@@ -514,27 +514,15 @@ contract MemeverseRegistrationCenterUpgradeable layout at erc7201("outrun.storag
     ///      new implementation constructed with a different endpoint would silently break every send and
     ///      receive path, so we revert `UpgradeEndpointMismatch`. This is an operational guardrail,
     ///      not a security boundary — a malicious owner could ship a fake `endpoint()` getter;
-    ///      the guard catches honest constructor mistakes during upgrade.
+    ///      the guard catches honest constructor mistakes during upgrade. A codeless target or unreadable
+    ///      getter fails closed at the direct getter call below.
     function _authorizeUpgrade(address newImplementation) internal view override onlyOwner {
-        // Named pre-check for a no-code target: without it the probe's STATICCALL to a codeless
-        // address would SUCCEED with empty returndata, and that success-path decode failure is
-        // outside Solidity try/catch — it bubbles as a raw decode revert (see the boundary note
-        // below), losing the precise `UpgradeTargetCodeNotReady` label.
-        if (newImplementation.code.length == 0) revert UpgradeTargetCodeNotReady(newImplementation);
-        // Read the new implementation's immutable endpoint through the IOAppCore getter, then reject
-        // drift. The try/catch folds the unreadable-target failures it can see (getter missing, probe
-        // reverts) into the named `UpgradeEndpointUnreadable` instead of a bare revert. One class stays
-        // outside the catch: a successful call whose return data cannot be ABI-decoded is NOT caught by
-        // Solidity try/catch semantics and bubbles up as the raw decode revert — still fail-closed, the
-        // upgrade is rejected either way, only the error label differs. `currentEndpoint` is the local
-        // immutable self-read, not a call.
+        // Read the new implementation's immutable endpoint through the IOAppCore getter, then reject drift.
+        // `currentEndpoint` is the local immutable self-read, not a call.
         address currentEndpoint = address(endpoint);
-        try IOAppCore(newImplementation).endpoint() returns (ILayerZeroEndpointV2 newEndpoint) {
-            if (address(newEndpoint) != currentEndpoint) {
-                revert UpgradeEndpointMismatch(currentEndpoint, address(newEndpoint));
-            }
-        } catch {
-            revert UpgradeEndpointUnreadable(newImplementation);
+        ILayerZeroEndpointV2 newEndpoint = IOAppCore(newImplementation).endpoint();
+        if (address(newEndpoint) != currentEndpoint) {
+            revert UpgradeEndpointMismatch(currentEndpoint, address(newEndpoint));
         }
     }
 

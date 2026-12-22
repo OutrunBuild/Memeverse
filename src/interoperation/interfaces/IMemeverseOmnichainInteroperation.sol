@@ -114,8 +114,6 @@ interface IMemeverseOmnichainInteroperation is ICrossChainSendErrors {
 
     error ZeroInput();
 
-    error EmptyYieldVault();
-
     error InvalidLzFee(uint256 expected, uint256 actual);
 
     error ZeroAddress();

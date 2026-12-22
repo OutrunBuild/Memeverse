@@ -119,13 +119,13 @@ contract MemeverseOmnichainInteroperationTest is Test {
         assertEq(fee, 0.25 ether);
     }
 
-    /// @notice Test memecoin staking local path rejects empty vault and deposits to yield vault.
+    /// @notice Test memecoin staking local path fails closed on an empty vault and deposits to a deployed vault.
     function testMemecoinStakingLocalPathRejectsEmptyVaultAndDepositsToYieldVault() external {
         _setLocalVerse(address(0));
         memecoin.mint(address(this), 3 ether);
         memecoin.approve(address(interoperation), type(uint256).max);
 
-        vm.expectRevert(IMemeverseOmnichainInteroperation.EmptyYieldVault.selector);
+        vm.expectRevert();
         interoperation.memecoinStaking(address(memecoin), RECEIVER, 3 ether);
 
         _setLocalVerse(address(yieldVault));

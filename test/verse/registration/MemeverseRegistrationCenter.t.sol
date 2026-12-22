@@ -173,8 +173,8 @@ contract MockCenterRegistrar {
 }
 
 /// @notice Upgrade-target shell that deploys with code but exposes no `endpoint()` getter.
-/// @dev The center's `_authorizeUpgrade` probes targets through `IOAppCore.endpoint()`; with no matching
-///      selector and no fallback the probe call reverts into the probe's catch branch.
+/// @dev The center's `_authorizeUpgrade` reads targets through `IOAppCore.endpoint()`; with no matching
+///      selector and no fallback the direct call reverts.
 contract EndpointGetterMissingShell {
     /// @notice Unrelated placeholder whose only job is to give the shell deployed code.
     /// @return Fixed marker value.
@@ -919,7 +919,7 @@ contract MemeverseRegistrationCenterTest is Test {
             );
         }
 
-        bytes4[] memory absorbSelectors = new bytes4[](34);
+        bytes4[] memory absorbSelectors = new bytes4[](32);
         absorbSelectors[0] = IMemeverseRegistrationCenter.InvalidUAsset.selector;
         absorbSelectors[1] = IMemeverseRegistrationCenter.InvalidInput.selector;
         absorbSelectors[2] = IMemeverseRegistrationCenter.InvalidLength.selector;
@@ -927,33 +927,31 @@ contract MemeverseRegistrationCenterTest is Test {
         absorbSelectors[4] = IMemeverseRegistrationCenter.SymbolNotUnlock.selector;
         absorbSelectors[5] = IMemeverseRegistrationCenter.InvalidOmnichainId.selector; // hub absorbs; spoke rethrows
         absorbSelectors[6] = IMemeverseRegistrationCenter.UpgradeEndpointMismatch.selector;
-        absorbSelectors[7] = IMemeverseRegistrationCenter.UpgradeEndpointUnreadable.selector;
-        absorbSelectors[8] = IMemeverseRegistrationCenter.UpgradeTargetCodeNotReady.selector;
-        absorbSelectors[9] = IMemeverseLauncher.InvalidLength.selector; // same selector as the hub's, still absorbed
-        absorbSelectors[10] = IMemeverseLauncher.InvalidClaim.selector;
-        absorbSelectors[11] = IMemeverseLauncher.NoPOLAvailable.selector;
-        absorbSelectors[12] = IMemeverseLauncher.InvalidPreorderSettlementConfig.selector;
-        absorbSelectors[13] = IMemeverseLauncher.HookAlreadyConfigured.selector;
-        absorbSelectors[14] = IMemeverseLauncher.NotRefundStage.selector;
-        absorbSelectors[15] = IMemeverseLauncher.InvalidVerseId.selector;
-        absorbSelectors[16] = IMemeverseLauncher.NotGenesisStage.selector;
-        absorbSelectors[17] = IMemeverseLauncher.FeeRateOverFlow.selector;
-        absorbSelectors[18] = IMemeverseLauncher.NotUnlockedStage.selector;
-        absorbSelectors[19] = IMemeverseLauncher.InvalidLzFee.selector;
-        absorbSelectors[20] = IMemeverseLauncher.ReachedFinalStage.selector;
-        absorbSelectors[21] = IMemeverseLauncher.InsufficientLPBalance.selector;
-        absorbSelectors[22] = IMemeverseLauncher.SlippageProtectionRequired.selector;
-        absorbSelectors[23] = IMemeverseLauncher.NotReachedLockedStage.selector;
-        absorbSelectors[24] = IMemeverseLauncher.StillInGenesisStage.selector;
-        absorbSelectors[25] = IMemeverseLauncher.InvalidOmnichainId.selector; // same selector as the hub's
-        absorbSelectors[26] = IMemeverseLauncher.FundBasedAmountTooHigh.selector;
-        absorbSelectors[27] = IMemeverseLauncher.TotalGenesisFundsTooHigh.selector;
-        absorbSelectors[28] = IMemeverseLauncher.VirtualAssetsTooLow.selector;
-        absorbSelectors[29] = IMemeverseLauncher.SettlementImplNotSet.selector;
-        absorbSelectors[30] = IMemeverseLauncher.LiquidityImplNotSet.selector;
-        absorbSelectors[31] = IMemeverseLauncher.RegistrationExpired.selector;
-        absorbSelectors[32] = ICrossChainSendErrors.DustAmount.selector; // launcher's cross-chain send guard
-        absorbSelectors[33] = IMemeverseRegistrarAtLocal.ZeroAddress.selector;
+        absorbSelectors[7] = IMemeverseLauncher.InvalidLength.selector; // same selector as the hub's, still absorbed
+        absorbSelectors[8] = IMemeverseLauncher.InvalidClaim.selector;
+        absorbSelectors[9] = IMemeverseLauncher.NoPOLAvailable.selector;
+        absorbSelectors[10] = IMemeverseLauncher.InvalidPreorderSettlementConfig.selector;
+        absorbSelectors[11] = IMemeverseLauncher.HookAlreadyConfigured.selector;
+        absorbSelectors[12] = IMemeverseLauncher.NotRefundStage.selector;
+        absorbSelectors[13] = IMemeverseLauncher.InvalidVerseId.selector;
+        absorbSelectors[14] = IMemeverseLauncher.NotGenesisStage.selector;
+        absorbSelectors[15] = IMemeverseLauncher.FeeRateOverFlow.selector;
+        absorbSelectors[16] = IMemeverseLauncher.NotUnlockedStage.selector;
+        absorbSelectors[17] = IMemeverseLauncher.InvalidLzFee.selector;
+        absorbSelectors[18] = IMemeverseLauncher.ReachedFinalStage.selector;
+        absorbSelectors[19] = IMemeverseLauncher.InsufficientLPBalance.selector;
+        absorbSelectors[20] = IMemeverseLauncher.SlippageProtectionRequired.selector;
+        absorbSelectors[21] = IMemeverseLauncher.NotReachedLockedStage.selector;
+        absorbSelectors[22] = IMemeverseLauncher.StillInGenesisStage.selector;
+        absorbSelectors[23] = IMemeverseLauncher.InvalidOmnichainId.selector; // same selector as the hub's
+        absorbSelectors[24] = IMemeverseLauncher.FundBasedAmountTooHigh.selector;
+        absorbSelectors[25] = IMemeverseLauncher.TotalGenesisFundsTooHigh.selector;
+        absorbSelectors[26] = IMemeverseLauncher.VirtualAssetsTooLow.selector;
+        absorbSelectors[27] = IMemeverseLauncher.SettlementImplNotSet.selector;
+        absorbSelectors[28] = IMemeverseLauncher.LiquidityImplNotSet.selector;
+        absorbSelectors[29] = IMemeverseLauncher.RegistrationExpired.selector;
+        absorbSelectors[30] = ICrossChainSendErrors.DustAmount.selector; // launcher's cross-chain send guard
+        absorbSelectors[31] = IMemeverseRegistrarAtLocal.ZeroAddress.selector;
 
         uint256 refundedTotal = 0;
         for (uint256 i = 0; i < absorbSelectors.length; ++i) {
@@ -1194,15 +1192,13 @@ contract MemeverseRegistrationCenterTest is Test {
         center.upgradeToAndCall(address(shell), "");
     }
 
-    /// @notice Test upgradeToAndCall reverts on a no-code target with the named guard error.
+    /// @notice Test upgradeToAndCall fails closed on a no-code target.
     function testUpgradeToAndCallRevertsOnNoCodeTarget() external {
         address codeless = makeAddr("codeless-upgrade-target");
         assertTrue(codeless.code.length == 0);
 
         vm.prank(OWNER);
-        vm.expectRevert(
-            abi.encodeWithSelector(IMemeverseRegistrationCenter.UpgradeTargetCodeNotReady.selector, codeless)
-        );
+        vm.expectRevert();
         center.upgradeToAndCall(codeless, "");
     }
 
@@ -1221,62 +1217,39 @@ contract MemeverseRegistrationCenterTest is Test {
         center.upgradeToAndCall(address(wrongShell), "");
     }
 
-    /// @notice Test upgradeToAndCall reverts with the named guard error when the target has code but no
-    ///         `endpoint()` getter at all.
-    /// @dev Coverage: the `_authorizeUpgrade` probe's catch branch must fold this honest-failure
-    ///      class into `UpgradeEndpointUnreadable` so the upgrade still fails closed with a greppable
-    ///      label instead of a bare revert.
+    /// @notice Test upgradeToAndCall fails closed when the target has code but no `endpoint()` getter at all.
+    /// @dev The direct `IOAppCore.endpoint()` read hits an unknown selector with no fallback and reverts.
     function testUpgradeRevertsWhenEndpointGetterMissing() external {
         EndpointGetterMissingShell shell = new EndpointGetterMissingShell();
 
         vm.prank(OWNER);
-        vm.expectRevert(
-            abi.encodeWithSelector(IMemeverseRegistrationCenter.UpgradeEndpointUnreadable.selector, address(shell))
-        );
+        vm.expectRevert();
         center.upgradeToAndCall(address(shell), "");
     }
 
-    /// @notice Test upgradeToAndCall reverts with the named guard error when the target's `endpoint()`
-    ///         getter exists but reverts.
-    /// @dev Coverage: second catch-branch input — a reverting getter must fail closed through the
-    ///      same `UpgradeEndpointUnreadable` label, not surface the getter's own error.
+    /// @notice Test upgradeToAndCall reverts when the target's `endpoint()` getter exists but reverts.
+    /// @dev The direct getter read bubbles the target's own revert, so the upgrade fails closed.
     function testUpgradeRevertsWhenEndpointGetterReverts() external {
         EndpointGetterRevertingShell shell = new EndpointGetterRevertingShell();
 
         vm.prank(OWNER);
-        vm.expectRevert(
-            abi.encodeWithSelector(IMemeverseRegistrationCenter.UpgradeEndpointUnreadable.selector, address(shell))
-        );
+        vm.expectRevert(abi.encodeWithSelector(EndpointGetterRevertingShell.GetterReverted.selector));
         center.upgradeToAndCall(address(shell), "");
     }
 
     /// @notice Test upgradeToAndCall still fails closed when the target's `endpoint()` getter succeeds but
     ///         returns undecodable (empty) data.
-    /// @dev Semantic boundary of the catch branch, pinned as an executable negative-space assertion: the
-    ///      raw low-level call must revert while its revert selector must NOT equal
-    ///      `UpgradeEndpointUnreadable` — Solidity try/catch does not catch "call succeeded but return
-    ///      data cannot be ABI-decoded", so that class bubbles up as the raw decode revert instead of the
-    ///      named error; the upgrade is still rejected (fail-closed holds, only the label differs; see
-    ///      `_authorizeUpgrade`'s dev note and the `UpgradeEndpointUnreadable` doc comment on the
-    ///      interface). If the probe is ever rewritten as a manual staticcall that folds decode failure
-    ///      into the named error, this test fails and flags those two docs (plus this comment) as stale.
-    ///      A bare `vm.expectRevert()` matches any revert, so it cannot distinguish the two labels.
-    ///      `bytes4(ret)` zero-pads returndata shorter than 4 bytes, keeping the selector comparison
-    ///      safe for any revert payload shape.
+    /// @dev The direct getter call's ABI-decode failure aborts the upgrade; the low-level call pins that the
+    ///      upgrade is rejected fail-closed.
     function testUpgradeRevertsWhenEndpointGetterReturnsUndecodableData() external {
         EndpointGetterEmptyReturnShell shell = new EndpointGetterEmptyReturnShell();
 
-        // Owner prank is load-bearing: without it the call dies at `onlyOwner` before the probe and the
-        // negative-space assertion below would pass vacuously.
+        // Owner prank is load-bearing: without it the call dies at `onlyOwner` before the getter read and the
+        // fail-closed assertion below would pass vacuously.
         vm.prank(OWNER);
-        (bool ok, bytes memory ret) =
-            address(center).call(abi.encodeCall(center.upgradeToAndCall, (address(shell), "")));
+        (bool ok,) = address(center).call(abi.encodeCall(center.upgradeToAndCall, (address(shell), "")));
 
         assertFalse(ok, "undecodable getter returndata must still reject the upgrade (fail-closed)");
-        assertFalse(
-            bytes4(ret) == IMemeverseRegistrationCenter.UpgradeEndpointUnreadable.selector,
-            "decode failure must bubble up as the raw decode revert, not fold into the named error"
-        );
     }
 
     /// @notice Test renounceOwnership is permanently disabled (never-renounceable repo invariant).

@@ -172,19 +172,8 @@ interface IMemeverseRegistrationCenter {
     error InvalidOmnichainId(uint32 omnichainId);
 
     /// @notice Reverts when a UUPS upgrade target's LayerZero endpoint differs from this center's.
-    /// @dev Operational guardrail, not a security boundary — see `_authorizeUpgrade` dev comment.
+    /// @dev Operational guardrail, not a security boundary — see `_authorizeUpgrade` dev comment. A codeless
+    ///      target or unreadable getter fails closed at the direct `IOAppCore.endpoint()` read; a readable
+    ///      mismatch reverts this error.
     error UpgradeEndpointMismatch(address expected, address actual);
-
-    /// @notice Reverts when a UUPS upgrade target's LayerZero endpoint getter cannot be read.
-    /// @dev The target has code but the `IOAppCore.endpoint()` probe reverts or the getter is missing —
-    ///      surfaced as this named error instead of a bare revert, the same greppable honest-failure
-    ///      class as `UpgradeTargetCodeNotReady`. A successful call with non-decodable return data is
-    ///      outside Solidity try/catch semantics and bubbles up as the raw decode revert; the upgrade
-    ///      is rejected (fail-closed) either way.
-    error UpgradeEndpointUnreadable(address newImplementation);
-
-    /// @notice Reverts when a UUPS upgrade target address has no deployed code.
-    /// @dev Pre-check so a no-code target fails with a named, locatable error instead of an opaque
-    ///      ABI-decode revert from the endpoint probe.
-    error UpgradeTargetCodeNotReady(address target);
 }

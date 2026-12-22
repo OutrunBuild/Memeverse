@@ -230,15 +230,15 @@ contract YieldDispatcherTest is ComposerEndpointFixture {
     }
 
     /// @notice Test same-chain path reverts when a non-zero fee names a codeless receiver.
-    /// @dev ALICE is an EOA (no code), so `_settle` reverts `ReceiverNotDeployed` before any fund movement: no
-    ///      burn, no routing, no `OFTProcessed` event, and the fee tokens stay in the dispatcher for a retry once
-    ///      the receiver gains code.
+    /// @dev ALICE is an EOA (no code), so the direct typed call in `_settleToContract` fails closed before any fund
+    ///      movement (empty-revert existence check): no burn, no routing, no `OFTProcessed` event, and the fee
+    ///      tokens stay in the dispatcher for a retry once the receiver gains code.
     function test_RevertIf_DistributeSameChainReceiverHasNoCode() external {
         uint256 amount = 5 ether;
         token.mint(address(dispatcher), amount);
 
         vm.prank(LAUNCHER);
-        vm.expectRevert(IYieldDispatcher.ReceiverNotDeployed.selector);
+        vm.expectRevert(bytes(""));
         dispatcher.distributeSameChain(address(token), ALICE, IMemeverseOFTEnum.TokenType.MEMECOIN, amount);
 
         assertEq(token.lastBurnAmount(), 0, "no burn may happen on the no-code revert path");
@@ -304,14 +304,14 @@ contract YieldDispatcherTest is ComposerEndpointFixture {
         assertEq(token.allowance(address(dispatcher), address(governor)), 0);
     }
 
-    /// @notice A non-zero MEMECOIN compose naming a codeless receiver reverts `ReceiverNotDeployed` and stays
-    ///         retryable: the Settled write rolls back to None, the endpoint queue keeps its delivery hash, and
-    ///         once the receiver gains code the SAME frame settles through the contract path.
-    /// @dev ALICE is an EOA (no code), so `_settle` reverts before any fund movement — no burn, no re-route, no
-    ///      terminal consumption of the (token, guid) mutex. The retry etches a vault template's runtime code onto
-    ///      the receiver address (immutables are baked into runtime code, so the etched copy keeps `asset()` = the
-    ///      delivered token), then re-drives the still-pinned endpoint compose: the settlement now takes
-    ///      `_settleToContract` (approve + pull) and reports `burnedAtDispatcher=false`.
+    /// @notice A non-zero MEMECOIN compose naming a codeless receiver fails closed at the direct typed call and
+    ///         stays retryable: the Settled write rolls back to None, the endpoint queue keeps its delivery hash,
+    ///         and once the receiver gains code the SAME frame settles through the contract path.
+    /// @dev ALICE is an EOA (no code), so `_settleToContract` reverts at the typed `asset()` call before any fund
+    ///      movement — no burn, no re-route, no terminal consumption of the (token, guid) mutex. The retry etches a
+    ///      vault template's runtime code onto the receiver address (immutables are baked into runtime code, so the
+    ///      etched copy keeps `asset()` = the delivered token), then re-drives the still-pinned endpoint compose: the
+    ///      settlement now takes `_settleToContract` (approve + pull) and reports `burnedAtDispatcher=false`.
     function testLzComposeRevertsAndRetriesWhenReceiverHasNoCode() external {
         bytes32 guid = bytes32("compose-eoa-nocode");
         uint256 amount = 5 ether;
@@ -320,10 +320,11 @@ contract YieldDispatcherTest is ComposerEndpointFixture {
         bytes memory message = _dispatcherMessage(amount, ALICE, ALICE, IMemeverseOFTEnum.TokenType.MEMECOIN);
 
         // Deliver through the endpoint (queue hash write), then drive the compose forward: the dispatcher's
-        // lzCompose reverts ReceiverNotDeployed and the whole endpoint call — RECEIVED sentinel included — rolls back.
+        // lzCompose fails closed at the typed call and the whole endpoint call — RECEIVED sentinel included —
+        // rolls back.
         vm.prank(address(token));
         endpoint.sendCompose(address(dispatcher), guid, 0, message);
-        vm.expectRevert(IYieldDispatcher.ReceiverNotDeployed.selector);
+        vm.expectRevert(bytes(""));
         endpoint.lzCompose(address(token), address(dispatcher), guid, 0, message, "");
 
         // The failed forward consumed nothing: the mutex is still None, the queue still holds the delivery hash
@@ -540,7 +541,8 @@ contract YieldDispatcherTest is ComposerEndpointFixture {
     ///         words, ignoring the tail — identical semantics to a 64-byte inner.
     /// @dev Overlong inners are reachable only via a permissionless OFT direct send (the protocol send-side always
     ///      encodes a 64-byte inner), so the contract-receiver settlement below is the forward-consistent outcome
-    ///      for this self-harm frame (a no-code receiver would revert ReceiverNotDeployed and stay retryable). The
+    ///      for this self-harm frame (a no-code receiver would fail closed at the direct typed call and stay
+    ///      retryable). The
     ///      frame is 172 bytes (76-byte header + 96-byte inner) and the tail word is an out-of-range
     ///      TokenType raw (2) that would reject any code path that read it — proving `_parseCompose` settles purely
     ///      on the first two words (message[76:108] / [108:140]) and ignores the tail.
@@ -574,8 +576,8 @@ contract YieldDispatcherTest is ComposerEndpointFixture {
     }
 
     /// @notice lzCompose with a valid frame naming address(0) as receiver reverts instead of settling or consuming:
-    ///         address(0) has no code, so a non-zero settlement is `ReceiverNotDeployed` and the slot stays None
-    ///         (retryable) — it is NOT absorbed by the malformed-payload consume path.
+    ///         address(0) has no code, so the direct typed call in `_settleToContract` fails closed and the slot stays
+    ///         None (retryable) — it is NOT absorbed by the malformed-payload consume path.
     /// @dev address(0) is a parseable receiver (a clean zero word) with an in-range tokenType, so the frame decodes
     ///      and must take the settle path, not the consume path; this pins that a zero receiver reverts exactly like
     ///      any other codeless receiver instead of being terminally consumed.
@@ -590,7 +592,7 @@ contract YieldDispatcherTest is ComposerEndpointFixture {
         bytes memory message = _dispatcherMessage(amount, ALICE, address(0), IMemeverseOFTEnum.TokenType.MEMECOIN);
 
         vm.prank(LOCAL_ENDPOINT);
-        vm.expectRevert(IYieldDispatcher.ReceiverNotDeployed.selector);
+        vm.expectRevert(bytes(""));
         dispatcher.lzCompose(address(token), guid, message, address(0), "");
 
         // Nothing was consumed and nothing moved: the slot stays None, no burn ran, custody is unchanged.
@@ -929,9 +931,9 @@ contract YieldDispatcherTest is ComposerEndpointFixture {
         assertEq(uint256(dispatcher.composeStates(address(token), guid)), uint256(IComposeState.ComposeState.Released));
     }
 
-    /// @notice settlePendingCompose against a codeless receiver reverts `ReceiverNotDeployed` and stays retryable:
-    ///         the Released write rolls back to None, the endpoint queue keeps its delivery proof, and once the
-    ///         receiver gains code the same frame settles through the contract path.
+    /// @notice settlePendingCompose against a codeless receiver fails closed at the direct typed call and stays
+    ///         retryable: the Released write rolls back to None, the endpoint queue keeps its delivery proof, and
+    ///         once the receiver gains code the same frame settles through the contract path.
     /// @dev The settle-side mirror of testLzComposeRevertsAndRetriesWhenReceiverHasNoCode. The receiver is an EOA, so
     ///      (unlike the vault/governor variants) there is no contract callback to run a Released probe — the CEI
     ///      write order is pinned via the pre/post composeStates assertions instead. The retry etches a vault
@@ -948,9 +950,9 @@ contract YieldDispatcherTest is ComposerEndpointFixture {
         // Delivered but not yet executed: the endpoint queue slot holds the message hash settlePendingCompose proves against.
         endpoint.setQueue(address(token), address(dispatcher), guid, 0, keccak256(message));
 
-        // First attempt fails: the receiver has no code, so `_settle` reverts before any fund movement and the
-        // whole settlePendingCompose — Released write included — rolls back.
-        vm.expectRevert(IYieldDispatcher.ReceiverNotDeployed.selector);
+        // First attempt fails: the receiver has no code, so `_settleToContract` reverts at its direct typed call
+        // before any fund movement and the whole settlePendingCompose — Released write included — rolls back.
+        vm.expectRevert(bytes(""));
         dispatcher.settlePendingCompose(address(token), guid, message);
 
         // The failed call reverted, rolling back the Released write, so the guid is still resolvable.
@@ -1848,13 +1850,14 @@ contract YieldDispatcherTest is ComposerEndpointFixture {
     /// @notice A zero-amount lzCompose to an EOA receiver converges: the zero-amount short-circuit is a no-op, the
     ///         CEI Settled write sticks, and no funds move.
     /// @dev Pins the dispatcher's zero-amount branch: _settle short-circuits on amount==0 (returns
-    ///      burnedAtDispatcher=false) before the receiver.code check, so a codeless receiver does NOT revert and no
+    ///      burnedAtDispatcher=false) before any receiver call, so a codeless receiver does NOT revert and no
     ///      downstream call occurs regardless of whether the mock or real
     ///      Memecoin (which reverts ZeroInput) is used — resolving the mock-vs-production divergence. The CEI
     ///      Settled write sticks and the endpoint state machine converges.
     function testLzComposeZeroAmountEoaReceiverConvergesToSettled() external {
         bytes32 guid = bytes32("zero-eoa");
-        // ALICE is an EOA (no code), so settlement hits the burn branch; amount 0 makes the mock burn a no-op.
+        // ALICE's lack of code is irrelevant: the zero-amount short-circuit returns before any receiver
+        // call, and this test pins that no burn or callback runs.
         bytes memory message = _dispatcherMessage(0, ALICE, ALICE, IMemeverseOFTEnum.TokenType.MEMECOIN);
         // Fund the dispatcher so the balance assertion is non-vacuous: the short-circuit must leave other custody
         // funds untouched (no burn, no transfer).
@@ -2158,9 +2161,9 @@ contract UnsafeUninitializedProxy is ERC1967Proxy {
 
 /// @title YieldDispatcherUAssetEoaBranchTest
 /// @notice Anchors the UASSET×no-code-receiver revert behavior across all three settle entries: a non-zero UASSET
-///         settlement naming a codeless receiver reverts `ReceiverNotDeployed` before any fund movement — no
-///         protocol-treasury re-route, no burn, no terminal consumption — leaving the compose mutex at None and the
-///         funds escrowed in the dispatcher until the receiver gains code.
+///         settlement naming a codeless receiver fails closed at the direct typed `receiveTreasuryIncome` call
+///         before any fund movement — no protocol-treasury re-route, no burn, no terminal consumption — leaving the
+///         compose mutex at None and the funds escrowed in the dispatcher until the receiver gains code.
 contract YieldDispatcherUAssetEoaBranchTest is ComposerEndpointFixture {
     address internal constant OWNER = address(0xABCD);
     address internal constant LAUNCHER = address(0x2222);
@@ -2180,22 +2183,23 @@ contract YieldDispatcherUAssetEoaBranchTest is ComposerEndpointFixture {
         endpoint = _etchComposer();
     }
 
-    /// @notice A UASSET frame naming a no-code (EOA) receiver reverts `ReceiverNotDeployed`: no treasury re-route,
-    ///         the compose mutex stays None, and the funds remain escrowed in the dispatcher (retryable once the
-    ///         receiver gains code).
+    /// @notice A UASSET frame naming a no-code (EOA) receiver fails closed at the direct typed call: no treasury
+    ///         re-route, the compose mutex stays None, and the funds remain escrowed in the dispatcher (retryable
+    ///         once the receiver gains code).
     /// @dev Replaces the prior UASSET×EOA coverage, which pinned a `protocolTreasury` re-route terminal action. The
     ///      no-code state is healable (the receiver can gain code), so per the retryable-vs-terminally-consumed
-    ///      contract it must revert before any fund movement instead of terminally diverting the uAsset.
+    ///      contract it must revert before any fund movement instead of terminally diverting the uAsset. The typed
+    ///      `receiveTreasuryIncome` existence check fails after `_safeApprove`, rolling the approval back.
     function testUAssetEoaReceiverRevertsOnLzCompose() external {
         bytes32 guid = bytes32("uasset-eoa-nocode");
         uint256 amount = 5 ether;
         token.mint(address(dispatcher), amount);
 
-        // ALICE is an EOA (no code), so `_settle` takes the no-code branch and reverts for UASSET too.
+        // ALICE is an EOA (no code), so the typed `receiveTreasuryIncome` call fails closed for UASSET too.
         bytes memory message = _dispatcherMessage(amount, ALICE, ALICE, IMemeverseOFTEnum.TokenType.UASSET);
 
         vm.prank(LOCAL_ENDPOINT);
-        vm.expectRevert(IYieldDispatcher.ReceiverNotDeployed.selector);
+        vm.expectRevert(bytes(""));
         dispatcher.lzCompose(address(token), guid, message, address(0), "");
 
         // Nothing moved and nothing was consumed: the treasury is untouched and the guid stays retryable.
@@ -2211,7 +2215,7 @@ contract YieldDispatcherUAssetEoaBranchTest is ComposerEndpointFixture {
         token.mint(address(dispatcher), amount);
 
         vm.prank(LAUNCHER);
-        vm.expectRevert(IYieldDispatcher.ReceiverNotDeployed.selector);
+        vm.expectRevert(bytes(""));
         dispatcher.distributeSameChain(address(token), ALICE, IMemeverseOFTEnum.TokenType.UASSET, amount);
 
         assertEq(token.balanceOf(TREASURY), 0);
@@ -2228,7 +2232,7 @@ contract YieldDispatcherUAssetEoaBranchTest is ComposerEndpointFixture {
         bytes memory message = _dispatcherMessage(amount, ALICE, ALICE, IMemeverseOFTEnum.TokenType.UASSET);
         endpoint.setQueue(address(token), address(dispatcher), guid, 0, keccak256(message));
 
-        vm.expectRevert(IYieldDispatcher.ReceiverNotDeployed.selector);
+        vm.expectRevert(bytes(""));
         dispatcher.settlePendingCompose(address(token), guid, message);
 
         assertEq(token.balanceOf(TREASURY), 0);

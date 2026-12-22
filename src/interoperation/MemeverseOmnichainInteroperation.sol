@@ -75,9 +75,9 @@ contract MemeverseOmnichainInteroperation is IMemeverseOmnichainInteroperation, 
 
     /// @inheritdoc IMemeverseOmnichainInteroperation
     /// @dev Governance chain is the verse's first omnichain id (`omnichainIds[0]`, returned by
-    ///      `getStakingRouteByMemecoin`). Same-chain: native fee must be 0, reverts `EmptyYieldVault` if the vault is
-    ///      missing. Remote: quotes and sends with the exact native fee; a successful source send may still leave
-    ///      destination `lzReceive`/`lzCompose` failures for LayerZero to retry.
+    ///      `getStakingRouteByMemecoin`). Same-chain: native fee must be 0 and the route's yield vault deposit call
+    ///      fails closed if the vault address has no code. Remote: quotes and sends with the exact native fee; a
+    ///      successful source send may still leave destination `lzReceive`/`lzCompose` failures for LayerZero to retry.
     /// @dev Remote sends reject zero-collapsed dust amounts before `_transferIn` moves any token — full truncation
     ///      analysis: see `_requireNonZeroRemoteDelivery`'s dev note (authoritative).
     /// @dev Non-zero-remainder truncation (`amount >= decimalConversionRate` but not a clean multiple) is NOT
@@ -100,7 +100,6 @@ contract MemeverseOmnichainInteroperation is IMemeverseOmnichainInteroperation, 
         _transferIn(memecoin, msg.sender, amount);
         if (!isRemote) {
             if (msg.value != 0) revert InvalidLzFee(0, msg.value);
-            require(yieldVault.code.length != 0, EmptyYieldVault());
             _safeApprove(memecoin, yieldVault, amount);
             IMemecoinYieldVault(yieldVault).deposit(amount, receiver);
             return;

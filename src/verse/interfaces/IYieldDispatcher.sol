@@ -10,9 +10,10 @@ interface IYieldDispatcher is IMemeverseOFTEnum, IComposeState, ILayerZeroCompos
     /// @dev Emitted on every compose settlement (`lzCompose`, real compose guid) and on the same-chain fee
     ///      distribution (`distributeSameChain`, guid `bytes32(0)`). `burnedAtDispatcher` is a retained
     ///      compatibility flag that is always `false`: a non-zero settlement never burns at the dispatcher — it
-    ///      either initiates approve + pull to a contract receiver or reverts `ReceiverNotDeployed` for a codeless
-    ///      one — and the receiver may internally destroy the pulled tokens (e.g., the empty yield vault burns
-    ///      first-yield), so reconcile destruction via the underlying token's `Transfer(to = address(0))`.
+    ///      either initiates approve + pull to a contract receiver or fails closed at the direct call for a codeless
+    ///      one (no named error; the whole transaction rolls back and the frame stays retryable) — and the receiver
+    ///      may internally destroy the pulled tokens (e.g., the empty yield vault burns first-yield), so reconcile
+    ///      destruction via the underlying token's `Transfer(to = address(0))`.
     event OFTProcessed(
         bytes32 indexed guid,
         address indexed token,
@@ -24,8 +25,9 @@ interface IYieldDispatcher is IMemeverseOFTEnum, IComposeState, ILayerZeroCompos
 
     /// @notice Emitted when a stuck compose payload is settled via `settlePendingCompose`.
     /// @dev `burnedAtDispatcher` is a retained compatibility flag that is always `false`: a non-zero settlement
-    ///      never burns at the dispatcher — it either initiates approve + pull to a contract receiver or reverts
-    ///      `ReceiverNotDeployed` for a codeless one. The receiver may pull nothing (fallback/no-op) or may
+    ///      never burns at the dispatcher — it either initiates approve + pull to a contract receiver or fails
+    ///      closed at the direct call for a codeless one (no named error; the whole transaction rolls back and the
+    ///      frame stays retryable). The receiver may pull nothing (fallback/no-op) or may
     ///      internally destroy the pulled tokens (the empty yield vault burns first-yield), so reconcile
     ///      destruction via the underlying token's `Transfer(to = address(0))` and pulls via balance/allowance.
     ///      The `token` key is not guaranteed to be a genuine bridged token: `sendCompose` is permissionless and
@@ -75,11 +77,6 @@ interface IYieldDispatcher is IMemeverseOFTEnum, IComposeState, ILayerZeroCompos
     ///      `IOmnichainMemecoinStaker.TokenVaultMismatch` (identical signature, one shared binding error).
     error TokenVaultMismatch();
 
-    /// @dev Non-zero-amount settlement to a codeless receiver (EOA / undeployed) must stay retryable, not
-    ///      terminally consumed: `_settle` reverts before any fund movement, so the compose mutex rolls back and
-    ///      the frame can be retried once the receiver gains code.
-    error ReceiverNotDeployed();
-
     /// @notice Initializes the dispatcher proxy.
     /// @dev Sets the owner and the three single-purpose addresses. The initial owner zero-check is enforced by
     ///      `__OutrunOwnable_init`; the other three are checked here (`ZeroAddress`). Intended to be called once via
@@ -124,14 +121,15 @@ interface IYieldDispatcher is IMemeverseOFTEnum, IComposeState, ILayerZeroCompos
     /// @notice Settles same-chain fee proceeds routed by the launcher.
     /// @dev Same-chain fast path: the launcher has already transferred the fee token into this dispatcher, then calls
     ///      this entry, so the same settlement logic that handles bridged compose payloads also serves the local
-    ///      fast path. A no-code `receiver` (EOA / undeployed) reverts `ReceiverNotDeployed` in `_settle` before any
-    ///      fund movement, so `OFTProcessed` is not emitted and the fee tokens stay in the dispatcher for retry once
-    ///      the receiver gains code. A contract `receiver` is settled via approve + pull
-    ///      (`OFTProcessed.burnedAtDispatcher` is always `false`). A zero `amount` short-circuits in `_settle`
-    ///      (`if (amount == 0) return false`) as a no-op: no routing, no bookkeeping, and no downstream
+    ///      fast path. A no-code `receiver` (EOA / undeployed) fails closed at the direct call in `_settleToContract`
+    ///      (no named error), rolling back the whole transaction, so `OFTProcessed` is not emitted and the fee tokens
+    ///      stay in the dispatcher for retry once the receiver gains code. A contract `receiver` is settled via
+    ///      approve + pull (`OFTProcessed.burnedAtDispatcher` is always `false`). A zero `amount` short-circuits in
+    ///      `_settle` (`if (amount == 0) return false`) as a no-op: no routing, no bookkeeping, and no downstream
     ///      approve + pull call.
     /// @param token Fee token to settle.
-    /// @param receiver Yield vault or governor; must carry code for a non-zero `amount`.
+    /// @param receiver Yield vault or governor; must carry code for a non-zero `amount`, else its direct call fails
+    ///                 closed.
     /// @param tokenType Whether the token is a memecoin or a uAsset.
     /// @param amount Amount to settle, derived by the launcher from on-chain claimed fees. For the governor
     ///      uAsset path this is a two-bucket sum: launcher-held uAsset
@@ -149,14 +147,14 @@ interface IYieldDispatcher is IMemeverseOFTEnum, IComposeState, ILayerZeroCompos
     ///      Guards against double resolution with the same `composeStates` mutex used by `lzCompose`.
     ///      All checks run before any state change or state-changing external call (CEI), and the mutex is advanced to `Released`
     ///      before settlement. Settlement is identical to `_settle`: a non-zero amount to a no-code receiver
-    ///      (EOA / undeployed) reverts `ReceiverNotDeployed` before any fund movement, the `Released` write rolls
-    ///      back, and the frame stays retryable until the receiver gains code (no terminal consumption); a contract
-    ///      receiver is settled via approve + pull (initiated, not guaranteed to be pulled;
+    ///      (EOA / undeployed) fails closed at the direct call in `_settleToContract` (no named error), the `Released`
+    ///      write rolls back, and the frame stays retryable until the receiver gains code (no terminal consumption); a
+    ///      contract receiver is settled via approve + pull (initiated, not guaranteed to be pulled;
     ///      `ComposeSettled.burnedAtDispatcher` is always `false`). An out-of-range TokenType cannot reach `_settle`: the
     ///      `abi.decode` below rejects it at the decode boundary (empty-data revert). `_settle`'s
     ///      `InvalidTokenType` branch is currently an unreachable defense-in-depth backstop.
     ///      Self-harm boundary: `lzReceive`/`sendCompose` is permissionless, so any token holder can send an OFT
-    ///      payload naming a no-code `receiver`. Such a payload reverts `ReceiverNotDeployed` and pins the frame
+    ///      payload naming a no-code `receiver`. Such a payload fails closed at the direct call and pins the frame
     ///      (retryable only after the named address gains code); the sender's funds stay escrowed in the dispatcher
     ///      by the sender's own construction — reachable only via a permissionless direct OFT send (the protocol
     ///      send-side always encodes a governor/vault contract receiver).

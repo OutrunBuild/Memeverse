@@ -279,16 +279,18 @@ contract YieldDispatcherUpgradeable layout at erc7201("outrun.storage.YieldDispa
     /// @dev Routes `amount` of `token` to a contract `receiver` based on `tokenType`.
     ///      The unified settlement entry, shared by `lzCompose`, `distributeSameChain`, and `settlePendingCompose`,
     ///      so the settle path stays semantically identical to the forward settlement path.
-    ///      A non-zero amount to a codeless receiver (EOA / undeployed) reverts `ReceiverNotDeployed` before any
-    ///      fund movement. The no-code state is healable, not terminal: in multichain deployments a non-governance
-    ///      chain's verse can still be pre-Locked while cross-chain fee receivers are CREATE2-predicted governance
-    ///      component addresses that have no code on the not-yet-Locked governance chain, and a terminal
-    ///      consumption would irreversibly destroy (burn) or divert (treasury re-route) DAO income. Per
-    ///      `IComposeState`, only frames that can never settle (unparseable / self-reference) are terminally
-    ///      consumed; a healable frame must stay retryable — the same philosophy as the UASSET `NonTreasuryToken`
-    ///      branch (see `_settleToContract`). The revert rolls the caller's compose-mutex write back to `None`, and
-    ///      once the receiver gains code the same frame settles through `_settleToContract` via an endpoint
-    ///      redelivery or a permissionless `settlePendingCompose` retry.
+    ///      For a non-zero amount, a codeless receiver (EOA / undeployed) fails closed inside `_settleToContract`
+    ///      before any fund movement: the MEMECOIN branch reverts at the typed `asset()` read and the UASSET branch
+    ///      reverts at the typed `receiveTreasuryIncome` existence check after `_safeApprove`. There is no named
+    ///      error; the whole transaction unwinds. The no-code state is healable, not terminal: in multichain
+    ///      deployments a non-governance chain's verse can still be pre-Locked while cross-chain fee receivers are
+    ///      CREATE2-predicted governance component addresses that have no code on the not-yet-Locked governance
+    ///      chain, and a terminal consumption would irreversibly destroy (burn) or divert (treasury re-route) DAO
+    ///      income. Per `IComposeState`, only frames that can never settle (unparseable / self-reference) are
+    ///      terminally consumed; a healable frame must stay retryable — the same philosophy as the UASSET
+    ///      `NonTreasuryToken` branch (see `_settleToContract`). The revert rolls the caller's compose-mutex write
+    ///      back to `None`, and once the receiver gains code the same frame settles through `_settleToContract` via
+    ///      an endpoint redelivery or a permissionless `settlePendingCompose` retry.
     ///      For contract receivers the token is approved for exactly `amount`
     ///      (since each receiver only pulls once per call) and the receiver pulls it via a callback — the exact-approval
     ///      cap bounds pulls only for genuine bridged frames (a forged frame's amountLD is sender-chosen up to
@@ -314,9 +316,6 @@ contract YieldDispatcherUpgradeable layout at erc7201("outrun.storage.YieldDispa
         // Zero amount carries no value; returning early lets a zero-amount compose converge (the contract-receiver
         // branches would otherwise revert ZeroInput downstream). isBurned stays false.
         if (amount == 0) return false;
-        // Non-zero settlement requires a coded receiver: revert before any fund movement so the frame stays
-        // retryable (healable-vs-terminal rationale in the @dev above).
-        if (receiver.code.length == 0) revert ReceiverNotDeployed();
         _settleToContract(token, receiver, tokenType, amount);
     }
 
@@ -327,6 +326,8 @@ contract YieldDispatcherUpgradeable layout at erc7201("outrun.storage.YieldDispa
     ///      before the approve), mirroring the staker's deposit branch: a forged (fake token, real vault) frame is
     ///      intercepted before any fund movement. UASSET applies no binding: the governor pulls the payload-named
     ///      token, so no (token, receiver) mismatch class exists.
+    ///      A codeless receiver fails closed at the typed call (`asset()` for MEMECOIN, `receiveTreasuryIncome`
+    ///      for UASSET), rolling back the settlement so the frame stays retryable.
     ///      Liveness boundary (valid non-security observation, low severity): UASSET→governor settlement
     ///      reverts with `NonTreasuryToken` when `token` is not yet registered in
     ///      `GovernanceCycleIncentivizerUpgradeable._treasuryTokens` (checked in `recordTreasuryIncome`).

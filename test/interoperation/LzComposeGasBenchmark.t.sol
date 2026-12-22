@@ -14,7 +14,6 @@ import {IMemeverseOFTEnum} from "../../src/common/types/IMemeverseOFTEnum.sol";
 import {Memecoin} from "../../src/token/Memecoin.sol";
 import {MemecoinYieldVault} from "../../src/yield/MemecoinYieldVault.sol";
 import {YieldDispatcherUpgradeable} from "../../src/verse/YieldDispatcherUpgradeable.sol";
-import {IYieldDispatcher} from "../../src/verse/interfaces/IYieldDispatcher.sol";
 
 import {MockMessagingComposerEndpoint} from "../mocks/infrastructure/MockMessagingComposerEndpoint.sol";
 import {ComposerEndpointFixture} from "../mocks/infrastructure/ComposerEndpointFixture.sol";
@@ -591,8 +590,9 @@ contract LzComposeGasBenchmark is ComposerEndpointFixture {
         assertLt(gasUsed, 85_000, "dispatcher UASSET lzCompose gas ceiling exceeded");
     }
 
-    /// @notice Dispatcher no-code-receiver revert branch: a non-zero settlement naming a codeless receiver reverts
-    ///         `ReceiverNotDeployed` before any fund movement, keeping the frame retryable (no burn, no re-route).
+    /// @notice Dispatcher no-code-receiver revert branch: a non-zero settlement naming a codeless receiver fails
+    ///         closed at the direct typed call before any fund movement, keeping the frame retryable (no burn, no
+    ///         re-route).
     /// @dev `_warmDispatcherSettle` warms the dispatcher's token-balance slot (held warm by custody in production).
     ///      Measured on the reverting call: `vm.expectRevert` still executes the full endpoint forward (hash-check +
     ///      RECEIVED-sentinel write roll back with the revert), so the gasleft() delta covers the same surface as
@@ -604,7 +604,8 @@ contract LzComposeGasBenchmark is ComposerEndpointFixture {
         gasToken.mint(address(dispatcher), amount);
         uint256 custodyBefore = gasToken.balanceOf(address(dispatcher));
 
-        // RECEIVER is a fixed, never-deployed address: no code -> `_settle` reverts ReceiverNotDeployed.
+        // RECEIVER is a fixed, never-deployed address: no code -> the typed `asset()` read in `_settleToContract`
+        // fails closed (empty revert).
         bytes memory composeMsg = abi.encodePacked(
             bytes32(uint256(uint160(RECEIVER))), abi.encode(RECEIVER, IMemeverseOFTEnum.TokenType.MEMECOIN)
         );
@@ -615,7 +616,7 @@ contract LzComposeGasBenchmark is ComposerEndpointFixture {
         MockMessagingComposerEndpoint(LOCAL_ENDPOINT).sendCompose(address(dispatcher), guid, 0, message);
 
         uint256 gasBefore = gasleft();
-        vm.expectRevert(IYieldDispatcher.ReceiverNotDeployed.selector);
+        vm.expectRevert(bytes(""));
         MockMessagingComposerEndpoint(LOCAL_ENDPOINT)
             .lzCompose(address(gasToken), address(dispatcher), guid, 0, message, "");
         uint256 gasUsed = gasBefore - gasleft();

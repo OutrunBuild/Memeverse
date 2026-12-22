@@ -138,7 +138,8 @@ contract MemeverseRegistrarAtLocalTest is Test {
 
         IMemeverseRegistrationCenter.RegistrationParam memory param = _registrationParam();
         uint64 expectedEndTime = uint64(block.timestamp + param.durationDays * registrationCenter.DAY());
-        uint64 expectedUnlockTime = uint64(block.timestamp + param.durationDays * registrationCenter.DAY() + 365 days);
+        // Temporary test value: restore to 365 days before production.
+        uint64 expectedUnlockTime = uint64(block.timestamp + param.durationDays * registrationCenter.DAY() + 3 minutes);
         IMemeverseRegistrar.MemeverseParam memory expectedMemeverseParam = IMemeverseRegistrar.MemeverseParam({
             name: param.name,
             symbol: param.symbol,
@@ -178,7 +179,8 @@ contract MemeverseRegistrarAtLocalTest is Test {
         expectedIds[0] = uint32(block.chainid);
         expectedIds[1] = 101;
         uint64 expectedEndTime = uint64(block.timestamp + param.durationDays * registrationCenter.DAY());
-        uint64 expectedUnlockTime = uint64(block.timestamp + param.durationDays * registrationCenter.DAY() + 365 days);
+        // Temporary test value: restore to 365 days before production.
+        uint64 expectedUnlockTime = uint64(block.timestamp + param.durationDays * registrationCenter.DAY() + 3 minutes);
         IMemeverseRegistrar.MemeverseParam memory expectedMemeverseParam = IMemeverseRegistrar.MemeverseParam({
             name: param.name,
             symbol: param.symbol,
@@ -209,7 +211,8 @@ contract MemeverseRegistrarAtLocalTest is Test {
 
         IMemeverseRegistrationCenter.RegistrationParam memory param = _registrationParam();
         uint64 expectedEndTime = uint64(block.timestamp + param.durationDays * registrationCenter.DAY());
-        uint64 expectedUnlockTime = uint64(block.timestamp + param.durationDays * registrationCenter.DAY() + 365 days);
+        // Temporary test value: restore to 365 days before production.
+        uint64 expectedUnlockTime = uint64(block.timestamp + param.durationDays * registrationCenter.DAY() + 3 minutes);
         IMemeverseRegistrar.MemeverseParam memory expectedMemeverseParam = IMemeverseRegistrar.MemeverseParam({
             name: param.name,
             symbol: param.symbol,

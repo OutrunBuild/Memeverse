@@ -392,7 +392,8 @@ contract MemeverseRegistrationCenterTest is Test {
             communities: param.communities,
             uniqueId: uint256(keccak256(abi.encodePacked(param.symbol, uint192(1), param.uAsset))),
             endTime: expectedEndTime,
-            unlockTime: uint64(expectedEndTime + 365 days),
+            // Temporary test value: restore to 365 days before production.
+            unlockTime: uint64(expectedEndTime + 3 minutes),
             omnichainIds: param.omnichainIds,
             uAsset: param.uAsset,
             flashGenesis: param.flashGenesis
@@ -430,7 +431,8 @@ contract MemeverseRegistrationCenterTest is Test {
         assertEq(registrar.lastUAsset(), param.uAsset);
         assertEq(registrar.lastFlashGenesis(), param.flashGenesis);
         assertEq(registrar.lastEndTime(), uint64(block.timestamp + param.durationDays * center.DAY()));
-        assertEq(registrar.lastUnlockTime(), uint64(block.timestamp + param.durationDays * center.DAY() + 365 days));
+        // Temporary test value: restore to 365 days before production.
+        assertEq(registrar.lastUnlockTime(), uint64(block.timestamp + param.durationDays * center.DAY() + 3 minutes));
         assertEq(endpoint.lastDstEid(), REMOTE_EID);
         assertEq(endpoint.lastRefundAddress(), address(center));
         assertEq(endpoint.lastSendValue(), 0.5 ether);
@@ -630,7 +632,8 @@ contract MemeverseRegistrationCenterTest is Test {
         endpoint.setQuotedNativeFee(0.5 ether);
         IMemeverseRegistrationCenter.RegistrationParam memory param = _registrationParam();
 
-        vm.warp(type(uint64).max - 365 days - center.DAY() + 1);
+        // Temporary test value: restore to 365 days before production.
+        vm.warp(type(uint64).max - 3 minutes - center.DAY() + 1);
         vm.expectRevert(IMemeverseRegistrationCenter.InvalidInput.selector);
         center.registration{value: 0.5 ether}(param);
     }
@@ -798,7 +801,8 @@ contract MemeverseRegistrationCenterTest is Test {
         assertEq(nonceAfter, 1);
 
         // InvalidInput: warp so the fixed lockup pushes the registration past the uint64-safe end-time cap.
-        vm.warp(type(uint64).max - 365 days - center.DAY() + 1);
+        // Temporary test value: restore to 365 days before production.
+        vm.warp(type(uint64).max - 3 minutes - center.DAY() + 1);
         param = _localOnlyRegistrationParam();
         param.symbol = "OVFLW";
         _assertAbsorbedWithRefund(param, abi.encodeWithSelector(IMemeverseRegistrationCenter.InvalidInput.selector));

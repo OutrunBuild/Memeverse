@@ -42,7 +42,7 @@ contract MemeverseRegistrationCenterUpgradeable layout at erc7201("outrun.storag
     using Address for address;
     using OptionsBuilder for bytes;
 
-    uint256 public constant DAY = 180; // OutrunTODO 180 seconds for testing
+    uint256 public constant DAY = 180; // 1 day = 180 seconds = 3 minutes (test value)
 
     /// @notice Storage layout for the MemeverseRegistrationCenterUpgradeable ERC-7201 namespace.
     ///         Append-only layout — see `IMemeverseLauncherStorage`.

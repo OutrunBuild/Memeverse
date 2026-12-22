@@ -11,7 +11,8 @@ pragma solidity ^0.8.35;
 library MemeverseRegistrationLib {
     /// @dev Fixed liquidity-lockup duration added to a verse's genesis end time to derive its unlock time.
     ///      Single source of truth for the registration subtree so both consumers compute the same unlock.
-    uint256 internal constant FIXED_LOCKUP_DURATION = 365 days;
+    ///      Temporary test value; restore to 365 days before any production deployment.
+    uint256 internal constant FIXED_LOCKUP_DURATION = 3 minutes;
 
     /// @dev Upper bound on a verse's raw genesis end time. Leaves room for the downstream
     ///      `endTime + FIXED_LOCKUP_DURATION` (cast to uint64) without overflow.

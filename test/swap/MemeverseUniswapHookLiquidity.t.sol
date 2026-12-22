@@ -1437,7 +1437,7 @@ contract MemeverseUniswapHookLiquidityTest is Test, HookStorageHelper {
         MemeverseUniswapHookUpgradeable hookImpl = new MemeverseUniswapHookUpgradeable(IPoolManager(address(1)));
         bytes memory initData = abi.encodeCall(
             MemeverseUniswapHookUpgradeable.initialize,
-            (address(this), address(this), address(1), address(1), address(1), address(1), address(0))
+            (address(this), address(this), address(1), address(1), address(1), address(1), address(0), address(1))
         );
         vm.expectRevert(IMemeverseUniswapHook.ZeroAddress.selector);
         new ERC1967Proxy(address(hookImpl), initData);

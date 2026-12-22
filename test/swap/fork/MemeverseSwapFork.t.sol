@@ -12,7 +12,7 @@ import {MockERC20} from "solmate/test/utils/mocks/MockERC20.sol";
 
 import {IMemeverseUniswapHook} from "../../../src/swap/interfaces/IMemeverseUniswapHook.sol";
 import {IMemeverseSwapRouter} from "../../../src/swap/interfaces/IMemeverseSwapRouter.sol";
-import {FeeMath} from "../../../src/swap/libraries/FeeMath.sol";
+import {ReferralRegistryMock} from "../../mocks/referral/ReferralRegistryMock.sol";
 import {MemeverseSwapForkBase} from "./MemeverseSwapForkBase.sol";
 
 contract MemeverseSwapForkTest is MemeverseSwapForkBase {
@@ -203,13 +203,13 @@ contract MemeverseSwapForkTest is MemeverseSwapForkBase {
     }
 
     /// @dev Referrer-bearing twin of `testSwap_OrdinaryPoolWithoutProtocolFeeCurrencyRegistration_Succeeds`.
-    ///      With neither currency registered, the ordinary-pool resolution still charges the input leg
-    ///      (currency0 for zeroForOne=true) — and the rebate carved out of that fee must accrue to the
-    ///      referrer while the remainder lands in the treasury. Pins: (a) the swap succeeds on real V4,
-    ///      (b) treasury receives a non-zero currency0 amount (real balance delta, not just an emit), (c)
-    ///      `pendingRebateOf(referrer, currency0)` rises by the expected rebate, and (d)
-    ///      `rebate + toTreasury == protocolFee` (65/25/10 conservation at default rebateBps=1000).
-    function testSwap_OrdinaryPoolWithReferrer_AccruesRebateAndFundsTreasury() external {
+    ///      With neither currency registered the pool is not eligible for referral economics: the first swap
+    ///      still binds the referrer and starts the trade clock, and the hook still reports the swap to the
+    ///      Registry with the input-leg currency, but nothing is carved out. Pins: (a) the swap succeeds on
+    ///      real V4, (b) the binding lands in the hook cache, (c) exactly one `onReferredSwap` call carrying
+    ///      the input currency and the quoted protocol fee, and (d) the full protocol fee reaches the
+    ///      treasury with zero rebate custody.
+    function testSwap_OrdinaryPoolWithReferrer_BindsButTakesNoRebate() external {
         // Explicit: neither side is a registered protocol-fee currency.
         _hook().setProtocolFeeCurrency(key.currency0, false);
         _hook().setProtocolFeeCurrency(key.currency1, false);
@@ -218,32 +218,37 @@ contract MemeverseSwapForkTest is MemeverseSwapForkBase {
         SwapParams memory params = SwapParams({
             zeroForOne: true, amountSpecified: -10 ether, sqrtPriceLimitX96: _validExecutionPriceLimit(true)
         });
-        // Quote so the expected rebate/treasury split is derived from the same fee state the swap sees.
+        // Quote so the reported protocol fee is derived from the same fee state the swap sees.
         IMemeverseUniswapHook.SwapQuote memory quote = router.quoteSwap(key, params, address(this));
 
         address referrer = makeAddr("ordinaryPoolReferrer");
+        ReferralRegistryMock registry = referralRegistryOf(address(_hook()));
         uint256 treasury0Before = token0.balanceOf(treasury);
-        uint256 pendingBefore = _hook().pendingRebateOf(referrer, key.currency0);
 
         // Referrer is the first 20 bytes of hookData (`_decodeReferrer`). `abi.encodePacked` keeps the
         // address in the low 20 bytes; `abi.encode` would left-pad to address(0).
         _swapInSession(key, params, 0, 10 ether, abi.encodePacked(referrer));
 
-        uint256 rebate = _hook().pendingRebateOf(referrer, key.currency0) - pendingBefore;
-        uint256 toTreasury = token0.balanceOf(treasury) - treasury0Before;
+        // First public swap of this principal: the referrer hint bound and the trade clock started.
+        (address boundReferrer, uint64 firstTradeAt, bool resolved) = _hook().referralCacheOf(address(this));
+        assertEq(boundReferrer, referrer, "referrer bound on first swap");
+        assertEq(uint256(firstTradeAt), block.timestamp, "trade clock started on first swap");
+        assertTrue(resolved, "cache resolved");
 
-        // Rebate accrues on the input currency (currency0 is the ordinary-pool fee leg).
-        assertGt(rebate, 0, "referrer rebate accrued in currency0");
-        // Real balance delta: treasury actually received a non-zero currency0 amount.
-        assertGt(toTreasury, 0, "treasury received non-zero currency0 fee");
-        // 65/25/10 conservation, exact by construction: rebate + toTreasury = protocolFeeInputAmount.
-        // Quote and execution use the same ordinary settlement formula (no state mutates between quote and swap).
-        assertEq(rebate + toTreasury, quote.estimatedProtocolFeeAmount, "rebate + treasury == protocol fee");
-        // Cross-check the rebate amount against the on-chain formula
-        // (protocolFee * referrerRebateBps / PROTOCOL_FEE_SHARE_BPS).
-        uint256 expectedRebate =
-            (quote.estimatedProtocolFeeAmount * _hook().referrerRebateBps()) / FeeMath.PROTOCOL_FEE_SHARE_BPS;
-        assertEq(rebate, expectedRebate, "rebate matches bps formula");
+        // Ineligible pool: the Registry is still asked, exactly once, with the input leg and the quoted P.
+        assertEq(registry.referredSwapCallCount(), 1, "one onReferredSwap call");
+        ReferralRegistryMock.ReferredSwapCall memory call = registry.lastReferredSwapCall();
+        assertEq(call.referee, address(this), "reported referee is the session principal");
+        assertEq(call.currency, Currency.unwrap(key.currency0), "reported currency is the input leg");
+        assertEq(call.protocolFee, quote.estimatedProtocolFeeAmount, "reported P equals the quoted protocol fee");
+
+        // The Registry returns no rebate here, so the whole protocol fee reaches the treasury.
+        assertEq(
+            token0.balanceOf(treasury) - treasury0Before,
+            quote.estimatedProtocolFeeAmount,
+            "full protocol fee to treasury"
+        );
+        assertEq(_hook().rebateCustodyOf(key.currency0), 0, "no rebate custody on an ineligible pool");
     }
 
     // ── Router slippage check (post-swap, router-level — NOT V4-wrapped) ──

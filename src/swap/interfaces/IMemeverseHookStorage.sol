@@ -14,14 +14,15 @@ import {IDynamicFeeFacet} from "./IDynamicFeeFacet.sol";
  *      `layout at erc7201("outrun.storage.MemeverseUniswapHook")`. Solidity derives each
  *      storage slot from (namespace base, struct field declaration order), so any field
  *      drift between the four declarations would silently re-slot every mapping and lose
- *      realized swap state, rebate balances, and LP per-share accounting.
+ *      realized swap state, rebate custody, and LP per-share accounting.
  *
  *      This interface provides the canonical struct declaration to each host contract. Interface
  *      inheritance propagates member visibility, so `MemeverseUniswapHookStorage` / `PoolInfo` /
- *      `UserFeeState` / `PoolInitializationAuth` are referenced without an interface prefix.
+ *      `UserFeeState` / `PoolInitializationAuth` / `ReferralCache` are referenced without an interface prefix.
  *
  *      Field order is FROZEN — see the `MemeverseUniswapHookStorage` struct below for the
- *      slot-derivation rationale and the append-only rule.
+ *      slot-derivation rationale, the append-only rule, and why a hook proxy on the former layout must not
+ *      be upgraded to this one.
  *
  *      Nested value types (`LaunchFeeConfig`, `DynamicFeeState`, `AddressBatchState`) are
  *      members of `IDynamicFeeFacet`, so they are referenced via that interface rather
@@ -62,11 +63,33 @@ interface IMemeverseHookStorage {
         bool baseFeeOnly;
     }
 
+    /// @notice Local mirror of one principal's referral state, kept by the hook so the swap path never has to
+    ///         ask the Registry for a binding it already resolved.
+    struct ReferralCache {
+        /// @notice Referrer bound to the principal, mirroring the Registry's binding; zero when unbound. It
+        ///         is the referrer of a swap only when that swap carries no valid address of its own.
+        address referrer;
+        /// @notice Timestamp of the principal's first public swap on this chain; start of both referral
+        ///         windows. Expiry is never stored here: the Registry computes it with its current windows.
+        uint64 firstTradeAt;
+        /// @notice True once the Registry gave the hook a non-zero trade clock for this principal: the answer of
+        ///         `onFirstSwap` on the principal's first public swap. False until then, which includes a
+        ///         principal whose `onFirstSwap` was answered with a zero clock: nothing is cached for it, and
+        ///         its next swap asks the Registry again.
+        bool resolved;
+    }
+
     /// @notice Storage layout for the MemeverseUniswapHookUpgradeable ERC-7201 namespace.
     /// @dev Field order is FROZEN. Solidity derives each storage slot from (namespace base, struct
     ///      field declaration order), so any reorder / rename / retype / insert would silently re-slot
-    ///      every mapping and lose realized swap state, rebate balances, and LP per-share accounting.
+    ///      every mapping and lose realized swap state, rebate custody, and LP per-share accounting.
     ///      Only append at the end, and append in lockstep with any downstream storage-layout consumers.
+    ///
+    ///      This struct is the initial layout of a fresh deployment. It replaced the former per-swap rebate
+    ///      fields (`referrerRebateBps`, `pendingRebate`) and appended the referral fields at the tail in the
+    ///      same change, which re-slotted every field that followed them: a hook proxy deployed on that
+    ///      former layout MUST NOT be upgraded to it. From this deployment on the layout is frozen again
+    ///      and append-only.
     struct MemeverseUniswapHookStorage {
         address treasury;
         address launcher;
@@ -87,9 +110,6 @@ interface IMemeverseHookStorage {
         // below is read the same way via `addressBatchStateOf`. A namespace relocation MUST update BOTH
         // Router getters in lockstep — a direct read does not auto-follow a storage move.
         mapping(address trader => mapping(PoolId => IDynamicFeeFacet.AddressBatchState)) addressBatchState;
-        // === Referral rebate state ===
-        uint24 referrerRebateBps;
-        mapping(address => mapping(Currency => uint256)) pendingRebate;
         // === Facet pointers ===
         address swapFacet;
         address dynamicFeeFacet;
@@ -98,5 +118,18 @@ interface IMemeverseHookStorage {
         // Written once by SwapFacet.beforeInitializeLogic from PoolInitializationAuth.baseFeeOnly at pool
         // creation; no setter exists, so a pool's fee mode is immutable from its first swap.
         mapping(PoolId => bool) poolDynamicFeeDisabled;
+        // === Referral state (tail) ===
+        // Written by SwapFacet.beforeSwapLogic when the Registry answers `onFirstSwap` with a trade clock (a mirror
+        // of that answer: a zero clock writes nothing, so the next swap asks again; a referrer equal to the
+        // principal is stored as unbound, with a zero referrer); read on every public swap. Nothing else writes
+        // it: an address carried by a later swap attributes that swap only. `resolved == false` means the hook
+        // holds no trade clock for this principal yet.
+        mapping(address principal => ReferralCache) referralCache;
+        // Rebate tokens the hook has taken possession of on referred swaps and not yet paid out through
+        // `payRebate`. Per-referrer ledgers live in the Registry; this counter is what backs them.
+        mapping(Currency => uint256) rebateCustody;
+        // Write-once pointer set by `initialize`. Kept in storage rather than as an immutable: a proxy
+        // initializer cannot write immutables, and delegatecalled facets could not read them.
+        address referralRegistry;
     }
 }

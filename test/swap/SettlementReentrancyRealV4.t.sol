@@ -16,6 +16,7 @@ import {IMemeverseUniswapHook} from "../../src/swap/interfaces/IMemeverseUniswap
 
 import {HookStorageHelper} from "../mocks/swap/HookStorageHelper.sol";
 import {SettlementSettleReenterer} from "../mocks/swap/SettlementSettleReenterer.sol";
+import {ReferralRegistryMock} from "../mocks/referral/ReferralRegistryMock.sol";
 
 /// @title SettlementReentrancyRealV4Test
 /// @notice Proves successful settlement reentry fund flows against the genuine v4 PoolManager delta ledger.
@@ -41,6 +42,8 @@ contract SettlementReentrancyRealV4Test is Test, HookStorageHelper {
     bool internal settlementZeroForOne;
     address internal treasury = address(0xFEE);
     address internal referrer = address(0xBEEF);
+    /// @dev Rebate share (out of the 3500 protocol share) the Registry mock returns on referred swaps.
+    uint256 internal constant REBATE_BPS = 1_000;
 
     function setUp() public {
         manager = deployRealPoolManager();
@@ -126,20 +129,33 @@ contract SettlementReentrancyRealV4Test is Test, HookStorageHelper {
         assertGt(token1.balanceOf(address(this)) - recipientOutputBefore, 0, "recipient received settlement output");
     }
 
-    /// @notice Reentrant public-swap rebates are backed by tokens held by the hook on real v4.
+    /// @notice A reentrant public swap fired from the settlement window follows the referral path on real v4:
+    ///         its rebate is taken into hook custody and is backed by tokens the hook actually holds.
     function test_SettlementTransferReentryPreservesRebateCustodyOnRealV4() public {
         MockERC20 publicInputToken = MockERC20(Currency.unwrap(publicPoolKey.currency0));
         uint256 hookInputBefore = publicInputToken.balanceOf(address(hook));
+        // The Registry answers each referred swap with 1000/3500 of the gross protocol fee as rebate.
+        ReferralRegistryMock registry = referralRegistryOf(address(hook));
+        registry.setSplitBps(REBATE_BPS, 0);
 
         _executeReentrantSettlement(abi.encodePacked(referrer), true);
 
-        uint256 pendingRebate = hook.pendingRebateOf(referrer, publicPoolKey.currency0);
+        uint256 rebateCustody = hook.rebateCustodyOf(publicPoolKey.currency0);
         assertTrue(callbackToken.reentrySwapExecuted(), "reentrant swap completed");
-        assertGt(pendingRebate, 0, "reentrant public swap accrued rebate");
+        // The reentrant swap ran under this contract's session, so it was that principal's first public
+        // swap: the packed referrer bound, and the same settlement asked the Registry for the split.
+        (address boundReferrer,,) = hook.referralCacheOf(address(this));
+        assertEq(boundReferrer, referrer, "referrer bound by the reentrant swap");
+        assertEq(registry.referredSwapCallCount(), 1, "reentrant swap accounted with the Registry once");
+        ReferralRegistryMock.ReferredSwapCall memory call = registry.lastReferredSwapCall();
+        assertEq(call.referee, address(this), "reported referee is the session principal");
+        assertEq(call.currency, Currency.unwrap(publicPoolKey.currency0), "reported fee currency");
+        assertEq(call.rebate, rebateCustody, "custody equals the rebate the Registry returned");
+        assertGt(rebateCustody, 0, "reentrant public swap took rebate custody");
         assertGe(
             publicInputToken.balanceOf(address(hook)) - hookInputBefore,
-            pendingRebate,
-            "hook custody covers pending rebate"
+            rebateCustody,
+            "hook custody is backed by tokens held"
         );
     }
 

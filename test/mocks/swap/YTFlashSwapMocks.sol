@@ -274,11 +274,10 @@ contract MockYTHook {
 /// @notice Test-only hook that exposes `launcher()` and `activeAccountSessionPrincipal()` but omits the `poolManager()`
 ///         selector, and has no `fallback`/`receive`.
 /// @dev Used to prove the router constructor is fail-closed when `hook_` has deployed code but lacks the
-///      `poolManager()` selector. The address passes the zero-address guard and the `code.length == 0` ->
-///      `HookCodeNotReady` guard (it has code), then the runtime-cast STATICCALL
-///      `IImmutableState(address(hook_)).poolManager()` hits an unknown selector with no fallback -> the EVM dispatcher
-///      reverts with empty returndata -> Solidity's high-level ABI-decode of the return value reverts, aborting
-///      deployment. This residual path is unguarded-by-named-error but still fail-closed. This mock
+///      `poolManager()` selector. The address passes the zero-address guard (it is non-zero and has code), then the
+///      runtime-cast STATICCALL `IImmutableState(address(hook_)).poolManager()` hits an unknown selector with no
+///      fallback -> the EVM dispatcher reverts with empty returndata -> Solidity's high-level ABI-decode of the return
+///      value reverts, aborting deployment. This path has no named error guard but is still fail-closed. This mock
 ///      deliberately diverges from `MockYTHook` by omitting the `poolManager` public state var so its auto-getter
 ///      selector is absent. Setters mirror `MockYTHook` for symmetry even though the failing path reverts before any
 ///      runtime call uses them.
@@ -326,15 +325,13 @@ contract MockLauncher {
 /// @notice Test-only launcher that has deployed code but deliberately omits the `getCanonicalSwapDependencies()`
 ///         selector and has no `fallback`/`receive`.
 /// @dev Used to prove the router's runtime `_validateAndResolve` path is fail-closed when `launcherAddr` has deployed
-///      code but lacks the `getCanonicalSwapDependencies()` selector. The address passes the zero-address guard and the
-///      `code.length == 0` -> `LauncherCodeNotReady` guard (it has code), then the runtime-cast STATICCALL
-///      `IMemeverseLauncher(address(launcherAddr)).getCanonicalSwapDependencies()` hits an unknown selector with no
-///      fallback -> the EVM dispatcher reverts with empty returndata -> Solidity's high-level ABI-decode reverts. This
-///      is the unguarded-by-named-error residual sub-path of the launcher resolution; it is still fail-closed (it
-///      fires before any fund action). This is the runtime analog of the constructor-side
-///      `MockYTHookMissingPoolManager`. The mock deliberately has no members: the failing path reverts before any are
-///      read, so a plain contract body is sufficient (it has deployed code, exposes no
-///      `getCanonicalSwapDependencies()` selector, and has no fallback).
+///      code but lacks the `getCanonicalSwapDependencies()` selector. The address is non-zero and has code; the
+///      runtime-cast STATICCALL `IMemeverseLauncher(address(launcherAddr)).getCanonicalSwapDependencies()` hits an
+///      unknown selector with no fallback -> the EVM dispatcher reverts with empty returndata -> Solidity's
+///      high-level ABI-decode reverts. This path has no named error guard but is still fail-closed (it fires before
+///      any fund action). This is the runtime analog of the constructor-side `MockYTHookMissingPoolManager`. The mock
+///      deliberately has no members: the failing path reverts before any are read, so a plain contract body is
+///      sufficient (it has deployed code, exposes no `getCanonicalSwapDependencies()` selector, and has no fallback).
 contract MockLauncherMissingSelector {}
 
 /// @notice Minimal `IPOLSplitter` subset for the YT Flash Swap suite: canonical verse-asset resolution plus

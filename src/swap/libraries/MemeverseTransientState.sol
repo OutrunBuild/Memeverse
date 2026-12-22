@@ -3,10 +3,14 @@ pragma solidity ^0.8.35;
 
 import {PoolId} from "@uniswap/v4-core/src/types/PoolId.sol";
 
+import {SafeCast} from "./SafeCast.sol";
+
 /// @title MemeverseTransientState
 /// @notice Thin wrapper around transient storage used by Memeverse swap flows.
 /// @dev Keeps raw `tstore` / `tload` isolated from hook business logic.
 library MemeverseTransientState {
+    using SafeCast for uint256;
+
     /// @dev Swap context carried between a `beforeSwap` push and its matching `afterSwap` consume. The
     ///      principal is the sole context-presence marker: a `SwapContext` with `principal == address(0)`
     ///      is treated as absent (wrong-pool OR never-written), and consuming it does NOT decrement depth.
@@ -15,15 +19,23 @@ library MemeverseTransientState {
         uint160 preSqrtPriceX96;
         uint256 coreTarget;
         address principal;
+        /// @notice Referral rebate of this swap, as returned by the Registry when the protocol fee is already
+        ///          known in `beforeSwap`; zero when the principal is unbound or the fee is only known after
+        ///          the core swap.
+        uint256 rebate;
+        /// @notice Referral discount of this swap, carried from `beforeSwap` the same way as `rebate`.
+        uint256 discount;
     }
 
-    // Swap-context fields share one base slot per (poolId, depth); fields are deterministic offsets from it.
+    // Swap-context words share one base slot per (poolId, depth); fields are deterministic offsets from it.
     // Mirrors Solidity's mapping-value struct layout: one keccak for collision resistance, offsets for sibling
-    // fields. Saves a keccak256 per field per swap vs per-field tagging. fee sits at offset 0 (base itself),
-    // price at offset 1, core target at offset 2, and principal at offset 3 — all four fields share the same
-    // base, so no separate collision-domain tag is needed for principal: `base = keccak(TAG, poolId, depth) - 1`
-    // is already uniform, and modular `add(base, 3)` preserves that uniformity (collision-equivalent to a
-    // distinct tag while removing one keccak per push and one per consume).
+    // words. Saves a keccak256 per field per swap vs per-field tagging. The five words are: offset 0 encoded
+    // fee (fee bps plus the protocol-fee side flag, at the base itself), offset 1 preSqrtPriceX96, offset 2
+    // coreTarget, offset 3 principal, and offset 4 packed referral word (high 128 bits = `rebate`, low 128
+    // bits = `discount`). All five share the same base, so no separate collision-domain tag is needed for
+    // offsets 1-4: `base = keccak(TAG, poolId, depth) - 1` is already uniform, and modular `add(base, n)`
+    // preserves that uniformity (collision-equivalent to a distinct tag while removing one keccak per push
+    // and one per consume).
     bytes32 private constant SWAP_CONTEXT_TAG = keccak256("mv.ts.swap.context");
     bytes32 private constant SWAP_CONTEXT_DEPTH_TAG = keccak256("mv.ts.swap.depth");
     // Active session principal. Single unkeyed slot: at most one session is active per hook per transaction.
@@ -32,26 +44,17 @@ library MemeverseTransientState {
     uint256 private constant OFFSET_CORE_TARGET = 2;
     // Principal is the 4th field sharing the swap-context base; it is the sole context-presence marker.
     uint256 private constant OFFSET_PRINCIPAL = 3;
+    // Packed referral word: high 128 bits = `rebate`, low 128 bits = `discount`. Both amounts are bounded by
+    // the protocol-fee gate (<= int128.max on the paths known in `beforeSwap`; zero on the paths where
+    // `beforeSwap` does not know them), so packing two 128-bit values into one word is lossless.
+    uint256 private constant OFFSET_REFERRAL = 4;
 
     // Per-pool swap-lifecycle reentrancy lock. A single bit is enough (acquire is exclusive), so the raw
     // keccak slot is used directly — no offset arithmetic, hence no -1 base adjustment.
     bytes32 private constant SWAP_LIFECYCLE_LOCK_TAG = keccak256("mv.ts.swap.lifecycle.lock");
 
-    /// @dev Invariant: every push unconditionally writes offset 0 (encoded fee), offset 1 (pre-swap price),
-    ///      offset 2 (transformed core target), AND principal at offset 3 of the SAME base slot, all at the
-    ///      same `(poolId, depth)` tuple. `depth` is a single global per-tx LIFO counter (push +1 / consume -1),
-    ///      NOT per-pool; the base slot is `keccak(TAG, poolId, depth) - 1`, so it recurs only when that exact
-    ///      (poolId, depth) tuple recurs (a different pool at the same depth hashes to a different slot).
-    ///      On a non-zero-principal match `consumeCurrentSwapContext` only decrements depth — it does NOT clear
-    ///      any field. Leaving the four fields written after a match is safe for three independent reasons:
-    ///      (1) any later reuse of the same `(poolId, depth)` tuple is preceded by a push that unconditionally
-    ///      overwrites all four fields, so a stale value is never read out;
-    ///      (2) a wrong-pool consume targets a different slot, because `_swapContextBaseSlot` mixes `poolId`
-    ///      into the keccak — so it cannot read a foreign pool's leftover value at its own tuple;
-    ///      (3) on the production path a consume miss is unreachable as a silent read: the only consumer
-    ///      (`SwapFacet._loadAndValidateSwapContext`) reverts with `AccountSessionContextMissing` when principal is absent, so
-    ///      no stale fee/price/core value can leak past a match gate. Transient storage also auto-clears at
-    ///      transaction end, so leftover values never persist across transactions.
+    /// @notice Pushes a swap context with zero referral amounts; delegates to `pushSwapContextWithReferral`
+    ///         with `0, 0`.
     function pushSwapContext(
         PoolId poolId,
         address principal,
@@ -59,6 +62,44 @@ library MemeverseTransientState {
         uint160 preSqrtPriceX96,
         uint256 coreTarget
     ) internal {
+        pushSwapContextWithReferral(poolId, principal, feeBps, preSqrtPriceX96, coreTarget, 0, 0);
+    }
+
+    /// @notice Pushes a swap context that also carries the swap's referral `rebate` and `discount`.
+    /// @dev Invariant: every push unconditionally writes offset 0 (encoded fee), offset 1 (pre-swap price),
+    ///      offset 2 (transformed core target), principal at offset 3, AND the packed referral word at offset
+    ///      4 of the SAME base slot, all at the same `(poolId, depth)` tuple — including the zero values
+    ///      written by the 5-arg `pushSwapContext`, so a referral amount left by an earlier context at the
+    ///      same tuple can never be read as this swap's. `depth` is a single global per-tx LIFO counter (push
+    ///      +1 / consume -1), NOT per-pool; the base slot is `keccak(TAG, poolId, depth) - 1`, so it recurs
+    ///      only when that exact (poolId, depth) tuple recurs (a different pool at the same depth hashes to a
+    ///      different slot).
+    ///      On a non-zero-principal match `consumeCurrentSwapContext` only decrements depth — it does NOT clear
+    ///      any field. Leaving the five words written after a match is safe for three independent reasons:
+    ///      (1) any later reuse of the same `(poolId, depth)` tuple is preceded by a push that unconditionally
+    ///      overwrites all five words, so a stale value is never read out;
+    ///      (2) a wrong-pool consume targets a different slot, because `_swapContextBaseSlot` mixes `poolId`
+    ///      into the keccak — so it cannot read a foreign pool's leftover value at its own tuple;
+    ///      (3) on the production path a consume miss is unreachable as a silent read: the only consumer
+    ///      (`SwapFacet._loadAndValidateSwapContext`) reverts with `AccountSessionContextMissing` when principal
+    ///      is absent, so no stale fee/price/core/referral value can leak past a match gate. Transient storage
+    ///      also auto-clears at transaction end, so leftover values never persist across transactions.
+    ///      The referral amounts are written by the push itself (never patched in afterwards), so a swap the
+    ///      Registry was not asked about in `beforeSwap` stores zeros here, and the matching `afterSwap` reads
+    ///      exactly what this swap's `beforeSwap` decided. Both amounts are narrowed to 128 bits with checked
+    ///      casts, so a library caller passing a value above `type(uint128).max` reverts rather than being
+    ///      silently truncated into the packed word.
+    function pushSwapContextWithReferral(
+        PoolId poolId,
+        address principal,
+        uint256 feeBps,
+        uint160 preSqrtPriceX96,
+        uint256 coreTarget,
+        uint256 rebate,
+        uint256 discount
+    ) internal {
+        // Checked narrowing runs before the transient depth write, so an out-of-range amount reverts first.
+        uint256 packedReferral = (uint256(rebate.toUint128()) << 128) | uint256(discount.toUint128());
         uint256 depth = _incrementSwapContextDepth();
         bytes32 base = _swapContextBaseSlot(poolId, depth);
         assembly {
@@ -66,6 +107,7 @@ library MemeverseTransientState {
             tstore(add(base, OFFSET_PRICE), preSqrtPriceX96)
             tstore(add(base, OFFSET_CORE_TARGET), coreTarget)
             tstore(add(base, OFFSET_PRINCIPAL), principal)
+            tstore(add(base, OFFSET_REFERRAL), packedReferral)
         }
     }
 
@@ -73,24 +115,27 @@ library MemeverseTransientState {
     ///      fields zero, principal == address(0)) and leaves depth unchanged when (a) depth is 0, or
     ///      (b) the `(expectedPoolId, depth)` tuple holds no principal (wrong-pool OR a zero-principal
     ///      push). Only when a non-zero principal is present does it decrement depth; it deliberately does
-    ///      NOT clear the four fields (see the push-invariant note above for why leaving them written is
+    ///      NOT clear the five words (see the push-invariant note above for why leaving them written is
     ///      safe: push overwrites on reuse, wrong-pool targets a distinct slot, and a miss reverts on the
     ///      production path). The principal presence check is the single context-match signal, so a
     ///      wrong-pool consume is indistinguishable from a missing one — by design, this prevents a stale
-    ///      or foreign context from leaking fee/price/core data into the matching afterSwap.
+    ///      or foreign context from leaking fee/price/core/referral data into the matching afterSwap.
     function consumeCurrentSwapContext(PoolId expectedPoolId) internal returns (SwapContext memory context) {
         uint256 depth = _loadSwapContextDepth();
         if (depth == 0) return context;
 
-        // Compute the base slot ONCE (mirrors `pushSwapContext`) instead of recomputing a keccak per field.
-        // Slot addresses are byte-identical to `pushSwapContext`: `base` is offset 0 (encoded fee),
-        // `base + OFFSET_PRICE` / `base + OFFSET_CORE_TARGET` / `base + OFFSET_PRINCIPAL` are the
-        // price / core-target / principal siblings sharing the same base.
+        // Compute the base slot ONCE (mirrors `pushSwapContextWithReferral`) instead of recomputing a keccak
+        // per word. Slot addresses are byte-identical to the push: `base` is offset 0 (encoded fee),
+        // `base + OFFSET_PRICE` / `base + OFFSET_CORE_TARGET` / `base + OFFSET_PRINCIPAL` /
+        // `base + OFFSET_REFERRAL` are the price / core-target / principal / packed-referral siblings sharing
+        // the same base. The packed referral word is restored into `rebate` (high 128 bits) and `discount`
+        // (low 128 bits); packing is lossless because both amounts are bounded to 128 bits at push time.
         bytes32 base = _swapContextBaseSlot(expectedPoolId, depth);
         address principal;
         uint256 encodedFeeBps;
         uint160 preSqrtPriceX96;
         uint256 coreTarget;
+        uint256 packedReferral;
         assembly {
             principal := tload(add(base, OFFSET_PRINCIPAL))
         }
@@ -102,9 +147,15 @@ library MemeverseTransientState {
             encodedFeeBps := tload(base)
             preSqrtPriceX96 := tload(add(base, OFFSET_PRICE))
             coreTarget := tload(add(base, OFFSET_CORE_TARGET))
+            packedReferral := tload(add(base, OFFSET_REFERRAL))
         }
         context = SwapContext({
-            encodedFeeBps: encodedFeeBps, preSqrtPriceX96: preSqrtPriceX96, coreTarget: coreTarget, principal: principal
+            encodedFeeBps: encodedFeeBps,
+            preSqrtPriceX96: preSqrtPriceX96,
+            coreTarget: coreTarget,
+            principal: principal,
+            rebate: packedReferral >> 128,
+            discount: packedReferral & uint256(type(uint128).max)
         });
         _setSwapContextDepth(depth - 1);
     }

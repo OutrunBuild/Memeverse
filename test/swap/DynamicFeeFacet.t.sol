@@ -445,6 +445,7 @@ contract DynamicFeeFacetTest is Test {
             params.preSqrtPriceX96,
             params.zeroForOne,
             params.amountSpecified,
+            params.protocolFeeOnInput,
             settlementPlan,
             originalCurve,
             capacity

@@ -18,22 +18,6 @@ interface IMemeverseYTFlashSwapRouter {
     /// @notice Reverts when the constructor is deployed with a zero-address `manager_`, `hook_`, or `splitter_`.
     error ZeroAddress();
 
-    /// @notice Reverts when the constructor is deployed with a `hook_` that has no deployed code.
-    /// @dev Checked before reading `hook_.poolManager()` so a no-code hook fails with a named error instead of an
-    ///      opaque ABI-decode revert from the immutable-getter STATICCALL.
-    error HookCodeNotReady(address hook);
-
-    /// @notice Reverts when the constructor is deployed with a `manager_` that has no deployed code.
-    /// @dev Checked before the diagonal `manager_ == hook_.poolManager()` compare so a no-code manager fails with a named
-    ///      error. `manager_` is already bound as the `SafeCallback`/`ImmutableState` immutable `poolManager` before the
-    ///      constructor body runs; this check cannot prevent that binding, but it prevents the deployment from succeeding.
-    error PoolManagerCodeNotReady(address poolManager);
-
-    /// @notice Reverts when the constructor is deployed with a `splitter_` that has no deployed code.
-    /// @dev Mirrors `HookCodeNotReady`: a no-code `splitter_` would otherwise first fail as an opaque ABI-decode revert
-    ///      at the runtime `getPTAndYTAndPOL` / `split` / `merge` calls.
-    error SplitterCodeNotReady(address splitter);
-
     /// @notice Reverts when the constructor `manager_` differs from the hook's immutable PoolManager.
     /// @dev Operational guardrail (not a security boundary): the Router and Hook each bind an immutable PoolManager;
     ///      a mismatch would make every swap revert at the Hook's `onlyPoolManager`. Mirrors the codebase's
@@ -68,14 +52,8 @@ interface IMemeverseYTFlashSwapRouter {
         address expectedHook, address canonicalHook, address expectedSplitter, address canonicalSplitter
     );
 
-    /// @notice Reverts when the hook's current launcher is the zero address or has no deployed code.
-    /// @dev Checked before the `getCanonicalSwapDependencies()` external read so a no-code launcher fails with a named
-    ///      error instead of an opaque ABI-decode revert from the empty-return STATICCALL. Mirrors the constructor's
-    ///      `HookCodeNotReady` code-length-first ordering.
-    error LauncherCodeNotReady(address launcher);
-
-    /// @notice Reverts when the canonical splitter returns a zero, repeated, or non-contract (no deployed code)
-    ///         PT/YT/POL address for `verseId`.
+    /// @notice Reverts when the canonical splitter returns a zero or repeated PT/YT/POL address for `verseId`.
+    /// @dev Codeless asset addresses pass this check and fail closed at the router's `balanceOf` calls.
     error InvalidCanonicalVerseAssets(uint256 verseId, address pt, address yt, address pol);
 
     // =====================================================================================

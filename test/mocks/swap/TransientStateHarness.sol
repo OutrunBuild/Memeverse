@@ -47,6 +47,21 @@ contract TransientStateHarness {
         MemeverseTransientState.pushSwapContext(poolId, principal, feeBps, preSqrtPriceX96, coreTarget);
     }
 
+    /// @notice Thin wrapper over `pushSwapContextWithReferral`, the push that also carries rebate/discount.
+    function pushSwapContextWithReferralDirect(
+        PoolId poolId,
+        address principal,
+        uint256 feeBps,
+        uint160 preSqrtPriceX96,
+        uint256 coreTarget,
+        uint256 rebate,
+        uint256 discount
+    ) external {
+        MemeverseTransientState.pushSwapContextWithReferral(
+            poolId, principal, feeBps, preSqrtPriceX96, coreTarget, rebate, discount
+        );
+    }
+
     /// @notice Thin wrapper over `consumeCurrentSwapContext` returning the full `SwapContext` struct.
     function consumeCurrentSwapContextDirect(PoolId poolId)
         external

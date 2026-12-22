@@ -114,41 +114,13 @@ contract MemeverseYTFlashSwapRouterTest is Test {
         );
     }
 
-    /// @notice Rejects deployment when `hook_` is a non-zero address with no deployed code, so the `poolManager()`
-    ///         STATICCALL fails with a named error instead of an opaque ABI-decode revert.
+    /// @notice Rejects deployment when `hook_` is a non-zero address with no deployed code; the direct
+    ///         `hook_.poolManager()` read fails closed.
     function testConstructor_RevertsWhenHookHasNoCode() public {
         address noCodeHook = makeAddr("noCodeHook");
-        vm.expectRevert(abi.encodeWithSelector(IMemeverseYTFlashSwapRouter.HookCodeNotReady.selector, noCodeHook));
+        vm.expectRevert();
         new MemeverseYTFlashSwapRouter(
             IPoolManager(address(manager)), IMemeverseUniswapHook(noCodeHook), IPOLSplitter(address(splitter))
-        );
-    }
-
-    /// @notice Rejects deployment when `manager_` is a non-zero address with no deployed code, even when the hook reports
-    ///         the same address as its `poolManager` (which would otherwise pass the diagonal compare). A no-code manager
-    ///         cannot service `unlock`/`swap`, and the binding is immutable, so the constructor must fail-closed.
-    function testConstructor_RevertsWhenManagerHasNoCode() public {
-        address noCodeManager = makeAddr("noCodeManager");
-        // Make the hook report the same no-code address so the diagonal compare would pass without the code check.
-        hook.setPoolManager(IPoolManager(noCodeManager));
-        vm.expectRevert(
-            abi.encodeWithSelector(IMemeverseYTFlashSwapRouter.PoolManagerCodeNotReady.selector, noCodeManager)
-        );
-        new MemeverseYTFlashSwapRouter(
-            IPoolManager(noCodeManager), IMemeverseUniswapHook(address(hook)), IPOLSplitter(address(splitter))
-        );
-    }
-
-    /// @notice Rejects deployment when `splitter_` is a non-zero address with no deployed code. A no-code splitter cannot
-    ///         service `getPTAndYTAndPOL` / `split` / `merge`, and the binding is immutable, so the constructor must
-    ///         fail-closed instead of letting the deployment succeed and revert opaquely at the first runtime call.
-    function testConstructor_RevertsWhenSplitterHasNoCode() public {
-        address noCodeSplitter = makeAddr("noCodeSplitter");
-        vm.expectRevert(
-            abi.encodeWithSelector(IMemeverseYTFlashSwapRouter.SplitterCodeNotReady.selector, noCodeSplitter)
-        );
-        new MemeverseYTFlashSwapRouter(
-            IPoolManager(address(manager)), IMemeverseUniswapHook(address(hook)), IPOLSplitter(noCodeSplitter)
         );
     }
 
@@ -175,14 +147,54 @@ contract MemeverseYTFlashSwapRouterTest is Test {
         assertTrue(address(r) != address(0));
     }
 
+    /// @notice A router whose immutable PoolManager has no code at runtime fails closed at the first
+    ///         unlock on both entries; the codeless `unlock` call returns empty data, which the
+    ///         high-level bytes decode rejects with an empty revert before any fund action.
+    function test_RevertWhen_PoolManagerHasNoCodeAtRuntime() public {
+        address noCodeManager = makeAddr("noCodeManager");
+        hook.setPoolManager(IPoolManager(noCodeManager));
+        router = new MemeverseYTFlashSwapRouter(
+            IPoolManager(noCodeManager), IMemeverseUniswapHook(address(hook)), IPOLSplitter(address(splitter))
+        );
+        hook.setActivePrincipal(account);
+
+        vm.prank(account);
+        vm.expectRevert(bytes(""));
+        router.swapPOLForExactYT(VERSE_ID, EXACT_YT, EXACT_YT, PRICE_LIMIT, recipient, block.timestamp, referrer);
+
+        vm.prank(account);
+        vm.expectRevert(bytes(""));
+        router.swapExactYTForPOL(VERSE_ID, EXACT_YT, 0, PRICE_LIMIT, recipient, block.timestamp, referrer);
+    }
+
+    /// @notice A router whose immutable POLSplitter has no code at runtime fails closed while
+    ///         resolving canonical verse assets; the codeless `getPTAndYTAndPOL` call returns empty
+    ///         data, which the high-level decode rejects with an empty revert before any fund action.
+    function test_RevertWhen_SplitterHasNoCodeAtRuntime() public {
+        address noCodeSplitter = makeAddr("noCodeSplitter");
+        launcher.setCanonicalSplitter(noCodeSplitter);
+        router = new MemeverseYTFlashSwapRouter(
+            IPoolManager(address(manager)), IMemeverseUniswapHook(address(hook)), IPOLSplitter(noCodeSplitter)
+        );
+        hook.setActivePrincipal(account);
+
+        vm.prank(account);
+        vm.expectRevert(bytes(""));
+        router.swapPOLForExactYT(VERSE_ID, EXACT_YT, EXACT_YT, PRICE_LIMIT, recipient, block.timestamp, referrer);
+
+        vm.prank(account);
+        vm.expectRevert(bytes(""));
+        router.swapExactYTForPOL(VERSE_ID, EXACT_YT, 0, PRICE_LIMIT, recipient, block.timestamp, referrer);
+    }
+
     /// @notice Rejects deployment when `hook_` has code but lacks the `poolManager()` selector, so the constructor's
     ///         STATICCALL reverts instead of deploying a router bound to a hook whose PoolManager cannot be read.
     function testConstructor_RevertsWhenHookMissingPoolManagerSelector() public {
         MockYTHookMissingPoolManager missingSelectorHook = new MockYTHookMissingPoolManager();
-        // The address passes the zero-address and `code.length == 0` guards (it has code), then the runtime-cast
-        // STATICCALL `IImmutableState(address(hook_)).poolManager()` hits an unknown selector with no fallback. The
-        // EVM dispatcher reverts with empty returndata and Solidity's high-level ABI-decode reverts; the empty
-        // revert payload is pinned exactly so any other failure mode fails the test.
+        // The address is non-zero and has code, so it reaches the direct runtime-cast
+        // STATICCALL `IImmutableState(address(hook_)).poolManager()`, which hits an unknown selector with no
+        // fallback. The EVM dispatcher reverts with empty returndata and Solidity's high-level ABI-decode reverts;
+        // the empty revert payload is pinned exactly so any other failure mode fails the test.
         vm.expectRevert(bytes(""));
         new MemeverseYTFlashSwapRouter(
             IPoolManager(address(manager)),
@@ -327,10 +339,9 @@ contract MemeverseYTFlashSwapRouterTest is Test {
         router.swapExactYTForPOL(VERSE_ID, EXACT_YT, 0, PRICE_LIMIT, recipient, block.timestamp, referrer);
     }
 
-    /// @dev The hook's launcher binding points at the zero address (e.g. launcher never set, or `setLauncher(address(0))`
-    ///      would-be path) before the `getCanonicalSwapDependencies()` external read, so the router fails with the
-    ///      named `LauncherCodeNotReady` instead of an opaque ABI-decode revert from the empty-return call. Fires
-    ///      inside `_validateAndResolve` before any fund action on both entries.
+    /// @dev The hook's launcher binding points at the zero address or a codeless address; the direct
+    ///      `getCanonicalSwapDependencies()` call fails closed on the empty-return decode before any fund action on
+    ///      both entries. Fires inside `_validateAndResolve`.
     function test_RevertWhen_LauncherIsZeroOrNoCode() public {
         hook.setActivePrincipal(account);
 
@@ -339,44 +350,33 @@ contract MemeverseYTFlashSwapRouterTest is Test {
         hook.setLauncher(zeroLauncher);
         // Buy path: guard fires before `_runFlashSwap`/swap and before the cost `transferFrom`.
         vm.prank(account);
-        vm.expectRevert(abi.encodeWithSelector(IMemeverseYTFlashSwapRouter.LauncherCodeNotReady.selector, zeroLauncher));
+        vm.expectRevert();
         router.swapPOLForExactYT(VERSE_ID, EXACT_YT, EXACT_YT, PRICE_LIMIT, recipient, block.timestamp, referrer);
         // Sell path: guard fires before `_runFlashSwap`/swap and before the payer YT `transferFrom`.
         vm.prank(account);
-        vm.expectRevert(abi.encodeWithSelector(IMemeverseYTFlashSwapRouter.LauncherCodeNotReady.selector, zeroLauncher));
+        vm.expectRevert();
         router.swapExactYTForPOL(VERSE_ID, EXACT_YT, 0, PRICE_LIMIT, recipient, block.timestamp, referrer);
 
         // No-code launcher: hook.launcher() returns a non-zero EOA with no deployed code.
         address noCodeLauncher = makeAddr("noCodeLauncher");
         hook.setLauncher(noCodeLauncher);
         vm.prank(account);
-        vm.expectRevert(
-            abi.encodeWithSelector(IMemeverseYTFlashSwapRouter.LauncherCodeNotReady.selector, noCodeLauncher)
-        );
+        vm.expectRevert();
         router.swapPOLForExactYT(VERSE_ID, EXACT_YT, EXACT_YT, PRICE_LIMIT, recipient, block.timestamp, referrer);
         vm.prank(account);
-        vm.expectRevert(
-            abi.encodeWithSelector(IMemeverseYTFlashSwapRouter.LauncherCodeNotReady.selector, noCodeLauncher)
-        );
+        vm.expectRevert();
         router.swapExactYTForPOL(VERSE_ID, EXACT_YT, 0, PRICE_LIMIT, recipient, block.timestamp, referrer);
-
-        // No underlying swap ever ran across all 4 cases.
-        assertEq(manager.swapCount(), 0);
 
         // Restore the setUp launcher binding so the mutation does not leak into sibling tests in this contract.
         hook.setLauncher(address(launcher));
     }
 
-    /// @dev Mirrors `testConstructor_RevertsWhenHookMissingPoolManagerSelector` on the runtime path: the launcher has
-    ///      deployed code, so it passes the zero-address and `code.length == 0` -> `LauncherCodeNotReady` guards at the
-    ///      `_validateAndResolve` named-error check, then the runtime-cast STATICCALL
-    ///      `IMemeverseLauncher(address(launcherAddr)).getCanonicalSwapDependencies()` hits an unknown selector with no
-    ///      fallback. The EVM dispatcher reverts with empty returndata and Solidity's high-level ABI-decode reverts
-    ///      opaquely (no named selector applies). This is the symmetric counterpart to the named-error
-    ///      `test_RevertWhen_LauncherIsZeroOrNoCode`, covering the launcher-resolution residual sub-path that the named
-    ///      guard does not reach. It fires before any fund action, so the behavior is fail-closed. The revert form is
-    ///      opaque, so a bare `vm.expectRevert()` locks the fail-closed behavior without over-coupling to the opaque
-    ///      revert form.
+    /// @dev Runtime launcher that has deployed code but lacks `getCanonicalSwapDependencies()` and has no fallback.
+    ///      The runtime-cast STATICCALL `IMemeverseLauncher(address(launcherAddr)).getCanonicalSwapDependencies()` hits
+    ///      an unknown selector with no fallback; the EVM dispatcher reverts with empty returndata and Solidity's
+    ///      high-level ABI-decode reverts opaquely (no named selector applies). Fires before any fund action, so the
+    ///      behavior is fail-closed. The revert form is opaque, so a bare `vm.expectRevert()` locks the fail-closed
+    ///      behavior without over-coupling to the opaque revert form.
     function test_RevertWhen_LauncherHasCodeButMissingSelector() public {
         hook.setActivePrincipal(account);
 
@@ -393,9 +393,6 @@ contract MemeverseYTFlashSwapRouterTest is Test {
         vm.prank(account);
         vm.expectRevert(bytes(""));
         router.swapExactYTForPOL(VERSE_ID, EXACT_YT, 0, PRICE_LIMIT, recipient, block.timestamp, referrer);
-
-        // No underlying swap ever ran across both cases.
-        assertEq(manager.swapCount(), 0);
 
         // Restore the setUp launcher binding so the mutation does not leak into sibling tests in this contract.
         hook.setLauncher(address(launcher));
@@ -794,26 +791,16 @@ contract MemeverseYTFlashSwapRouterTest is Test {
         splitter.setVerseAssets(VERSE_ID, address(pt), address(yt), address(pol));
     }
 
-    /// @dev The canonical verse-asset guard also rejects a non-contract (EOA) returned by the canonical splitter, e.g. an
-    ///      EOA stored as `pol` under launcher misconfiguration. The zero/duplicate check passes (the EOA is nonzero and
-    ///      distinct), so without this guard the next `_snapshotBalances` would do an `IERC20.balanceOf` STATICCALL to a
-    ///      non-contract and revert opaquely with no selector. Fires inside `_validateAndResolve` before any POL is pulled
-    ///      on the buy path, so the fund-move values are unused.
+    /// @dev A non-contract (EOA) returned by the canonical splitter as `pol` passes the zero/duplicate asset check
+    ///      (the EOA is nonzero and distinct) and fails closed at the `_snapshotBalances` `IERC20.balanceOf` call,
+    ///      before any swap or POL pull on the buy path.
     function test_RevertWhen_BuyCanonicalVerseAssetHasNoCode() public {
         hook.setActivePrincipal(account);
 
         address eoaPol = makeAddr("eoaPol");
         splitter.setVerseAssets(VERSE_ID, address(pt), address(yt), eoaPol);
         vm.prank(account);
-        vm.expectRevert(
-            abi.encodeWithSelector(
-                IMemeverseYTFlashSwapRouter.InvalidCanonicalVerseAssets.selector,
-                VERSE_ID,
-                address(pt),
-                address(yt),
-                eoaPol
-            )
-        );
+        vm.expectRevert();
         router.swapPOLForExactYT(VERSE_ID, EXACT_YT, EXACT_YT, BUY_PRICE_LIMIT, recipient, block.timestamp, referrer);
 
         // Restore the setUp binding so the mutated VERSE_ID assets do not leak into sibling tests in this contract.
@@ -1363,24 +1350,15 @@ contract MemeverseYTFlashSwapRouterTest is Test {
         splitter.setVerseAssets(VERSE_ID, address(pt), address(yt), address(pol));
     }
 
-    /// @dev Sell-side mirror of `test_RevertWhen_BuyCanonicalVerseAssetHasNoCode`: an EOA `pol` reverts with the named
-    ///      error instead of an opaque ABI-decode revert from the `_snapshotBalances` STATICCALL. Fires inside
-    ///      `_validateAndResolve` before any YT is pulled on the sell path, so the fund-move values are unused.
+    /// @dev Sell-side mirror of `test_RevertWhen_BuyCanonicalVerseAssetHasNoCode`: an EOA `pol` passes the
+    ///      zero/duplicate asset check and fails closed at `_snapshotBalances` `balanceOf` before any swap or YT pull.
     function test_RevertWhen_SellCanonicalVerseAssetHasNoCode() public {
         hook.setActivePrincipal(account);
 
         address eoaPol = makeAddr("eoaPol");
         splitter.setVerseAssets(VERSE_ID, address(pt), address(yt), eoaPol);
         vm.prank(account);
-        vm.expectRevert(
-            abi.encodeWithSelector(
-                IMemeverseYTFlashSwapRouter.InvalidCanonicalVerseAssets.selector,
-                VERSE_ID,
-                address(pt),
-                address(yt),
-                eoaPol
-            )
-        );
+        vm.expectRevert();
         router.swapExactYTForPOL(VERSE_ID, EXACT_YT, 0, SELL_PRICE_LIMIT, recipient, block.timestamp, referrer);
 
         // Restore the setUp binding so the mutated VERSE_ID assets do not leak into sibling tests in this contract.

@@ -18,10 +18,20 @@ import {UniswapLP} from "./tokens/UniswapLP.sol";
 import {IDynamicFeeFacet} from "./interfaces/IDynamicFeeFacet.sol";
 import {IMemeverseUniswapHook} from "./interfaces/IMemeverseUniswapHook.sol";
 import {IMemeverseUniswapHookLens} from "./interfaces/IMemeverseUniswapHookLens.sol";
+import {IMemeverseReferralRegistry} from "../referral/interfaces/IMemeverseReferralRegistry.sol";
 
 /// @title MemeverseUniswapHookLens
 /// @notice Stateless read-only calculator for Memeverse hook quote and fee preview APIs.
 /// @dev This contract assumes the queried hook and this lens are bound to the same PoolManager.
+///      A quote also previews the referral economics of the swap by reading the hook's referral Registry.
+///      The hook's fee bridge only knows the swap without its referral discount, so the discount is landed
+///      here through the same settlement math the hook executes with. A quote is wei-identical to the swap
+///      it previews only under two conditions: the price path of the swap stays inside one tick-bitmap word,
+///      and the request does not exactly fill the trader's price limit. Outside them the two differ by a few
+///      wei of rounding: a quote replays the curve in one step, while the pool core takes one step per word
+///      edge it crosses and rounds the price at the end of each. At a word edge a wei short of the one-step
+///      capacity a quote even calls a request executable whose swap reverts without a discount, so a caller
+///      must send a slippage limit instead of the quoted amount.
 contract MemeverseUniswapHookLens is IMemeverseUniswapHookLens {
     using StateLibrary for IPoolManager;
 
@@ -39,6 +49,30 @@ contract MemeverseUniswapHookLens is IMemeverseUniswapHookLens {
         view
         returns (IMemeverseUniswapHook.SwapQuote memory quote)
     {
+        return _quoteSwap(hook, key, params, trader, address(0));
+    }
+
+    /// @inheritdoc IMemeverseUniswapHookLens
+    function quoteSwapWithReferrer(
+        IMemeverseUniswapHook hook,
+        PoolKey calldata key,
+        SwapParams calldata params,
+        address trader,
+        address referrerHint
+    ) external view returns (IMemeverseUniswapHook.SwapQuote memory quote) {
+        return _quoteSwap(hook, key, params, trader, referrerHint);
+    }
+
+    /// @dev Body of both quote entries. `referrerHint` is the referrer address the swap's hook data would
+    ///      carry: it attributes the previewed swap the way execution attributes it, on a trader's first
+    ///      swap on this chain and on every later one.
+    function _quoteSwap(
+        IMemeverseUniswapHook hook,
+        PoolKey calldata key,
+        SwapParams calldata params,
+        address trader,
+        address referrerHint
+    ) internal view returns (IMemeverseUniswapHook.SwapQuote memory quote) {
         SwapGuardMath.revertIfNativeCurrencyUnsupported(key.currency0, key.currency1);
         if (address(key.hooks) != address(hook)) revert IMemeverseUniswapHook.HookAddressMismatch();
         PoolId poolId = key.toId();
@@ -71,6 +105,8 @@ contract MemeverseUniswapHookLens is IMemeverseUniswapHookLens {
         quote.estimatedUserOutputAmount = feeQuote.estimatedOutputAmount;
         if (params.amountSpecified == 0) return quote;
 
+        // Undiscounted leg: the bridge quotes the swap without its referral discount. Its amounts are
+        // cross-checked against the shared settlement math, which also yields the gross protocol fee.
         OrdinarySwapMath.FeeSplit memory feeSplit = OrdinarySwapMath.deriveFeeSplit(feeQuote.feeBps);
         OrdinarySwapMath.SettlementPlan memory settlementPlan =
             OrdinarySwapMath.deriveSettlementPlan(params.amountSpecified, protocolFeeOnInput, feeSplit);
@@ -82,13 +118,6 @@ contract MemeverseUniswapHookLens is IMemeverseUniswapHookLens {
             uint256 appliedInputFeeBps = protocolFeeOnInput ? feeSplit.totalFeeBps : feeSplit.lpFeeBps;
             uint256 inputSurvivalBps = FeeMath.BPS_BASE - appliedInputFeeBps;
             finalCurve.coreInput = FullMath.mulDiv(feeQuote.estimatedInputAmount, inputSurvivalBps, FeeMath.BPS_BASE);
-            // Paired floor/ceil operations recover the unique core input represented by the final gross input.
-            if (
-                FullMath.mulDivRoundingUp(finalCurve.coreInput, FeeMath.BPS_BASE, inputSurvivalBps)
-                    != feeQuote.estimatedInputAmount
-            ) {
-                revert OrdinarySwapMath.FinalTargetNotMet();
-            }
         }
 
         OrdinarySwapMath.FinalSettlement memory finalSettlement = OrdinarySwapMath.deriveFinalSettlement(
@@ -98,8 +127,62 @@ contract MemeverseUniswapHookLens is IMemeverseUniswapHookLens {
             finalSettlement.userInput != feeQuote.estimatedInputAmount
                 || finalSettlement.userNetOutput != feeQuote.estimatedOutputAmount
         ) revert OrdinarySwapMath.FinalTargetNotMet();
+
+        // Referral leg. `protocolFee` is P, the gross protocol fee, because nothing was discounted above; it
+        // is the same amount the hook reports to the Registry when it settles this swap.
+        uint256 grossProtocolFee = finalSettlement.protocolFee;
+        (uint256 rebate, uint256 discount) =
+            _previewReferral(hook, key, params.zeroForOne, trader, referrerHint, protocolFeeOnInput, grossProtocolFee);
+        // Same conservation guard the hook applies to the Registry's settlement answer, so a quote can never
+        // show a negative treasury share.
+        SwapGuardMath.revertIfReferralAmountsExceedProtocolFee(rebate, discount, grossProtocolFee);
+
+        if (discount != 0) {
+            // Every request shape settles the discount on the trader's side through the shared math, so the
+            // discount is landed on the undiscounted plan already derived above. `lpFee` and the gross
+            // `protocolFee` do not depend on the discount.
+            settlementPlan =
+                OrdinarySwapMath.applyDiscount(settlementPlan, params.amountSpecified, protocolFeeOnInput, discount);
+            if (
+                (params.amountSpecified < 0 && protocolFeeOnInput)
+                    || (params.amountSpecified > 0 && !protocolFeeOnInput)
+            ) {
+                // Exact-in with the fee on the input: the discount stays inside the trader's input and is swapped
+                // by the core, so the core input target grew and the bridge curve no longer describes the swap.
+                // Exact-out with the fee on the output: the hook reserves only `P - discount` of the output, so
+                // the pool is asked for the undiscounted target less the discount and moves a smaller core input.
+                // The shared quote curve derives that execution target from the plan itself.
+                finalCurve =
+                    _discountedFinalQuoteCurve(liquidity, preSqrtPriceX96, params, protocolFeeOnInput, settlementPlan);
+                if (params.amountSpecified > 0) {
+                    // The LP fee is still the undiscounted one. It is defined on the core input of the undiscounted
+                    // target, which the same request pays without a discount, never on the smaller input just quoted;
+                    // the shared helper seeds it on the plan off that target.
+                    OrdinarySwapMath.seedUndiscountedExactOutLpFee(
+                        settlementPlan, liquidity, preSqrtPriceX96, params.zeroForOne, feeSplit.lpFeeBps
+                    );
+                }
+                finalSettlement = OrdinarySwapMath.deriveFinalSettlement(
+                    params.amountSpecified, protocolFeeOnInput, feeSplit, settlementPlan, finalCurve
+                );
+            } else {
+                // Exact-in / fee-on-output and exact-out / fee-on-input keep the bridge curve, so the discount
+                // lands directly on the already-derived final settlement.
+                finalSettlement = OrdinarySwapMath.applyDiscount(
+                    finalSettlement, params.amountSpecified, protocolFeeOnInput, discount
+                );
+            }
+            // The discounted swap has its own core and trader amounts that the undiscounted bridge check does
+            // not cover; a discounted amount that cannot fit a PoolManager int128 delta would make execution
+            // revert, so the quote rejects it too.
+            OrdinarySwapMath.revertIfAmountsAreNotRepresentable(finalCurve, finalSettlement);
+            quote.estimatedUserInputAmount = finalSettlement.userInput;
+            quote.estimatedUserOutputAmount = finalSettlement.userNetOutput;
+        }
         quote.estimatedLpFeeAmount = finalSettlement.lpFee;
-        quote.estimatedProtocolFeeAmount = finalSettlement.protocolFee;
+        quote.estimatedProtocolFeeAmount = finalSettlement.protocolFee - finalSettlement.discount;
+        quote.referralRebateAmount = rebate;
+        quote.referralDiscountAmount = finalSettlement.discount;
     }
 
     /// @inheritdoc IMemeverseUniswapHookLens
@@ -188,5 +271,78 @@ contract MemeverseUniswapHookLens is IMemeverseUniswapHookLens {
         if (amountSpecified == 0) return;
         if (hook.cachedLpTotalSupply(poolId) != 0) return;
         SwapGuardMath.revertIfOrphanedLiquidity(liquidity);
+    }
+
+    /// @dev Read-only referral preview of one swap, routed the way the hook settles it. The previewed fee
+    ///      currency is the leg the protocol fee is charged on. The preview entry is chosen by the trade
+    ///      clock alone: a trader that has not traded yet is previewed as a first swap, any other as a
+    ///      referred swap. Both take the swap's referrer address, so the preview follows the referrer of
+    ///      that one swap (the address when it is valid, otherwise the trader's binding) whatever the
+    ///      trader's state. Nothing is previewed for the zero trader, which no account session can have as
+    ///      principal, or for a hook that has no referral Registry.
+    function _previewReferral(
+        IMemeverseUniswapHook hook,
+        PoolKey calldata key,
+        bool zeroForOne,
+        address trader,
+        address referrerHint,
+        bool protocolFeeOnInput,
+        uint256 protocolFee
+    ) internal view returns (uint256 rebate, uint256 discount) {
+        if (trader == address(0)) return (0, 0);
+        IMemeverseReferralRegistry registry = IMemeverseReferralRegistry(hook.referralRegistry());
+        if (address(registry) == address(0)) return (0, 0);
+        // Execution accounts only the hook this Registry is bound to (`onFirstSwap` /
+        // `onReferredSwap` are onlyHook). An unbound Registry or one bound to another hook makes
+        // the swap revert NotHook, so the quote fails closed with the same error instead of
+        // previewing referral amounts.
+        if (registry.hook() != address(hook)) revert IMemeverseReferralRegistry.NotHook();
+
+        (Currency currencyIn, Currency currencyOut) = SwapFeeMath.swapCurrencies(key, zeroForOne);
+        address feeCurrency = Currency.unwrap(protocolFeeOnInput ? currencyIn : currencyOut);
+        if (!registry.hasTraded(trader)) {
+            // Only the two amounts shape a quote; the tier and the eligibility flag are informational.
+            // forge-lint: disable-next-line(unused-return)
+            (, rebate, discount,) = registry.previewFirstSwap(trader, referrerHint, feeCurrency, protocolFee);
+        } else {
+            // forge-lint: disable-next-line(unused-return)
+            (, rebate, discount,) = registry.previewReferral(trader, referrerHint, feeCurrency, protocolFee);
+        }
+    }
+
+    /// @dev Final curve of a discounted swap as the shared quote math sees it, replayed from the original request
+    ///      curve and against the direction-specific capacity stop.
+    ///      `settlementPlan` is the discount-carrying plan: the shared quote curve derives the execution target
+    ///      through `poolExecutionTarget`, which is the plan's core input target on an exact-in swap with the fee
+    ///      on the input (it grew by the discount because the discount rides the trader's input), the undiscounted
+    ///      core output target minus the discount on an exact-output swap with the fee on the output, and the
+    ///      plan target on the other two paths. The executability gate uses the plan's stored core target:
+    ///      `coreInputTarget` on exact-in (which already grew by the discount on exact-in / fee-on-input) and
+    ///      `coreOutputTarget` on exact-out (the undiscounted target, not the reduced pool execution target).
+    ///      The bridge curve describes neither.
+    ///      The replay runs the same capacity and price-limit gate as execution on the target it is given: an
+    ///      exact-in request that fits only without the discount reverts here too.
+    function _discountedFinalQuoteCurve(
+        uint128 liquidity,
+        uint160 preSqrtPriceX96,
+        SwapParams calldata params,
+        bool protocolFeeOnInput,
+        OrdinarySwapMath.SettlementPlan memory settlementPlan
+    ) private pure returns (OrdinarySwapMath.CurveResult memory finalCurve) {
+        OrdinarySwapMath.CurveResult memory originalCurve = OrdinarySwapMath.calculateOriginalRequestCurve(
+            liquidity, preSqrtPriceX96, params.zeroForOne, params.amountSpecified
+        );
+        OrdinarySwapMath.CapacityResult memory capacity =
+            OrdinarySwapMath.calculateCapacity(liquidity, preSqrtPriceX96, params.zeroForOne, params.sqrtPriceLimitX96);
+        return OrdinarySwapMath.calculateFinalQuoteCurve(
+            liquidity,
+            preSqrtPriceX96,
+            params.zeroForOne,
+            params.amountSpecified,
+            protocolFeeOnInput,
+            settlementPlan,
+            originalCurve,
+            capacity
+        );
     }
 }

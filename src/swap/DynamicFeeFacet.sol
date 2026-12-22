@@ -21,7 +21,7 @@ import {SafeCast} from "./libraries/SafeCast.sol";
 ///
 ///      Storage layout frozen — see `IMemeverseHookStorage` (authoritative source).
 ///
-///      State is keyed directly by `PoolId` (and `trader` / `referrer`) in the Router's shared storage;
+///      State is keyed directly by `PoolId` (and `trader`) in the Router's shared storage;
 ///      the Router is the single trusted dispatcher. The pure/view algorithm bodies (EWVWAP, volatility,
 ///      short-impact, and launch-decay math) live in `DynamicFeeMath` and inline at each call site.
 ///      This facet keeps the external
@@ -178,6 +178,7 @@ contract DynamicFeeFacet layout at erc7201("outrun.storage.MemeverseUniswapHook"
             params.preSqrtPriceX96,
             params.zeroForOne,
             params.amountSpecified,
+            params.protocolFeeOnInput,
             settlementPlan,
             originalCurve,
             capacity
@@ -185,7 +186,7 @@ contract DynamicFeeFacet layout at erc7201("outrun.storage.MemeverseUniswapHook"
         OrdinarySwapMath.FinalSettlement memory finalSettlement = OrdinarySwapMath.deriveFinalSettlement(
             params.amountSpecified, params.protocolFeeOnInput, feeSplit, settlementPlan, finalCurve
         );
-        _revertIfQuoteAmountsAreNotRepresentable(finalCurve, finalSettlement);
+        OrdinarySwapMath.revertIfAmountsAreNotRepresentable(finalCurve, finalSettlement);
 
         result.estimatedInputAmount = finalSettlement.userInput;
         result.estimatedOutputAmount = finalSettlement.userNetOutput;
@@ -237,18 +238,6 @@ contract DynamicFeeFacet layout at erc7201("outrun.storage.MemeverseUniswapHook"
         result.spotBeforeX18 = selectedFee.spotBeforeX18;
         result.spotAfterX18 = selectedFee.spotAfterX18;
         result.isAdverse = selectedFee.isAdverse;
-    }
-
-    /// @dev PoolManager and hook callback deltas are int128. Reject known-unrepresentable quotes early.
-    function _revertIfQuoteAmountsAreNotRepresentable(
-        OrdinarySwapMath.CurveResult memory finalCurve,
-        OrdinarySwapMath.FinalSettlement memory finalSettlement
-    ) internal pure {
-        uint256 largestDelta = uint256(uint128(type(int128).max));
-        if (
-            finalCurve.coreInput > largestDelta || finalCurve.coreGrossOutput > largestDelta
-                || finalSettlement.userInput > largestDelta || finalSettlement.userNetOutput > largestDelta
-        ) revert OrdinarySwapMath.AmountNotRepresentable();
     }
 
     /// @dev Updates the post-swap volatility deviation accumulator: computes price-move steps against the

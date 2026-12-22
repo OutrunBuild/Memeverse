@@ -80,15 +80,6 @@ contract MemeverseYTFlashSwapRouter is SafeCallback, ReentrancyGuardTransient, I
         if (address(manager_) == address(0) || address(hook_) == address(0) || address(splitter_) == address(0)) {
             revert ZeroAddress();
         }
-        // Code-readiness for all three immutable executable dependencies (after the zero-address guard, before the
-        // diagonal `manager_ == hook_.poolManager()` compare). `manager_` is already bound as the SafeCallback/
-        // ImmutableState immutable `poolManager` before this body runs — the checks cannot undo that binding, but they
-        // make a misconfigured deployment revert with a named error instead of an opaque ABI-decode revert from the next
-        // STATICCALL (e.g. `hook_.poolManager()` for `hook_`, or `getPTAndYTAndPOL`/`split`/`merge` for `splitter_`).
-        // Mirrors the codebase's facet/upgrade/lens code-length-first ordering.
-        if (address(manager_).code.length == 0) revert PoolManagerCodeNotReady(address(manager_));
-        if (address(hook_).code.length == 0) revert HookCodeNotReady(address(hook_));
-        if (address(splitter_).code.length == 0) revert SplitterCodeNotReady(address(splitter_));
         // Diagonal PoolManager invariant: the Router and Hook each bind an immutable PoolManager (via
         // SafeCallback/ImmutableState). The Router unlocks and swaps on its own PoolManager, which then calls back into
         // the Hook via `key.hooks`; the Hook's `onlyPoolManager` compares msg.sender against the Hook's PoolManager. If
@@ -97,7 +88,8 @@ contract MemeverseYTFlashSwapRouter is SafeCallback, ReentrancyGuardTransient, I
         // codebase already applies to facets/upgrade/lens for this exact invariant.
         // Cache the hook's immutable PoolManager once; reuses it for both the compare and the revert payload. `hook_`
         // is typed `IMemeverseUniswapHook`, which inherits `IImmutableState`, so `poolManager()` is callable directly
-        // (unlike `_requireFacetPoolManager`, whose `facet` is a bare `address` and therefore requires the cast).
+        // (unlike `_requireFacetPoolManager`, whose `facet` is a bare `address` and therefore requires the cast). A
+        // codeless `hook_` fails closed at this direct getter read.
         address hookPoolManager = address(hook_.poolManager());
         if (address(manager_) != hookPoolManager) {
             revert RouterPoolManagerMismatch(address(manager_), hookPoolManager);
@@ -322,11 +314,8 @@ contract MemeverseYTFlashSwapRouter is SafeCallback, ReentrancyGuardTransient, I
         if (active != msg.sender) revert AccountSessionPrincipalMismatch(active, msg.sender);
         // Re-derive canonical hook/splitter from the hook's current launcher every call; the router caches nothing.
         address launcherAddr = hook.launcher();
-        // Fail closed with a named error before the external read: a zero-address or no-code launcher would otherwise make
-        // the `getCanonicalSwapDependencies()` call hit a non-contract (empty returndata) and revert opaquely with no
-        // selector. Mirrors the constructor's `HookCodeNotReady` and the verse-asset `InvalidCanonicalVerseAssets`
-        // code-length-first ordering.
-        if (launcherAddr == address(0) || launcherAddr.code.length == 0) revert LauncherCodeNotReady(launcherAddr);
+        // A zero or codeless launcher has no separate precheck: the direct `getCanonicalSwapDependencies()` call fails
+        // closed on an empty-return decode revert before any fund action.
         // Targeted two-slot read: the validation consumes only the hook/splitter pair, so the per-swap hot path
         // never pulls the off-chain-oriented full `LauncherContracts` bundle.
         (address canonicalHook, address canonicalSplitter) =
@@ -338,14 +327,8 @@ contract MemeverseYTFlashSwapRouter is SafeCallback, ReentrancyGuardTransient, I
         if (pt == address(0) || yt == address(0) || pol == address(0) || pt == yt || pt == pol || yt == pol) {
             revert InvalidCanonicalVerseAssets(verseId, pt, yt, pol);
         }
-        // Canonical PT/YT/POL must be deployed contracts. A non-contract (e.g. an EOA stored as `pol` under launcher
-        // misconfiguration) would pass the zero/duplicate check above, but the next `_snapshotBalances` does
-        // `IERC20(...).balanceOf` STATICCALLs whose empty returndata would trigger an opaque ABI-decode revert with no
-        // selector. Check code length first so the failure is a named error, mirroring the constructor's
-        // `HookCodeNotReady` code-length-first pattern.
-        if (pt.code.length == 0 || yt.code.length == 0 || pol.code.length == 0) {
-            revert InvalidCanonicalVerseAssets(verseId, pt, yt, pol);
-        }
+        // Codeless PT/YT/POL addresses pass the zero/duplicate check above and fail closed at the
+        // `_snapshotBalances` `balanceOf` calls.
     }
 
     /// @dev Snapshots the router's own PT/YT/POL balances. These never enter FlashContext or its hash so the one-shot

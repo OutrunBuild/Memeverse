@@ -71,7 +71,8 @@ abstract contract MemeverseSwapForkBase is Test, HookStorageHelper {
         token0.mint(address(this), 1_000_000 ether);
         token1.mint(address(this), 1_000_000 ether);
 
-        address hookProxy = deployHookAtFlagAddress(manager, address(this), treasury);
+        address hookProxy =
+            deployHookAtFlagAddress(manager, address(this), treasury, address(this), _referralRegistry());
         IMemeverseUniswapHook hook = IMemeverseUniswapHook(hookProxy);
         lens = new MemeverseUniswapHookLens(manager);
         router = new MemeverseSwapRouter(manager, hook, lens, permit2);
@@ -102,6 +103,15 @@ abstract contract MemeverseSwapForkBase is Test, HookStorageHelper {
     // harness pattern at test/swap/helpers/RealisticSwapManagerHarness.sol:198.
     function _hook() internal view returns (MemeverseUniswapHookUpgradeable) {
         return MemeverseUniswapHookUpgradeable(address(key.hooks));
+    }
+
+    /// @dev Referral Registry the hook under test binds at `initialize`. The base returns zero, which makes
+    ///      the deploy helper stand up its Registry mock. A suite that needs another Registry overrides this
+    ///      and deploys it here: it runs after the fork is selected, so the deployment lands on the fork.
+    ///      Its owner-only configuration (`setHook` in particular) is the suite's job, in `setUp` after
+    ///      `_setUpBase`.
+    function _referralRegistry() internal virtual returns (address registry) {
+        registry = address(0);
     }
 
     /// @dev Wraps StateLibrary.getSlot0 so subclasses (which do not re-declare the `using` for IPoolManager)

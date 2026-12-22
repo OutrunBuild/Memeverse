@@ -5,6 +5,7 @@ import {StorageSlotPrimitives} from "../StorageSlotPrimitives.sol";
 import {ERC1967Proxy} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol";
 
 import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
+import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
 import {PoolId, PoolIdLibrary} from "@uniswap/v4-core/src/types/PoolId.sol";
 
 import {MemeverseUniswapHookUpgradeable} from "../../../src/swap/MemeverseUniswapHookUpgradeable.sol";
@@ -13,6 +14,7 @@ import {DynamicFeeFacet} from "../../../src/swap/DynamicFeeFacet.sol";
 import {SettlementFacet} from "../../../src/swap/SettlementFacet.sol";
 import {UniswapLP} from "../../../src/swap/tokens/UniswapLP.sol";
 
+import {ReferralRegistryMock} from "../referral/ReferralRegistryMock.sol";
 import {RealV4PoolManagerBytecode} from "../../swap/helpers/RealV4PoolManagerBytecode.sol";
 
 /// @notice Standalone white-box helper for MemeverseUniswapHookUpgradeable proxy storage and flag-address deployment.
@@ -38,18 +40,20 @@ abstract contract HookStorageHelper is StorageSlotPrimitives {
         uint160((1 << 13) | (1 << 11) | (1 << 7) | (1 << 6) | (1 << 3) | (1 << 2));
     uint160 internal constant HOOK_FLAG_MASK = uint160((1 << 14) - 1);
 
-    // erc7201:outrun.storage.MemeverseUniswapHook namespace location
-    // (src/swap/MemeverseUniswapHookUpgradeable.sol:147).
+    // erc7201:outrun.storage.MemeverseUniswapHook namespace location, as declared by the `layout at` of
+    // MemeverseUniswapHookUpgradeable and SwapFacet.
     bytes32 internal constant HOOK_SLOT = 0x9f27a56b97c42ac08d93ff5a852851d11eb052b06dc4c041fc6bfa4414f7e000;
 
-    // Struct field offsets in MemeverseUniswapHookStorage
-    // (src/swap/MemeverseUniswapHookUpgradeable.sol:131-144).
+    // Struct field offsets in IMemeverseHookStorage.MemeverseUniswapHookStorage.
     uint256 internal constant OFF_TREASURY = 0;
     uint256 internal constant OFF_LAUNCHER = 1;
     uint256 internal constant OFF_SUPPORTED_FEE_CURRENCIES = 2; // mapping(address => bool)
     uint256 internal constant OFF_POOL_INFO = 3; // mapping(PoolId => PoolInfo)
     uint256 internal constant OFF_CACHED_LP_TOTAL_SUPPLY = 4; // mapping(PoolId => uint256)
     uint256 internal constant OFF_POOL_INITIALIZER = 9;
+    // Tail of the struct behind the facet pointers (14-16) and poolDynamicFeeDisabled (17): the referral
+    // fields referralCache (18), rebateCustody (19), referralRegistry (20).
+    uint256 internal constant OFF_REBATE_CUSTODY = 19; // mapping(Currency => uint256)
 
     // ── Slot computation helpers ──
 
@@ -88,20 +92,9 @@ abstract contract HookStorageHelper is StorageSlotPrimitives {
 
     /// @notice Deploys a REAL diamond Router (MemeverseUniswapHookUpgradeable) plus its three facets behind a CREATE2-mined
     ///         UUPS proxy whose low 14 bits equal 0x28CC, so production `_validateProxyHookAddress()` passes
-    ///         at `initialize`.
-    /// @dev Deployment sequence. CREATE order (nonce increments from `nonceBefore`):
-    ///        N:   LP token impl
-    ///        N+1: SwapFacet(manager)
-    ///        N+2: DynamicFeeFacet(manager)
-    ///        N+3: SettlementFacet(manager)
-    ///        N+4: MemeverseUniswapHookUpgradeable impl (manager)
-    ///      then CREATE2-mined UUPS hook proxy initialized with the Router signature
-    ///      `(owner, treasury, lpTokenImpl, swapFacet, dynamicFeeFacet, settlementFacet, launcher)`. The proxy initCode
-    ///      embeds the hook impl address plus all four pointer addresses (LP impl + 3 facets), every one of which
-    ///      is a CREATE address precomputed up front, so the CREATE2 salt can be mined before any facet deploys.
-    ///      `initialize` re-validates each facet shares this hook's PoolManager via `_requireFacetPoolManager`.
-    ///      The hook owner is encoded inside `initializeData`; no ProxyAdmin is involved (UUPS authorization
-    ///      lives on the implementation via `_authorizeUpgrade`).
+    ///         at `initialize`, and binds it to the shared `ReferralRegistryMock`.
+    /// @dev Four-argument convenience form: same as the five-argument `deployHookAtFlagAddress` with a zero
+    ///      `referralRegistry`, which stands up the Registry mock at a fixed address.
     /// @param manager Uniswap v4 pool manager shared by the hook and every facet (immutable-bound).
     /// @param hookOwner Initial hook owner (typically the test contract).
     /// @param treasury Treasury set at initialize.
@@ -111,6 +104,52 @@ abstract contract HookStorageHelper is StorageSlotPrimitives {
         internal
         returns (address hookProxy)
     {
+        return deployHookAtFlagAddress(manager, hookOwner, treasury, launcher, address(0));
+    }
+
+    /// @notice Deploys a REAL diamond Router (MemeverseUniswapHookUpgradeable) plus its three facets behind a CREATE2-mined
+    ///         UUPS proxy whose low 14 bits equal 0x28CC, so production `_validateProxyHookAddress()` passes
+    ///         at `initialize`, and binds it to the given referral Registry.
+    /// @dev Deployment sequence. CREATE order (nonce increments from `nonceBefore`):
+    ///        N:   LP token impl
+    ///        N+1: SwapFacet(manager)
+    ///        N+2: DynamicFeeFacet(manager)
+    ///        N+3: SettlementFacet(manager)
+    ///        N+4: MemeverseUniswapHookUpgradeable impl (manager)
+    ///      then CREATE2-mined UUPS hook proxy initialized with the Router signature
+    ///      `(owner, treasury, lpTokenImpl, swapFacet, dynamicFeeFacet, settlementFacet, launcher, referralRegistry)`.
+    ///      A zero `referralRegistry` stands up a `ReferralRegistryMock` at a fixed address instead (returned through
+    ///      `referralRegistryOf`). The proxy initCode
+    ///      embeds the hook impl address plus all four pointer addresses (LP impl + 3 facets), every one of which
+    ///      is a CREATE address precomputed up front, so the CREATE2 salt can be mined before any facet deploys.
+    ///      `initialize` re-validates each facet shares this hook's PoolManager via `_requireFacetPoolManager`.
+    ///      The hook owner is encoded inside `initializeData`; no ProxyAdmin is involved (UUPS authorization
+    ///      lives on the implementation via `_authorizeUpgrade`).
+    /// @param manager Uniswap v4 pool manager shared by the hook and every facet (immutable-bound).
+    /// @param hookOwner Initial hook owner (typically the test contract).
+    /// @param treasury Treasury set at initialize.
+    /// @param launcher Launcher bound write-once at initialize (post-unlock public-swap protection).
+    /// @param referralRegistry Referral Registry the hook binds at `initialize`; it must already have code.
+    ///        Zero binds the `ReferralRegistryMock`.
+    /// @return hookProxy Address of the deployed hook proxy (carries flag bits).
+    function deployHookAtFlagAddress(
+        IPoolManager manager,
+        address hookOwner,
+        address treasury,
+        address launcher,
+        address referralRegistry
+    ) internal returns (address hookProxy) {
+        bool createdReferralRegistryMock;
+        if (referralRegistry == address(0)) {
+            // (a0) Stand up the referral Registry mock the hook must bind at `initialize`. `vm.etch` plants the
+            //      compiled runtime code at a fixed address without a CREATE, so this helper consumes no sender
+            //      nonce and every address a fixture predicts across this call keeps its place. The mock has no
+            //      constructor logic, so etched runtime code behaves exactly like a fresh deployment.
+            referralRegistry = makeAddr("ReferralRegistryMock");
+            vm.etch(referralRegistry, type(ReferralRegistryMock).runtimeCode);
+            createdReferralRegistryMock = true;
+        }
+
         // (a) Predict every CREATE address up front so the CREATE2 proxy initCode can be assembled before deploy.
         uint256 nonceBefore = vm.getNonce(address(this));
         UniswapLP lpTokenImplementation = new UniswapLP();
@@ -129,7 +168,8 @@ abstract contract HookStorageHelper is StorageSlotPrimitives {
                 predictedSwapFacet,
                 predictedDynamicFeeFacet,
                 predictedSettlementFacet,
-                launcher
+                launcher,
+                referralRegistry
             )
         );
         bytes memory proxyInitCode =
@@ -168,6 +208,12 @@ abstract contract HookStorageHelper is StorageSlotPrimitives {
 
         require(address(proxy) == predictedProxy, "CREATE2 proxy drifted");
 
+        if (createdReferralRegistryMock) {
+            // Mirror production: the Registry is bound to the hook before quotes and swaps run.
+            // Fixtures that call setHook themselves overwrite this idempotent mock setter.
+            ReferralRegistryMock(referralRegistry).setHook(address(proxy));
+        }
+
         return address(proxy);
     }
 
@@ -180,6 +226,12 @@ abstract contract HookStorageHelper is StorageSlotPrimitives {
         returns (address hookProxy)
     {
         return deployHookAtFlagAddress(manager, hookOwner, treasury, address(this));
+    }
+
+    /// @notice Returns the referral Registry mock bound to a hook deployed by `deployHookAtFlagAddress`.
+    /// @dev Reads the pointer the hook actually stored, so tests configure the Registry the hook will call.
+    function referralRegistryOf(address hookProxy) internal view returns (ReferralRegistryMock) {
+        return ReferralRegistryMock(MemeverseUniswapHookUpgradeable(hookProxy).referralRegistry());
     }
 
     // ── Seed methods ──
@@ -203,5 +255,18 @@ abstract contract HookStorageHelper is StorageSlotPrimitives {
         // LP.mint is onlyOwner == hook proxy; prank as the proxy to satisfy the access check.
         vm.prank(proxy);
         UniswapLP(liquidityToken).mint(owner, activeShares);
+    }
+
+    /// @notice Seeds `rebateCustody[currency]` directly in hook storage.
+    /// @dev White-box seed for the `payRebate` guard tests; crediting custody through a real referred swap is
+    ///      covered end to end by the referral settlement tests. Moves no tokens: a test that needs the hook
+    ///      to really hold the balance mints it to the hook itself.
+    /// @param proxy Hook proxy whose custody counter is written.
+    /// @param currency Rebate currency.
+    /// @param amount Custody amount to write.
+    function seedRebateCustodyForTest(address proxy, Currency currency, uint256 amount) internal {
+        bytes32 slot =
+            keccak256(abi.encode(Currency.unwrap(currency), bytes32(uint256(HOOK_SLOT) + OFF_REBATE_CUSTODY)));
+        _writeSlot(proxy, slot, bytes32(amount));
     }
 }

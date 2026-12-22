@@ -29,6 +29,7 @@ import {ISwapFacet} from "./interfaces/ISwapFacet.sol";
 import {ISettlementFacet} from "./interfaces/ISettlementFacet.sol";
 import {IMemeverseHookStorage} from "./interfaces/IMemeverseHookStorage.sol";
 import {IMemeverseUniswapHook} from "./interfaces/IMemeverseUniswapHook.sol";
+import {IMemeverseReferralRegistry} from "../referral/interfaces/IMemeverseReferralRegistry.sol";
 import {OutrunOwnable} from "../common/access/OutrunOwnable.sol";
 import {OutrunOwnableUpgradeable} from "../common/access/OutrunOwnableUpgradeable.sol";
 
@@ -48,8 +49,9 @@ import {OutrunOwnableUpgradeable} from "../common/access/OutrunOwnableUpgradeabl
  * - Liquidity management (`addLiquidityCore` / `removeLiquidityCore` / `claimFeesCore`) and the LP
  *   per-share snapshot helper (`updateUserSnapshot`) are implemented directly on the Router; the
  *   snapshot body itself is delegated to `swapFacet.updateUserSnapshotLogic`.
- * - Rebate claim is implemented directly on the Router because the rebate token custody lives on the
- *   hook proxy (the facet `take`s into `address(this)` under delegatecall).
+ * - Referral custody payout (`payRebate`) and its views are implemented directly on the Router, because
+ *   the rebate token custody lives on the hook proxy (the facet `take`s into `address(this)` under
+ *   delegatecall).
  * - Admin setters, view getters, and the `IUnlockCallback` entry (which routes explicit typed callback
  *   payloads to liquidity or settlement logic) live here.
  *
@@ -81,11 +83,6 @@ contract MemeverseUniswapHookUpgradeable layout at erc7201("outrun.storage.Memev
     bytes32 public constant DYNAMIC_FEE_FACET_ROLE = keccak256("mv.hook.facet.dynamicFee");
     /// @notice Role discriminator for the preorder settlement facet (entry + settlement unlock callback).
     bytes32 public constant SETTLEMENT_FACET_ROLE = keccak256("mv.hook.facet.settlement");
-
-    /// @dev Default referral rebate rate (10% of total fee), written by `initialize` and read by
-    ///      `SwapFacet._collectProtocolFee`. Typed `uint24` to match the storage field and guarantee
-    ///      the value fits without cast.
-    uint24 internal constant DEFAULT_REFERRAL_REBATE_BPS = 1000;
 
     /// @dev Default launch-fee schedule written by `initialize`. Typed to match the storage fields in
     ///      `IDynamicFeeFacet.LaunchFeeConfig` so the literal casts are lossless and the same values are
@@ -126,6 +123,7 @@ contract MemeverseUniswapHookUpgradeable layout at erc7201("outrun.storage.Memev
     /// @param dynamicFeeFacet_ Facet holding the dynamic fee quote and realized-state logic.
     /// @param settlementFacet_ Facet holding the preorder settlement entry and unlock callback.
     /// @param launcher_ Launcher consulted for post-unlock public-swap protection; write-once via this initializer.
+    /// @param referralRegistry_ Referral Registry the hook reports swaps to; write-once via this initializer.
     function initialize(
         address initialOwner,
         address treasury_,
@@ -133,11 +131,13 @@ contract MemeverseUniswapHookUpgradeable layout at erc7201("outrun.storage.Memev
         address swapFacet_,
         address dynamicFeeFacet_,
         address settlementFacet_,
-        address launcher_
+        address launcher_,
+        address referralRegistry_
     ) external initializer {
         if (
             treasury_ == address(0) || lpTokenImplementation_ == address(0) || swapFacet_ == address(0)
                 || dynamicFeeFacet_ == address(0) || settlementFacet_ == address(0) || launcher_ == address(0)
+                || referralRegistry_ == address(0)
         ) {
             revert ZeroAddress();
         }
@@ -156,6 +156,9 @@ contract MemeverseUniswapHookUpgradeable layout at erc7201("outrun.storage.Memev
         _memeverseUniswapHookStorage.dynamicFeeFacet = dynamicFeeFacet_;
         _memeverseUniswapHookStorage.settlementFacet = settlementFacet_;
         _memeverseUniswapHookStorage.launcher = launcher_;
+        // No setter exists, mirroring the launcher binding: the Registry's own `hook` pointer is one-time, so
+        // the pair is fixed at deployment, and this pointer is what authorizes `payRebate`.
+        _memeverseUniswapHookStorage.referralRegistry = referralRegistry_;
         // Emit initial facet bindings so indexers/subgraphs tracking FacetUpdated observe
         // deployment-time bindings. address(0) denotes the initial oldFacet value.
         emit FacetUpdated(SWAP_FACET_ROLE, address(0), swapFacet_);
@@ -172,16 +175,6 @@ contract MemeverseUniswapHookUpgradeable layout at erc7201("outrun.storage.Memev
         emit DefaultLaunchFeeConfigUpdated(
             0, 0, 0, DEFAULT_LAUNCH_START_FEE_BPS, DEFAULT_LAUNCH_MIN_FEE_BPS, DEFAULT_LAUNCH_DECAY_SECONDS
         );
-        // Initialize the current default referral rebate rate (10% of total fee).
-        // Deployment-time guard: the compiled-in default must never exceed the protocol fee share cap,
-        // otherwise `SwapFacet._collectProtocolFee` would compute `rebate > protocolFeeAmount` and the
-        // `toTreasury = protocolFeeAmount - rebate` subtraction would underflow, reverting every referrer
-        // swap. This branch is intentionally runtime-unreachable: it fail-fast at the only path that can
-        // write an out-of-range default (this `initialize` write), complementing `setReferrerRebateBps`'s
-        // runtime `<= PROTOCOL_FEE_SHARE_BPS` cap.
-        if (DEFAULT_REFERRAL_REBATE_BPS > FeeMath.PROTOCOL_FEE_SHARE_BPS) revert RebateExceedsProtocolShare();
-        _memeverseUniswapHookStorage.referrerRebateBps = DEFAULT_REFERRAL_REBATE_BPS;
-        emit ReferrerRebateBpsUpdated(0, DEFAULT_REFERRAL_REBATE_BPS);
     }
 
     /// @dev Catch-all for selectors absent from this hook's ABI. Reverts with the offending selector and
@@ -202,29 +195,17 @@ contract MemeverseUniswapHookUpgradeable layout at erc7201("outrun.storage.Memev
     ///      bound to a different PoolManager would silently break every swap and LP path, so we revert
     ///      `UpgradePoolManagerMismatch`. This is an operational guardrail, not a security boundary — a
     ///      malicious owner could ship a fake `poolManager()` getter, but it catches honest constructor
-    ///      mistakes during upgrade.
+    ///      mistakes during upgrade. A codeless target or unreadable getter fails closed at the direct getter
+    ///      call below.
     function _authorizeUpgrade(address newImplementation) internal view override onlyOwner {
-        // Named pre-check for a no-code target: without it the probe's STATICCALL to a codeless
-        // address would SUCCEED with empty returndata, and that success-path decode failure is
-        // outside Solidity try/catch — it bubbles as a raw decode revert (see the boundary note
-        // below), losing the precise `UpgradeTargetCodeNotReady` label.
-        if (newImplementation.code.length == 0) revert UpgradeTargetCodeNotReady(newImplementation);
-        // Read the new implementation's immutable PoolManager via the same ImmutableState getter the
-        // facets use, then reject drift. The try/catch folds the unreadable-target failures it can see
-        // (getter missing, probe reverts) into the named `UpgradePoolManagerUnreadable` instead of a bare
-        // revert. One class stays outside the catch: a successful call whose return data cannot be
-        // ABI-decoded is NOT caught by Solidity try/catch semantics and bubbles up as the raw decode
-        // revert — still fail-closed, the upgrade is rejected either way, only the error label differs.
-        // `currentPoolManager` is the local immutable self-read (address(poolManager), not an external
-        // call); caching the getter result in `newPoolManager` avoids re-issuing that STATICCALL when
-        // assembling the revert payload.
+        // Read the new implementation's immutable PoolManager via the same ImmutableState getter the facets
+        // use, then reject drift. `currentPoolManager` is the local immutable self-read (not an external call);
+        // caching the getter result in `newPoolManager` avoids re-issuing that STATICCALL when assembling the
+        // revert payload.
         address currentPoolManager = address(poolManager);
-        try ImmutableState(newImplementation).poolManager() returns (IPoolManager newPoolManager) {
-            if (address(newPoolManager) != currentPoolManager) {
-                revert UpgradePoolManagerMismatch(currentPoolManager, address(newPoolManager));
-            }
-        } catch {
-            revert UpgradePoolManagerUnreadable(newImplementation);
+        IPoolManager newPoolManager = ImmutableState(newImplementation).poolManager();
+        if (address(newPoolManager) != currentPoolManager) {
+            revert UpgradePoolManagerMismatch(currentPoolManager, address(newPoolManager));
         }
     }
 
@@ -250,7 +231,7 @@ contract MemeverseUniswapHookUpgradeable layout at erc7201("outrun.storage.Memev
     ///      (selector swap only, no per-field re-encoding).
     ///      The delegatecall target is an owner-controlled facet, not an arbitrary address: `setFacet` is
     ///      guarded by `onlyOwner` and each candidate facet is verified by `_requireFacetPoolManager`
-    ///      (code present + immutable `poolManager` matching this hook). This is the standard EIP-2535
+    ///      (its immutable `poolManager` readable and matching this hook). This is the standard EIP-2535
     ///      diamond pattern, so the controlled-delegatecall detector is inherent rather than exploitable here.
     // NOTE: kept as the single low-level delegatecall implementation so the one
     // suppression below applies to both typed dispatches and calldata forwarders.
@@ -285,15 +266,11 @@ contract MemeverseUniswapHookUpgradeable layout at erc7201("outrun.storage.Memev
     }
 
     function _requireFacetPoolManager(address facet) internal view {
-        if (facet.code.length == 0) revert FacetCodeNotReady(facet);
-        // ImmutableState exposes `poolManager` as a public immutable getter on each facet; the try/catch
-        // probe and its decode-boundary rationale mirror `_authorizeUpgrade`.
-        try ImmutableState(facet).poolManager() returns (IPoolManager facetPoolManager) {
-            if (address(facetPoolManager) != address(poolManager)) {
-                revert FacetPoolManagerMismatch(facet, address(poolManager), address(facetPoolManager));
-            }
-        } catch {
-            revert FacetPoolManagerUnreadable(facet);
+        // ImmutableState exposes `poolManager` as a public immutable getter on each facet. A codeless facet or
+        // unreadable getter fails closed at the direct read; a readable mismatch reverts with the named guard.
+        IPoolManager facetPoolManager = ImmutableState(facet).poolManager();
+        if (address(facetPoolManager) != address(poolManager)) {
+            revert FacetPoolManagerMismatch(facet, address(poolManager), address(facetPoolManager));
         }
     }
 
@@ -888,32 +865,60 @@ contract MemeverseUniswapHookUpgradeable layout at erc7201("outrun.storage.Memev
     }
 
     // -----------------------------------------------------------------
-    // Referral rebate claim (Router-direct; custody lives on the hook proxy)
+    // Referral Registry pointer, cache reads, and rebate custody payout
+    // (Router-direct; custody lives on the hook proxy)
     // -----------------------------------------------------------------
 
+    /// @dev Restricts an entry to the bound referral Registry.
+    modifier onlyRegistry() {
+        _checkRegistry();
+        _;
+    }
+
+    function _checkRegistry() private view {
+        if (msg.sender != _memeverseUniswapHookStorage.referralRegistry) revert NotRegistry();
+    }
+
     /// @inheritdoc IMemeverseUniswapHook
-    /// @dev Rebate custody lives on this hook proxy: `SwapFacet._collectProtocolFee` `take`s the rebate
-    ///      into `address(this)` under delegatecall, and `pendingRebate` is recorded in this storage.
-    ///      CEI: zero the pending balance before the external transfer so a malicious ERC20 recipient
-    ///      cannot re-enter and double-claim. `nonReentrant` is belt-and-braces.
-    function claimRebate(Currency currency, address recipient) external override nonReentrant returns (uint256 amount) {
-        if (recipient == address(0)) revert ZeroAddress();
-        amount = _memeverseUniswapHookStorage.pendingRebate[msg.sender][currency];
-        if (amount == 0) return 0;
-        // Effect: clear before interaction.
-        _memeverseUniswapHookStorage.pendingRebate[msg.sender][currency] = 0;
+    function referralRegistry() external view override returns (address registry) {
+        return _memeverseUniswapHookStorage.referralRegistry;
+    }
+
+    /// @inheritdoc IMemeverseUniswapHook
+    function referralCacheOf(address principal)
+        external
+        view
+        override
+        returns (address referrer, uint64 firstTradeAt, bool resolved)
+    {
+        ReferralCache storage cache = _memeverseUniswapHookStorage.referralCache[principal];
+        return (cache.referrer, cache.firstTradeAt, cache.resolved);
+    }
+
+    /// @inheritdoc IMemeverseUniswapHook
+    function rebateCustodyOf(Currency currency) external view override returns (uint256 amount) {
+        return _memeverseUniswapHookStorage.rebateCustody[currency];
+    }
+
+    /// @inheritdoc IMemeverseUniswapHook
+    /// @dev Custody lives on this hook proxy: `SwapFacet` `take`s the rebate into `address(this)` under
+    ///      delegatecall and credits `rebateCustody`. CEI: the custody counter is decremented before the token
+    ///      transfer, so a reverting or re-entering transfer can never pay the same rebate twice;
+    ///      `nonReentrant` is belt-and-braces. The short-custody case is checked before subtracting so it
+    ///      reverts with the named error (and the available amount) instead of an arithmetic panic.
+    function payRebate(Currency currency, address recipient, uint256 amount)
+        external
+        override
+        nonReentrant
+        onlyRegistry
+    {
+        uint256 available = _memeverseUniswapHookStorage.rebateCustody[currency];
+        if (available < amount) revert InsufficientRebateCustody(currency, available, amount);
+        // Effect: release the custody claim before the interaction. The hook emits nothing here: the payout
+        // is announced by the Registry (`ReferralRebateClaimed`), the only caller of this entry.
+        // forge-lint: disable-next-line(missing-events-access-control)
+        _memeverseUniswapHookStorage.rebateCustody[currency] = available - amount;
         currency.transferWithGuard(recipient, amount);
-        emit ReferralRebateClaimed(msg.sender, recipient, currency, amount);
-    }
-
-    /// @inheritdoc IMemeverseUniswapHook
-    function pendingRebateOf(address referrer, Currency currency) external view override returns (uint256) {
-        return _memeverseUniswapHookStorage.pendingRebate[referrer][currency];
-    }
-
-    /// @inheritdoc IMemeverseUniswapHook
-    function referrerRebateBps() external view override returns (uint256) {
-        return _memeverseUniswapHookStorage.referrerRebateBps;
     }
 
     // -----------------------------------------------------------------
@@ -932,25 +937,18 @@ contract MemeverseUniswapHookUpgradeable layout at erc7201("outrun.storage.Memev
     }
 
     /// @inheritdoc IMemeverseUniswapHook
-    /// @dev Writes the hook-owned `referrerRebateBps` storage field read by `SwapFacet._collectProtocolFee`
-    ///      (default DEFAULT_REFERRAL_REBATE_BPS = 1000 → 10% of the total fee). ABI keeps the argument as
-    ///      `uint256` for caller compatibility; the storage field stays `uint24` so the cast is applied at
-    ///      the write boundary. The `uint24(bps)` cast is lossless because `bps <= PROTOCOL_FEE_SHARE_BPS`,
-    ///      far below `type(uint24).max`.
-    function setReferrerRebateBps(uint256 bps) external override onlyOwner {
-        if (bps > FeeMath.PROTOCOL_FEE_SHARE_BPS) revert RebateExceedsProtocolShare();
-        uint256 old = _memeverseUniswapHookStorage.referrerRebateBps;
-        // Emit the cast (storage-typed) value so the event reflects the persisted state, not the raw uint256 arg.
-        uint24 newBps = uint24(bps);
-        _memeverseUniswapHookStorage.referrerRebateBps = newBps;
-        emit ReferrerRebateBpsUpdated(old, newBps);
-    }
-
-    /// @inheritdoc IMemeverseUniswapHook
-    /// @dev Leg resolution: `protocolFeeOnInput = inputSupported || !outputSupported`.
+    /// @dev Leg resolution: `protocolFeeOnInput = inputSupported || !outputSupported`. Unregistering a
+    ///      currency requires the referral Registry's activity threshold for it to be zero, so the hook
+    ///      never stops supporting a currency the Registry still treats as eligible; the threshold read is
+    ///      one STATICCALL made before the mapping write.
     function setProtocolFeeCurrency(Currency currency, bool supported) external override onlyOwner {
         // 1-arg per-currency protocol-fee-token flag; the 2-arg pool-pair native-currency check is `SwapGuardMath.revertIfNativeCurrencyUnsupported`.
         if (currency.isAddressZero()) revert NativeCurrencyUnsupported();
+        if (!supported) {
+            uint256 threshold = IMemeverseReferralRegistry(_memeverseUniswapHookStorage.referralRegistry)
+                .activityThreshold(Currency.unwrap(currency));
+            if (threshold != 0) revert ActivityThresholdSet(Currency.unwrap(currency), threshold);
+        }
         _memeverseUniswapHookStorage.supportedProtocolFeeCurrencies[Currency.unwrap(currency)] = supported;
         emit ProtocolFeeCurrencySupportUpdated(currency, supported);
     }
@@ -1033,9 +1031,10 @@ contract MemeverseUniswapHookUpgradeable layout at erc7201("outrun.storage.Memev
     }
 
     /// @notice Replaces a diamond facet pointer.
-    /// @dev Only callable by the owner. The new facet must have deployed code and share this hook's
-    ///      PoolManager (each facet binds it via `ImmutableState`). The facet's `onlyViaRouter` guard uses
-    ///      an immutable self-address (`__self`) baked at construction, so it is unaffected by facet swaps.
+    /// @dev Only callable by the owner. The new facet must share this hook's PoolManager (each facet binds
+    ///      it via `ImmutableState`; a codeless facet fails closed at the direct `poolManager()` read). The
+    ///      facet's `onlyViaRouter` guard uses an immutable self-address (`__self`) baked at construction,
+    ///      so it is unaffected by facet swaps.
     /// @param role One of `SWAP_FACET_ROLE` / `DYNAMIC_FEE_FACET_ROLE` / `SETTLEMENT_FACET_ROLE`.
     /// @param facet New facet address.
     function setFacet(bytes32 role, address facet) external override onlyOwner {

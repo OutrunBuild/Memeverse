@@ -23,6 +23,9 @@ library SwapGuardMath {
     /// @notice Selector-identical to `IMemeverseUniswapHook.NativeCurrencyUnsupported` (see file-level note).
     error NativeCurrencyUnsupported();
 
+    /// @notice Selector-identical to `IMemeverseUniswapHook.ReferralAmountExceedsProtocolFee` (see file-level note).
+    error ReferralAmountExceedsProtocolFee();
+
     /// @notice Reverts while public swaps are still paused.
     /// @param resumeTime Per-pool `publicSwapResumeTime`; 0 means never paused.
     function revertIfPublicSwapBlocked(uint40 resumeTime) internal view {
@@ -54,5 +57,21 @@ library SwapGuardMath {
     /// @param currency1 The other side of the pool pair.
     function revertIfNativeCurrencyUnsupported(Currency currency0, Currency currency1) internal pure {
         if (currency0.isAddressZero() || currency1.isAddressZero()) revert NativeCurrencyUnsupported();
+    }
+
+    /// @notice Reverts when the Registry's referral answer violates the fee-conservation invariant
+    ///         `rebate + discount <= protocolFee`, which keeps the treasury share `protocolFee - rebate - discount`
+    ///         non-negative in both the quote path and the execution path.
+    /// @dev Written as two comparisons instead of `rebate + discount > protocolFee` so an oversized answer can
+    ///      never overflow when the two values are summed. This is the single shared definition of the guard for
+    ///      the quote path and the execution path so the two cannot drift.
+    /// @param rebate Rebate portion of the protocol fee credited to the referrer.
+    /// @param discount Discount portion of the protocol fee kept by the trader.
+    /// @param protocolFee Gross protocol fee before the rebate and discount are applied.
+    function revertIfReferralAmountsExceedProtocolFee(uint256 rebate, uint256 discount, uint256 protocolFee)
+        internal
+        pure
+    {
+        if (rebate > protocolFee || discount > protocolFee - rebate) revert ReferralAmountExceedsProtocolFee();
     }
 }

@@ -56,13 +56,21 @@ interface IMemeverseUniswapHook is IImmutableState {
         address recipient;
     }
 
+    /// @notice Read-only projection of one swap: its dynamic fee, the amounts the trader pays and receives
+    ///         after any referral discount, and the fee split.
     struct SwapQuote {
         uint256 feeBps;
         uint256 estimatedUserInputAmount;
         uint256 estimatedUserOutputAmount;
+        /// @notice Protocol fee the trader bears: the gross protocol fee minus `referralDiscountAmount`. The
+        ///         gross fee is `estimatedProtocolFeeAmount + referralDiscountAmount`.
         uint256 estimatedProtocolFeeAmount;
         uint256 estimatedLpFeeAmount;
         bool protocolFeeOnInput;
+        /// @notice Referral rebate the swap credits to the swap's referrer; zero without referral economics.
+        uint256 referralRebateAmount;
+        /// @notice Referral discount the trader keeps out of the protocol fee; zero without referral economics.
+        uint256 referralDiscountAmount;
     }
 
     /// @notice Returns the current hook owner.
@@ -145,27 +153,10 @@ interface IMemeverseUniswapHook is IImmutableState {
     /// @notice Reads the per-pool dynamic fee state held in this hook's storage namespace.
     /// @dev UPGRADE INVARIANT: hook proxy implementation upgrades MUST preserve this selector. The hook reads
     ///      its own ERC7201 storage directly without a facet `delegatecall`, matching
-    ///      `addressBatchStateOf` and `pendingRebateOf`.
+    ///      `addressBatchStateOf` and `referralCacheOf`.
     /// @param poolId Pool being queried.
     /// @return state Current dynamic fee state.
     function dynamicFeeStateOf(PoolId poolId) external view returns (IDynamicFeeFacet.DynamicFeeState memory state);
-
-    /// @notice Claims the caller's accrued referral rebate in `currency` and sends it to `recipient`.
-    /// @dev Rebate assets and pending balances are held by this hook Router until the caller claims them.
-    /// @param currency Rebate currency to claim.
-    /// @param recipient Recipient of the claimed rebate.
-    /// @return amount Claimed rebate amount sent to `recipient`.
-    function claimRebate(Currency currency, address recipient) external returns (uint256 amount);
-
-    /// @notice Updates the referral rebate rate (share of the total swap fee, in bps) on referral swaps.
-    /// @dev Implementations are expected to restrict this to an admin or owner role.
-    ///      `bps` is the referrer's share of the *total* swap fee in bps (approximately
-    ///      `totalFee * bps / 10_000`; exactly `protocolFee * bps / FeeMath.PROTOCOL_FEE_SHARE_BPS` rounded
-    ///      down, where `protocolFee` is the realized protocol fee amount produced by its own rounded
-    ///      fee-split derivation, so the two forms can differ by rounding).
-    ///      Rebate is capped at `FeeMath.PROTOCOL_FEE_SHARE_BPS` (3500); larger values revert.
-    /// @param bps New rebate rate in basis points.
-    function setReferrerRebateBps(uint256 bps) external;
 
     /// @notice Updates the treasury address.
     /// @dev Implementations are expected to restrict this to an admin or owner role.
@@ -182,7 +173,7 @@ interface IMemeverseUniswapHook is IImmutableState {
 
     /// @notice Reads the per-trader, per-pool address batch state held in this hook's storage namespace.
     /// @dev The hook reads its own shared ERC7201 storage directly without a facet delegatecall, matching
-    ///      `pendingRebateOf` and `dynamicFeeStateOf`.
+    ///      `referralCacheOf` and `dynamicFeeStateOf`.
     /// @param trader Trader address whose batch state is read.
     /// @param poolId Pool being queried.
     /// @return state Current address batch state.
@@ -191,16 +182,46 @@ interface IMemeverseUniswapHook is IImmutableState {
         view
         returns (IDynamicFeeFacet.AddressBatchState memory state);
 
-    /// @notice Returns the accrued (unclaimed) rebate for a referrer in a currency.
-    /// @param referrer Referrer address.
-    /// @param currency Rebate currency.
-    /// @return Accrued rebate amount held by the hook on behalf of `referrer`.
-    function pendingRebateOf(address referrer, Currency currency) external view returns (uint256);
+    /// @notice Returns the referral Registry bound at initialization.
+    /// @dev Read directly from hook storage without a facet delegatecall. The pointer is write-once (set by
+    ///      `initialize`, no setter) and lives in storage, so it survives implementation upgrades and stays
+    ///      readable by delegatecalled facets.
+    /// @return registry Referral Registry address.
+    function referralRegistry() external view returns (address registry);
 
-    /// @notice Returns the current referral rebate rate in basis points.
-    /// @dev Reads the current rate directly from hook Router storage.
-    /// @return Rebate share of the total fee in bps.
-    function referrerRebateBps() external view returns (uint256);
+    /// @notice Returns the hook's local mirror of a principal's referral state.
+    /// @dev Written only after the Registry answers `onFirstSwap` with a trade clock on the principal's
+    ///      first public swap: `referrer` mirrors the Registry's binding, and it is what a swap without a
+    ///      valid referrer address of its own falls back to. An address carried by any later swap attributes
+    ///      that swap alone and never reaches this cache. `resolved` is true exactly once the hook has
+    ///      obtained a non-zero first-trade timestamp for `principal`: a Registry answer without one leaves
+    ///      the entry untouched, so the next swap asks again.
+    /// @param principal Account-session principal whose cache is read.
+    /// @return referrer Bound referrer, or zero when the principal is unbound or not resolved yet.
+    /// @return firstTradeAt Timestamp of the principal's first public swap on this chain; zero before it.
+    /// @return resolved Whether the Registry has reported a first trade for this principal.
+    function referralCacheOf(address principal)
+        external
+        view
+        returns (address referrer, uint64 firstTradeAt, bool resolved);
+
+    /// @notice Returns the referral rebate custody the hook holds in `currency`.
+    /// @dev Custody is what the hook has taken possession of on referred swaps and not yet paid out through
+    ///      `payRebate`. The per-referrer ledger lives in the Registry; this counter backs it.
+    /// @param currency Rebate currency.
+    /// @return amount Custody amount.
+    function rebateCustodyOf(Currency currency) external view returns (uint256 amount);
+
+    /// @notice Pays referral rebate custody in `currency` to `recipient`.
+    /// @dev Only the Registry may call: it zeroes the referrer's pending rebate first and then calls this.
+    ///      Checks-effects-interactions: the custody counter is checked and decremented before the token
+    ///      transfer, so a reverting or re-entering transfer can never pay out more than the recorded
+    ///      custody; `nonReentrant` is belt-and-braces. Reverts `NotRegistry` for any other caller and
+    ///      `InsufficientRebateCustody` when custody is short.
+    /// @param currency Rebate currency to pay.
+    /// @param recipient Payout destination.
+    /// @param amount Amount to pay.
+    function payRebate(Currency currency, address recipient, uint256 amount) external;
 
     /// @notice Exposes the router authorized to initialize hook-managed pools.
     /// @return Router address allowed to authorize and trigger pool initialization.
@@ -242,9 +263,13 @@ interface IMemeverseUniswapHook is IImmutableState {
     function setDefaultLaunchFeeConfig(IDynamicFeeFacet.LaunchFeeConfig calldata config) external;
 
     /// @notice Registers or removes a protocol-fee token, which controls HOW the protocol fee is collected — not whether.
-    /// @dev Implementations are expected to restrict this to an admin or owner role. A registered currency is collected
-    /// in when it is a pool leg (input side preferred when both legs are registered); otherwise the fee is taken from
-    /// the input leg. Registering or removing never disables the fee.
+    /// @dev Only the owner. The zero address (the native currency) reverts `NativeCurrencyUnsupported`.
+    ///      `supported = true` has no cross-contract condition. `supported = false` requires the referral
+    ///      Registry's `activityThreshold(currency)` to be zero, otherwise it reverts
+    ///      `ActivityThresholdSet`, so the hook never drops a currency the Registry still treats as eligible
+    ///      for referral economics. A registered currency is collected in when it is a pool leg (input side
+    ///      preferred when both legs are registered); otherwise the fee is taken from the input leg.
+    ///      Registering or removing never disables the fee.
     /// @param currency The currency whose protocol-fee-token flag is being updated.
     /// @param supported Whether `currency` should be collected in as the protocol fee when present in a pool leg.
     function setProtocolFeeCurrency(Currency currency, bool supported) external;
@@ -371,14 +396,6 @@ interface IMemeverseUniswapHook is IImmutableState {
 
     event PublicSwapResumeTimeUpdated(PoolId indexed poolId, uint40 oldResumeTime, uint40 newResumeTime);
 
-    event ReferrerRebateBpsUpdated(uint256 oldBps, uint256 newBps);
-
-    event ReferralRebateAccrued(address indexed referrer, Currency indexed currency, uint256 amount);
-
-    event ReferralRebateClaimed(
-        address indexed referrer, address indexed recipient, Currency indexed currency, uint256 amount
-    );
-
     event FacetUpdated(bytes32 indexed role, address oldFacet, address newFacet);
 
     /// @param dynamicFeeDisabled True when the pool was created with dynamic-fee components disabled
@@ -391,11 +408,10 @@ interface IMemeverseUniswapHook is IImmutableState {
         bool dynamicFeeDisabled
     );
 
-    /// @dev `amount` is the portion received by `treasury`. When a swap carries a referrer, the rebate
-    ///      carved out of the protocol fee is emitted separately as `ReferralRebateAccrued` on the hook
-    ///      (via `SwapFacet._settleProtocolFee`),
-    ///      so `ProtocolFeeCollected.amount + rebate == totalProtocolFee`. Indexers summing protocol
-    ///      revenue must read both events on referral swaps.
+    /// @dev `amount` is the portion actually received by `treasury`: the swap's gross protocol fee minus the
+    ///      referral rebate (taken into the hook's rebate custody) and minus the referral discount (never
+    ///      collected). The rebate is recorded and emitted by the referral Registry, not here, so indexers
+    ///      summing protocol revenue must add the Registry's `ReferralRebateAccrued` on referred swaps.
     event ProtocolFeeCollected(
         PoolId indexed poolId, Currency indexed currency, address indexed treasury, uint256 amount
     );
@@ -455,6 +471,12 @@ interface IMemeverseUniswapHook is IImmutableState {
 
     error NativeCurrencyUnsupported();
 
+    /// @notice Reverts when `setProtocolFeeCurrency(currency, false)` is called while the referral
+    ///         Registry's `activityThreshold(currency)` is non-zero.
+    /// @param currency Currency being unregistered.
+    /// @param threshold Current Registry activity threshold for `currency`.
+    error ActivityThresholdSet(address currency, uint256 threshold);
+
     /// @notice Reverts when a launch fee configuration value is zero, or when a preorder
     ///         settlement swap specifies a non-negative amount or nets zero input after fees.
     error ZeroValue();
@@ -493,30 +515,33 @@ interface IMemeverseUniswapHook is IImmutableState {
 
     error LPTokenImplementationCodeNotReady(address implementation);
 
-    error RebateExceedsProtocolShare();
+    // -----------------------------------------------------------------
+    // Referral errors
+    // -----------------------------------------------------------------
 
-    error FacetCodeNotReady(address facet);
+    /// @notice Reverts when `payRebate` is called by an address other than the referral Registry.
+    error NotRegistry();
+
+    /// @notice Reverts when `payRebate` asks for more than the recorded rebate custody.
+    error InsufficientRebateCustody(Currency currency, uint256 available, uint256 required);
+
+    /// @notice Reverts when the referral rebate plus discount returned for a swap exceeds its gross protocol
+    ///         fee, which would under-fund the treasury share.
+    error ReferralAmountExceedsProtocolFee();
+
+    /// @notice Reverts when the Registry returns a non-zero referral amount for a currency the hook has not
+    ///         registered as a protocol-fee currency. The whole swap rolls back.
+    error ReferralCurrencyNotSupported(address currency);
+
+    /// @notice Reverts when a facet's immutable PoolManager differs from this hook's.
+    /// @dev Operational guardrail, not a security boundary: a facet bound to a different PoolManager would
+    ///      settle/take against the wrong manager under delegatecall.
     error FacetPoolManagerMismatch(address facet, address hookPoolManager, address facetPoolManager);
-    /// @notice Reverts when a facet's immutable PoolManager getter cannot be read.
-    /// @dev The facet has code but the `ImmutableState.poolManager()` probe reverts or the getter is
-    ///      missing — folded into this named error instead of a bare revert, the same greppable
-    ///      honest-failure class as `FacetCodeNotReady`. A successful call with non-decodable return data is
-    ///      outside Solidity try/catch semantics and bubbles up as the raw decode revert; the facet swap is
-    ///      rejected (fail-closed) either way.
-    error FacetPoolManagerUnreadable(address facet);
 
-    /// @dev Operational guardrail, not a security boundary — see `_authorizeUpgrade` dev comment.
+    /// @dev Operational guardrail, not a security boundary — see `_authorizeUpgrade` dev comment. A codeless
+    ///      target or unreadable getter fails closed at the direct `ImmutableState.poolManager()` read; a
+    ///      readable mismatch reverts this error.
     error UpgradePoolManagerMismatch(address expected, address actual);
-    /// @notice Reverts when a UUPS upgrade target's immutable PoolManager getter cannot be read.
-    /// @dev The target has code but the `ImmutableState.poolManager()` probe reverts or the getter is
-    ///      missing — folded into this named error instead of a bare revert, mirroring the registration
-    ///      center's `UpgradeEndpointUnreadable`. A successful call with non-decodable return data is
-    ///      outside Solidity try/catch semantics and bubbles up as the raw decode revert; the upgrade is
-    ///      rejected (fail-closed) either way.
-    error UpgradePoolManagerUnreadable(address newImplementation);
-    /// @dev Mirrors the `code.length` pre-check used by `_requireFacetPoolManager` so a no-code
-    ///      target fails with a named, locatable error instead of an opaque ABI-decode revert.
-    error UpgradeTargetCodeNotReady(address target);
     /// @notice Reverts when `setFacet` receives a role discriminator other than the three known roles.
     error UnknownFacetRole(bytes32 role);
 

@@ -80,7 +80,7 @@ interface IDynamicFeeFacet {
     // -----------------------------------------------------------------
     // These functions are the delegatecall targets invoked by the Router. Because a facet runs in the
     // Router's storage context (one hook per proxy), state is keyed directly by `PoolId` and, where needed,
-    // `trader` or `referrer`. Selector stability is load-bearing — the Router encodes calls with
+    // `trader`. Selector stability is load-bearing — the Router encodes calls with
     // `abi.encodeCall(IDynamicFeeFacet.<func>, (...))`, so any signature drift breaks the dispatch encoding.
 
     /// @notice Prepares the dynamic fee for one hot-path swap settlement.

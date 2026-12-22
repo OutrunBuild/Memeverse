@@ -14,6 +14,7 @@ import {MemeverseUniswapHookLens} from "../../src/swap/MemeverseUniswapHookLens.
 import {MemeverseUniswapHookUpgradeable} from "../../src/swap/MemeverseUniswapHookUpgradeable.sol";
 import {IMemeverseUniswapHook} from "../../src/swap/interfaces/IMemeverseUniswapHook.sol";
 import {MemeverseTransientState} from "../../src/swap/libraries/MemeverseTransientState.sol";
+import {SafeCast} from "../../src/swap/libraries/SafeCast.sol";
 import {MockPoolManagerForHookLiquidity} from "../mocks/swap/HookLiquidityMocks.sol";
 import {HookStorageHelper} from "../mocks/swap/HookStorageHelper.sol";
 import {TransientStateHarness} from "../mocks/swap/TransientStateHarness.sol";
@@ -269,6 +270,76 @@ contract MemeverseTransientStateTest is Test, HookStorageHelper {
         assertEq(emptyFee, 0, "empty context fee");
         assertEq(emptyPrice, 0, "empty context price");
         assertEq(emptyCoreTarget, 0, "empty context core target");
+    }
+
+    // -----------------------------------------------------------------
+    // Referral amounts on the swap context
+    // -----------------------------------------------------------------
+
+    /// @dev The referral amounts ride the same context as fee/price/core/principal: a consume returns exactly
+    ///      what the push stored, and leaves the four original fields untouched.
+    function test_contextCarriesReferralAmounts() external {
+        transientStateHarness.pushSwapContextWithReferralDirect(poolId, accountA, 65, 11, 101, 7, 3);
+
+        MemeverseTransientState.SwapContext memory context =
+            transientStateHarness.consumeCurrentSwapContextDirect(poolId);
+
+        assertEq(context.encodedFeeBps, 65, "fee");
+        assertEq(context.preSqrtPriceX96, 11, "price");
+        assertEq(context.coreTarget, 101, "core target");
+        assertEq(context.principal, accountA, "principal");
+        assertEq(context.rebate, 7, "rebate");
+        assertEq(context.discount, 3, "discount");
+    }
+
+    /// @dev A push always writes the packed referral word. The 5-arg push stores zeros, so a referral amount
+    ///      left behind at the same (poolId, depth) tuple by an earlier context can never be read by a later
+    ///      swap that did not fetch one in beforeSwap.
+    function test_plainPushOverwritesStaleReferralAmounts() external {
+        transientStateHarness.pushSwapContextWithReferralDirect(poolId, accountA, 65, 11, 101, 7, 3);
+        transientStateHarness.consumeCurrentSwapContextDirect(poolId);
+        assertEq(transientStateHarness.swapContextDepth(), 0, "first context consumed");
+
+        transientStateHarness.pushSwapContextDirect(poolId, accountA, 35, 22, 202);
+
+        MemeverseTransientState.SwapContext memory replacement =
+            transientStateHarness.consumeCurrentSwapContextDirect(poolId);
+        assertEq(replacement.encodedFeeBps, 35, "replacement fee");
+        assertEq(replacement.rebate, 0, "stale rebate overwritten");
+        assertEq(replacement.discount, 0, "stale discount overwritten");
+    }
+
+    /// @dev Asymmetric near-maximum referral amounts prove the high/low 128-bit halves of the packed word are
+    ///      decoded in the correct order and neither value is truncated.
+    function test_contextDecodesPackedReferralHighAndLowHalves() external {
+        uint256 maxUint128 = uint256(type(uint128).max);
+        transientStateHarness.pushSwapContextWithReferralDirect(
+            poolId, accountA, 65, 11, 101, maxUint128, maxUint128 - 1
+        );
+
+        MemeverseTransientState.SwapContext memory context =
+            transientStateHarness.consumeCurrentSwapContextDirect(poolId);
+
+        assertEq(context.encodedFeeBps, 65, "fee");
+        assertEq(context.preSqrtPriceX96, 11, "price");
+        assertEq(context.coreTarget, 101, "core target");
+        assertEq(context.principal, accountA, "principal");
+        assertEq(context.rebate, maxUint128, "rebate");
+        assertEq(context.discount, maxUint128 - 1, "discount");
+    }
+
+    /// @dev Out-of-range referral values are rejected by the checked narrowing instead of silently truncated
+    ///      into the packed referral word.
+    function test_RevertWhen_RebateExceedsUint128Range() external {
+        uint256 outOfRange = uint256(type(uint128).max) + 1;
+        vm.expectRevert(SafeCast.SafeCastOverflow.selector);
+        transientStateHarness.pushSwapContextWithReferralDirect(poolId, accountA, 65, 11, 101, outOfRange, 3);
+    }
+
+    function test_RevertWhen_DiscountExceedsUint128Range() external {
+        uint256 outOfRange = uint256(type(uint128).max) + 1;
+        vm.expectRevert(SafeCast.SafeCastOverflow.selector);
+        transientStateHarness.pushSwapContextWithReferralDirect(poolId, accountA, 65, 11, 101, 7, outOfRange);
     }
 
     function _deployHookProxy(address owner_, address treasury_) internal returns (MemeverseUniswapHookUpgradeable) {

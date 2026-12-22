@@ -20,6 +20,13 @@ contract SwapGuardMathHarness {
     function exposed_revertIfNativeCurrencyUnsupported(Currency currency0, Currency currency1) external pure {
         SwapGuardMath.revertIfNativeCurrencyUnsupported(currency0, currency1);
     }
+
+    function exposed_revertIfReferralAmountsExceedProtocolFee(uint256 rebate, uint256 discount, uint256 protocolFee)
+        external
+        pure
+    {
+        SwapGuardMath.revertIfReferralAmountsExceedProtocolFee(rebate, discount, protocolFee);
+    }
 }
 
 /// @notice Focused tests for the shared public-swap revert gates.
@@ -99,6 +106,41 @@ contract SwapGuardMathTest is Test {
     }
 
     // -----------------------------------------------------------------
+    // revertIfReferralAmountsExceedProtocolFee
+    // -----------------------------------------------------------------
+    // The helper enforces `rebate + discount <= protocolFee`. These tests cover each branch of the two
+    // comparisons plus the overflow-adjacent max-uint256 inputs.
+
+    /// @notice Exact conservation boundary `rebate + discount == protocolFee` must not revert.
+    function testReferralAmounts_ExactConservationBoundary_DoesNotRevert() external {
+        harness.exposed_revertIfReferralAmountsExceedProtocolFee(400, 600, 1000);
+    }
+
+    /// @notice Zero rebate and zero discount never exceed any protocol fee and must not revert.
+    function testReferralAmounts_ZeroAmounts_DoesNotRevert() external {
+        harness.exposed_revertIfReferralAmountsExceedProtocolFee(0, 0, 1000);
+        harness.exposed_revertIfReferralAmountsExceedProtocolFee(0, 0, 0);
+    }
+
+    /// @notice Rebate larger than the protocol fee must trip the first comparison.
+    function testReferralAmounts_RebateExceedsProtocolFee_Reverts() external {
+        vm.expectRevert(SwapGuardMath.ReferralAmountExceedsProtocolFee.selector);
+        harness.exposed_revertIfReferralAmountsExceedProtocolFee(1001, 0, 1000);
+    }
+
+    /// @notice Rebate within fee but discount exceeding the remaining fee must trip the second comparison.
+    function testReferralAmounts_DiscountExceedsRemainingProtocolFee_Reverts() external {
+        vm.expectRevert(SwapGuardMath.ReferralAmountExceedsProtocolFee.selector);
+        harness.exposed_revertIfReferralAmountsExceedProtocolFee(600, 401, 1000);
+    }
+
+    /// @notice Max-uint256 rebate and discount must revert with the custom error, never a 0x11 overflow Panic.
+    function testReferralAmounts_MaxUintInputs_RevertsWithCustomErrorNotPanic() external {
+        vm.expectRevert(SwapGuardMath.ReferralAmountExceedsProtocolFee.selector);
+        harness.exposed_revertIfReferralAmountsExceedProtocolFee(type(uint256).max, type(uint256).max, 1000);
+    }
+
+    // -----------------------------------------------------------------
     // Selector consistency — library and interface definitions MUST have identical 4-byte selectors so
     // callers, tests, and indexers observe the same revert identifiers.
     // -----------------------------------------------------------------
@@ -129,5 +171,16 @@ contract SwapGuardMathTest is Test {
         assertEq(libSelector, ifaceSelector, "NativeCurrencyUnsupported selector must match interface definition");
         // Literal pin against symmetric drift (see testSelector_PublicSwapDisabled_* for rationale).
         assertEq(libSelector, bytes4(0x708b8d6a), "NativeCurrencyUnsupported selector must stay 0x708b8d6a");
+    }
+
+    /// @notice ReferralAmountExceedsProtocolFee has the same stable 4-byte selector in the library and interface.
+    function testSelector_ReferralAmountExceedsProtocolFee_UnchangedAcrossDefinitions() external pure {
+        bytes4 libSelector = SwapGuardMath.ReferralAmountExceedsProtocolFee.selector;
+        bytes4 ifaceSelector = IMemeverseUniswapHook.ReferralAmountExceedsProtocolFee.selector;
+        assertEq(
+            libSelector, ifaceSelector, "ReferralAmountExceedsProtocolFee selector must match interface definition"
+        );
+        // Literal pin against symmetric drift (see testSelector_PublicSwapDisabled_* for rationale).
+        assertEq(libSelector, bytes4(0xb5b02e23), "ReferralAmountExceedsProtocolFee selector must stay 0xb5b02e23");
     }
 }

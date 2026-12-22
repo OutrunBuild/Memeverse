@@ -19,10 +19,17 @@ import {OrdinarySwapMath} from "../../src/swap/libraries/OrdinarySwapMath.sol";
 import {RealisticSwapIntegrationBase} from "./helpers/RealisticSwapManagerHarness.sol";
 import {RealisticSwapManagerHarness} from "../mocks/swap/RealisticSwapMocks.sol";
 import {MockPermit2ForRouterTest} from "../mocks/swap/Permit2Mocks.sol";
+import {ReferralRegistryMock} from "../mocks/referral/ReferralRegistryMock.sol";
 
 contract MemeverseUniswapHookIntegrationTest is RealisticSwapIntegrationBase {
     using BalanceDeltaLibrary for BalanceDelta;
     using StateLibrary for IPoolManager;
+
+    /// @dev Rebate share the Registry mock returns on every swap of a bound principal: 1000/3500 of the
+    ///      gross protocol fee, i.e. 10% of the total swap fee.
+    uint256 internal constant REFERRAL_REBATE_BPS = 1_000;
+
+    ReferralRegistryMock internal registry;
 
     struct QuoteReadOnlySnapshot {
         IDynamicFeeFacet.DynamicFeeState dynamicFeeState;
@@ -65,9 +72,10 @@ contract MemeverseUniswapHookIntegrationTest is RealisticSwapIntegrationBase {
         uint256 outputHookDelta;
     }
 
+    /// @dev Rebate custody the hook holds per currency, plus treasury balances, for the referral accounting.
     struct ReferralAccountingSnapshot {
-        uint256 pendingCurrency0;
-        uint256 pendingCurrency1;
+        uint256 custodyCurrency0;
+        uint256 custodyCurrency1;
         uint256 treasuryCurrency0;
         uint256 treasuryCurrency1;
     }
@@ -82,6 +90,10 @@ contract MemeverseUniswapHookIntegrationTest is RealisticSwapIntegrationBase {
 
     function setUp() public {
         _setUpIntegration(IPermit2(address(new MockPermit2ForRouterTest())));
+        // Every swap of a bound principal carves REFERRAL_REBATE_BPS/3500 of the protocol fee into rebate
+        // custody, so the eight-case matrix below exercises the referred path on every fee path.
+        registry = referralRegistryOf(address(hook));
+        registry.setSplitBps(REFERRAL_REBATE_BPS, 0);
     }
 
     function testDirectManager_ExactInput_OutputFee_FullFill_Succeeds() external {
@@ -627,13 +639,16 @@ contract MemeverseUniswapHookIntegrationTest is RealisticSwapIntegrationBase {
         _executeAndAssertExpectedSettlement(params, referrer, lensQuote, expected);
     }
 
+    /// @dev Executes `params` with `referrer` in hookData. The first case binds the session principal to that
+    ///      referrer; the remaining cases stay bound and carry the same address, so every case settles as a
+    ///      referred swap and is checked against the rebate accounting.
     function _executeAndAssertExpectedSettlement(
         SwapParams memory params,
         address referrer,
         IMemeverseUniswapHook.SwapQuote memory lensQuote,
         ExpectedOrdinarySwap memory expected
     ) internal {
-        ExecutionAccountingSnapshot memory beforeSwap = _executionAccountingSnapshot(referrer);
+        ExecutionAccountingSnapshot memory beforeSwap = _executionAccountingSnapshot();
         // The execution swap enters beforeSwapLogic, which requires an active session. Open one so the eight
         // direction/request/fee-leg cases all reach execution.
         hook.beginAccountSession();
@@ -651,7 +666,7 @@ contract MemeverseUniswapHookIntegrationTest is RealisticSwapIntegrationBase {
         );
         BalanceDelta delta = integrator.swap(key, params, address(this), abi.encodePacked(referrer));
         hook.endAccountSession();
-        ExecutionAccountingSnapshot memory afterSwap = _executionAccountingSnapshot(referrer);
+        ExecutionAccountingSnapshot memory afterSwap = _executionAccountingSnapshot();
 
         _assertCallerDeltaAndLpFee(params.zeroForOne, delta, lensQuote, expected, beforeSwap, afterSwap);
 
@@ -730,6 +745,7 @@ contract MemeverseUniswapHookIntegrationTest is RealisticSwapIntegrationBase {
             preSqrtPriceX96,
             params.zeroForOne,
             params.amountSpecified,
+            protocolFeeOnInput,
             settlementPlan,
             originalCurve,
             capacity
@@ -767,40 +783,37 @@ contract MemeverseUniswapHookIntegrationTest is RealisticSwapIntegrationBase {
         );
     }
 
-    function _referralAccountingSnapshot(address referrer)
-        internal
-        view
-        returns (ReferralAccountingSnapshot memory snapshot)
-    {
-        snapshot.pendingCurrency0 = hook.pendingRebateOf(referrer, key.currency0);
-        snapshot.pendingCurrency1 = hook.pendingRebateOf(referrer, key.currency1);
+    function _referralAccountingSnapshot() internal view returns (ReferralAccountingSnapshot memory snapshot) {
+        snapshot.custodyCurrency0 = hook.rebateCustodyOf(key.currency0);
+        snapshot.custodyCurrency1 = hook.rebateCustodyOf(key.currency1);
         snapshot.treasuryCurrency0 = token0.balanceOf(treasury);
         snapshot.treasuryCurrency1 = token1.balanceOf(treasury);
     }
 
-    function _executionAccountingSnapshot(address referrer)
-        internal
-        view
-        returns (ExecutionAccountingSnapshot memory snapshot)
-    {
+    function _executionAccountingSnapshot() internal view returns (ExecutionAccountingSnapshot memory snapshot) {
         snapshot.payerCurrency0 = token0.balanceOf(address(this));
         snapshot.payerCurrency1 = token1.balanceOf(address(this));
         (, snapshot.fee0PerShare, snapshot.fee1PerShare) = hook.poolInfo(poolId);
-        snapshot.referral = _referralAccountingSnapshot(referrer);
+        snapshot.referral = _referralAccountingSnapshot();
     }
 
+    /// @dev Referred-swap accounting on a bound principal: the Registry's rebate is carved out of the gross
+    ///      protocol fee, so the fee currency's custody grows by the rebate, the treasury receives
+    ///      `protocolFee − rebate` in that currency, and the other currency moves on neither ledger.
     function _assertReferralAccounting(
         bool protocolFeeCurrencyIsCurrency0,
         uint256 protocolFee,
         ReferralAccountingSnapshot memory beforeSwap,
         ReferralAccountingSnapshot memory afterSwap
-    ) internal view {
-        uint256 expectedRebate = FullMath.mulDiv(protocolFee, hook.referrerRebateBps(), FeeMath.PROTOCOL_FEE_SHARE_BPS);
+    ) internal pure {
+        uint256 expectedRebate = FullMath.mulDiv(protocolFee, REFERRAL_REBATE_BPS, FeeMath.PROTOCOL_FEE_SHARE_BPS);
         assertLe(expectedRebate, protocolFee, "rebate cannot exceed protocol fee");
 
         if (protocolFeeCurrencyIsCurrency0) {
-            assertEq(afterSwap.pendingCurrency0 - beforeSwap.pendingCurrency0, expectedRebate, "currency0 rebate");
-            assertEq(afterSwap.pendingCurrency1, beforeSwap.pendingCurrency1, "currency1 pending unchanged");
+            assertEq(
+                afterSwap.custodyCurrency0 - beforeSwap.custodyCurrency0, expectedRebate, "currency0 rebate custody"
+            );
+            assertEq(afterSwap.custodyCurrency1, beforeSwap.custodyCurrency1, "currency1 custody unchanged");
             assertEq(
                 afterSwap.treasuryCurrency0 - beforeSwap.treasuryCurrency0,
                 protocolFee - expectedRebate,
@@ -810,8 +823,8 @@ contract MemeverseUniswapHookIntegrationTest is RealisticSwapIntegrationBase {
             return;
         }
 
-        assertEq(afterSwap.pendingCurrency1 - beforeSwap.pendingCurrency1, expectedRebate, "currency1 rebate");
-        assertEq(afterSwap.pendingCurrency0, beforeSwap.pendingCurrency0, "currency0 pending unchanged");
+        assertEq(afterSwap.custodyCurrency1 - beforeSwap.custodyCurrency1, expectedRebate, "currency1 rebate custody");
+        assertEq(afterSwap.custodyCurrency0, beforeSwap.custodyCurrency0, "currency0 custody unchanged");
         assertEq(
             afterSwap.treasuryCurrency1 - beforeSwap.treasuryCurrency1,
             protocolFee - expectedRebate,

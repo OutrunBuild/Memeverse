@@ -30,11 +30,13 @@ import {IMemeverseLauncher} from "../../src/verse/interfaces/IMemeverseLauncher.
 
 import {HookStorageHelper} from "../mocks/swap/HookStorageHelper.sol";
 import {AtomicSessionAccount} from "../mocks/swap/AccountSessionMocks.sol";
+import {ReferralRegistryMock} from "../mocks/referral/ReferralRegistryMock.sol";
 
 /// @title MemeverseYTFlashSwapRouterIntegrationTest
 /// @notice Real v4 PoolManager + real Memeverse hook + real POLSplitterUpgradeable integration coverage for the YT Flash Swap
 ///         Router (Plan Task 6). Proves the flash settlement leg is equivalent to an ordinary PT/POL swap on the same
-///         pool, that referrer rebates accrue only to the packed referrer, that the read-only Lens quote matches the
+///         pool, that a packed referrer binds on the account's first swap while the PT/POL pool takes no
+///         referral rebate, that the read-only Lens quote matches the
 ///         realized settlement, and that price bounds, Splitter Unlocked/settled state atomically roll back.
 /// @dev The fixture deploys the genuine v4-core PoolManager bytecode, a flag-address hook diamond proxy, and an
 ///      ERC1967 POLSplitterUpgradeable proxy bound to a minimal in-file `FakeLauncher`. The fake launcher is mutable so the
@@ -56,8 +58,6 @@ contract MemeverseYTFlashSwapRouterIntegrationTest is Test, HookStorageHelper {
     /// @dev Splitter POL backing pre-seeded via a direct split so flash SELLS (which merge PT+YT back to POL) always
     ///      find collateral. Also mints the PT used to seed pool liquidity.
     uint256 internal constant SEED_SPLIT_AMOUNT = 5_000 ether;
-    /// @dev Referral rebate rate (bps of the protocol fee) used for packed-referrer accrual assertions.
-    uint256 internal constant REFERRER_REBATE_BPS = 1_000;
     /// @dev Initial pool tick chosen so PT trades materially below POL (1 PT ~= 0.5 POL), guaranteeing a non-trivial
     ///      `cost = y - R > 0` on buy and `out = y - Q > 0` on sell. Sign depends on the PT/POL sort order.
     int24 internal constant PT_CHEAP_TICK_MAGNITUDE = 6932;
@@ -162,8 +162,7 @@ contract MemeverseYTFlashSwapRouterIntegrationTest is Test, HookStorageHelper {
         // Mature both pools past the launch-fee decay window so dynamic fees settle to their floor.
         vm.warp(block.timestamp + 900);
 
-        // ── 6. Rebate rate + real Router + Lens + ordinary settler (launcher already bound at deploy) ──
-        hook.setReferrerRebateBps(REFERRER_REBATE_BPS);
+        // ── 6. Real Router + Lens + ordinary settler (launcher already bound at deploy) ──
         router =
             new MemeverseYTFlashSwapRouter(manager, IMemeverseUniswapHook(hookProxy), IPOLSplitter(address(splitter)));
         lens = new MemeverseUniswapHookLens(manager);
@@ -258,8 +257,8 @@ contract MemeverseYTFlashSwapRouterIntegrationTest is Test, HookStorageHelper {
         assertEq(fl.weightedVolume0, ord.weightedVolume0, "dynamic fee weightedVolume mismatch");
         assertEq(fl.batchAccumPpm, ord.batchAccumPpm, "address batch accum mismatch");
         assertEq(fl.batchStartTs, ord.batchStartTs, "address batch ts mismatch");
-        assertEq(fl.rebatePt, ord.rebatePt, "referrer rebate (PT) mismatch");
-        assertEq(fl.rebatePol, ord.rebatePol, "referrer rebate (POL) mismatch");
+        assertEq(fl.custodyPt, ord.custodyPt, "rebate custody (PT) mismatch");
+        assertEq(fl.custodyPol, ord.custodyPol, "rebate custody (POL) mismatch");
         assertEq(fl.fee0PerShare, ord.fee0PerShare, "fee0PerShare mismatch");
         assertEq(fl.fee1PerShare, ord.fee1PerShare, "fee1PerShare mismatch");
     }
@@ -280,7 +279,7 @@ contract MemeverseYTFlashSwapRouterIntegrationTest is Test, HookStorageHelper {
         BalanceDelta delta = abi.decode(account.executeSession(hook, address(settler), cd), (BalanceDelta));
 
         (trace.ptDelta, trace.polDelta) = _mapDeltaToPTAndPOL(delta, versePool);
-        _capturePostState(versePool, ref, trace);
+        _capturePostState(versePool, trace);
     }
 
     /// @dev Runs the flash Router (buy or sell) from `account`'s session with a generous price bound so settlement
@@ -306,17 +305,25 @@ contract MemeverseYTFlashSwapRouterIntegrationTest is Test, HookStorageHelper {
         vm.prank(address(account));
         trace.result = abi.decode(account.executeSession(hook, address(router), cd), (uint256));
 
-        _capturePostState(versePool, ref, trace);
+        _capturePostState(versePool, trace);
     }
 
     // =====================================================================================
     // Step 2: deterministic integration matrix
     // =====================================================================================
 
-    /// @notice A non-zero packed referrer receives the rebate carved out of the protocol fee on both buy and sell, and
-    ///         no other address accrues anything. Proves the real hook keys rebate solely on the packed hookData bytes.
-    function test_RealV4_PackedReferrerAccruesOnlyToReferrer() external {
-        // Buy with referrer.
+    /// @notice A packed referrer binds the paying account on its first flash swap; the PT/POL pool itself is
+    ///         not eligible for referral economics, so no rebate custody appears on buy or sell.
+    /// @dev Proves the real hook reads the referrer from the packed hookData bytes on the first swap alone:
+    ///      the binding lands in the hook cache and the Registry records `onFirstSwap(account, referrer)`,
+    ///      every later swap is still reported to the Registry (`onReferredSwap` with a PT/POL currency), and
+    ///      a later different referrer attributes that one swap without changing the binding.
+    function test_RealV4_PackedReferrerBindsOnFirstSwapWithoutRebate() external {
+        ReferralRegistryMock registry = referralRegistryOf(address(hook));
+        Currency ptCurrency = Currency.wrap(pt);
+        Currency polCurrency = Currency.wrap(address(pol));
+
+        // Buy with referrer: the account's first public swap.
         _runFlashFromAccount(
             abi.encodeCall(
                 router.swapPOLForExactYT,
@@ -331,33 +338,61 @@ contract MemeverseYTFlashSwapRouterIntegrationTest is Test, HookStorageHelper {
                 )
             )
         );
-        uint256 refRebate = hook.pendingRebateOf(referrer, Currency.wrap(pt))
-            + hook.pendingRebateOf(referrer, Currency.wrap(address(pol)));
-        assertGt(refRebate, 0, "referrer must accrue rebate on buy");
+        (address boundReferrer, uint64 firstTradeAt, bool resolved) = hook.referralCacheOf(address(account));
+        assertEq(boundReferrer, referrer, "referrer bound on the first swap");
+        assertEq(uint256(firstTradeAt), block.timestamp, "trade clock started on the first swap");
+        assertTrue(resolved, "cache resolved");
+        assertEq(registry.firstSwapCallCount(), 1, "one onFirstSwap call");
+        ReferralRegistryMock.FirstSwapCall memory firstCall = registry.firstSwapCall(0);
+        assertEq(firstCall.referee, address(account), "first swap reported for the session principal");
+        assertEq(firstCall.referrerHint, referrer, "hint decoded from the packed hookData");
 
-        // A fresh account with no swap attribution must have zero rebate.
-        assertEq(hook.pendingRebateOf(address(accountB), Currency.wrap(pt)), 0, "no rebate to non-referrer (pt)");
-        assertEq(
-            hook.pendingRebateOf(address(accountB), Currency.wrap(address(pol))), 0, "no rebate to non-referrer (pol)"
+        // The Registry returns no rebate for a PT/POL fee currency, so nothing is taken into custody.
+        assertEq(registry.referredSwapCallCount(), 1, "ineligible pool is still reported once");
+        ReferralRegistryMock.ReferredSwapCall memory buyCall = registry.lastReferredSwapCall();
+        assertTrue(
+            buyCall.currency == pt || buyCall.currency == address(pol),
+            "reported currency is one of the PT/POL pool legs"
         );
+        assertEq(hook.rebateCustodyOf(ptCurrency), 0, "no PT rebate custody");
+        assertEq(hook.rebateCustodyOf(polCurrency), 0, "no POL rebate custody");
 
-        // Sell with referrer accrues again, still only to the same referrer.
-        uint256 before = hook.pendingRebateOf(referrer, Currency.wrap(address(pol)));
+        // A fresh account has no cache at all.
+        (address otherReferrer,, bool otherResolved) = hook.referralCacheOf(address(accountB));
+        assertEq(otherReferrer, address(0), "no binding for an account that never swapped");
+        assertFalse(otherResolved, "cache unresolved for an account that never swapped");
+
+        // Sell with a different referrer: the binding is fixed, the new address attributes this one swap,
+        // and the swap is still reported.
         _runFlashFromAccount(
             abi.encodeCall(
                 router.swapExactYTForPOL,
-                (VERSE_ID, YT_AMOUNT, 0, _priceLimitFor(!ptIsCurrency0), recipient, block.timestamp + 600, referrer)
+                (
+                    VERSE_ID,
+                    YT_AMOUNT,
+                    0,
+                    _priceLimitFor(!ptIsCurrency0),
+                    recipient,
+                    block.timestamp + 600,
+                    address(0xBEEF)
+                )
             )
         );
-        uint256 afterPol = hook.pendingRebateOf(referrer, Currency.wrap(address(pol)));
-        uint256 afterPt = hook.pendingRebateOf(referrer, Currency.wrap(pt));
-        assertGt(afterPol + afterPt, before, "referrer must accrue again on sell");
+        (address referrerAfterSell,,) = hook.referralCacheOf(address(account));
+        assertEq(referrerAfterSell, referrer, "the binding is unchanged by the later address");
+        assertEq(registry.firstSwapCallCount(), 1, "onFirstSwap is never called twice");
+        assertEq(registry.referredSwapCallCount(), 2, "second swap reported once");
+        assertEq(registry.lastReferredSwapCall().referrerHint, address(0xBEEF), "the later swap carries its address");
+        assertEq(hook.rebateCustodyOf(ptCurrency), 0, "still no PT rebate custody");
+        assertEq(hook.rebateCustodyOf(polCurrency), 0, "still no POL rebate custody");
     }
 
-    /// @notice A zero referrer forwards empty hookData. The real swap still settles and no rebate accrues anywhere.
+    /// @notice A zero referrer forwards empty hookData. The real swap still settles, the account stays
+    ///         unbound, and the Registry is never asked for a split.
     /// @dev The unit-level `lastHookData == bytes("")` equality is proven in MemeverseYTFlashSwapRouter.t.sol; this test
-    ///      proves the integration path runs end-to-end and leaves rebate state untouched.
+    ///      proves the integration path runs end-to-end and leaves referral state untouched.
     function test_RealV4_ZeroReferrerUsesEmptyData() external {
+        ReferralRegistryMock registry = referralRegistryOf(address(hook));
         uint256 polBefore = pol.balanceOf(address(account));
         _runFlashFromAccount(
             abi.encodeCall(
@@ -375,8 +410,15 @@ contract MemeverseYTFlashSwapRouterIntegrationTest is Test, HookStorageHelper {
         );
         assertLt(pol.balanceOf(address(account)), polBefore, "payer POL must decrease");
         assertEq(IERC20(yt).balanceOf(recipient), YT_AMOUNT, "recipient YT received");
-        assertEq(hook.pendingRebateOf(referrer, Currency.wrap(pt)), 0, "no rebate with empty hookData");
-        assertEq(hook.pendingRebateOf(referrer, Currency.wrap(address(pol))), 0, "no rebate with empty hookData");
+
+        // First swap without a referrer: the trade clock starts, but no binding and no split request.
+        (address boundReferrer, uint64 firstTradeAt, bool resolved) = hook.referralCacheOf(address(account));
+        assertEq(boundReferrer, address(0), "no binding with empty hookData");
+        assertEq(uint256(firstTradeAt), block.timestamp, "trade clock still starts");
+        assertTrue(resolved, "cache resolved");
+        assertEq(registry.referredSwapCallCount(), 0, "unbound principal is never reported");
+        assertEq(hook.rebateCustodyOf(Currency.wrap(pt)), 0, "no PT rebate custody with empty hookData");
+        assertEq(hook.rebateCustodyOf(Currency.wrap(address(pol))), 0, "no POL rebate custody with empty hookData");
     }
 
     /// @notice Quoting the pool for accountB but EXECUTING the flash for accountA attributes state to accountA only:
@@ -1354,7 +1396,7 @@ contract MemeverseYTFlashSwapRouterIntegrationTest is Test, HookStorageHelper {
 
     /// @dev Captures the post-leg state the equivalence assertion compares. All fields are absolute post-state values;
     ///      because the ordinary and flash legs each start from the same snapshot baseline, absolute equality is exact.
-    function _capturePostState(VersePool memory versePool, address ref, LegTrace memory trace) internal {
+    function _capturePostState(VersePool memory versePool, LegTrace memory trace) internal {
         (trace.slot0,,,) = manager.getSlot0(versePool.poolId);
         IDynamicFeeFacet.DynamicFeeState memory dfs = hook.dynamicFeeStateOf(versePool.poolId);
         trace.ewVwapX18 = dfs.ewVWAPX18;
@@ -1362,8 +1404,10 @@ contract MemeverseYTFlashSwapRouterIntegrationTest is Test, HookStorageHelper {
         IDynamicFeeFacet.AddressBatchState memory abs = hook.addressBatchStateOf(address(account), versePool.poolId);
         trace.batchAccumPpm = abs.batchAccumPpm;
         trace.batchStartTs = abs.batchStartTs;
-        trace.rebatePt = hook.pendingRebateOf(ref, Currency.wrap(versePool.pt));
-        trace.rebatePol = hook.pendingRebateOf(ref, Currency.wrap(address(pol)));
+        // Rebate custody is per currency (not per referrer) and must stay zero on both legs: the PT/POL pool
+        // is not eligible for referral economics.
+        trace.custodyPt = hook.rebateCustodyOf(Currency.wrap(versePool.pt));
+        trace.custodyPol = hook.rebateCustodyOf(Currency.wrap(address(pol)));
         (, trace.fee0PerShare, trace.fee1PerShare) = hook.poolInfo(versePool.poolId);
     }
 
@@ -1382,8 +1426,8 @@ contract MemeverseYTFlashSwapRouterIntegrationTest is Test, HookStorageHelper {
         uint256 weightedVolume0;
         uint192 batchAccumPpm;
         uint64 batchStartTs;
-        uint256 rebatePt;
-        uint256 rebatePol;
+        uint256 custodyPt;
+        uint256 custodyPol;
         uint256 fee0PerShare;
         uint256 fee1PerShare;
     }

@@ -269,7 +269,7 @@ contract MemeverseAccountSessionTest is Test, HookStorageHelper {
 
 /// @title SessionSwapIntegrator
 /// @notice Minimal no-trader single-account integrator that settles/takes against the REAL v4 PoolManager.
-/// @dev Mirrors `RealV4SwapIntegrator` from MemeverseReferralRebateRealV4.t.sol. It takes NO trader
+/// @dev Mirrors `RealV4SwapIntegrator` from helpers/RealV4SwapIntegrator.sol. It takes NO trader
 ///      parameter, implements NO `IMsgSender`, and is on no allowlist: this is the design's "any Router"
 ///      acceptance case. The payer is `msg.sender` of `swap(...)`; the hook sees only the PoolManager as
 ///      the callback caller, and identity flows solely from the active session principal.

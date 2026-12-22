@@ -75,12 +75,12 @@ contract MemeverseDiamondFacetsTest is Test, HookStorageHelper {
         hook.setFacet(role, address(0));
     }
 
-    /// @notice A facet with no deployed bytecode is rejected by `_requireFacetPoolManager`.
-    function test_setFacet_RevertIf_FacetCodeNotReady() external {
+    /// @notice A facet with no deployed bytecode is rejected fail-closed by `_requireFacetPoolManager`.
+    function test_setFacet_RevertIf_FacetHasNoCode() external {
         address eoa = address(0xBEEF);
         bytes32 role = hook.SETTLEMENT_FACET_ROLE();
 
-        vm.expectRevert(abi.encodeWithSelector(IMemeverseUniswapHook.FacetCodeNotReady.selector, eoa));
+        vm.expectRevert();
         hook.setFacet(role, eoa);
     }
 
@@ -168,7 +168,9 @@ contract MemeverseDiamondFacetsTest is Test, HookStorageHelper {
                 address(swapFacet),
                 address(dynFacet),
                 address(settlementFacet),
-                address(this)
+                address(this),
+                // Any address with code satisfies the Registry readiness check, which precedes the facet checks.
+                address(lpImpl)
             );
     }
 

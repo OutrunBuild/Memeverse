@@ -36,7 +36,7 @@ import {IMemeverseUniswapHook} from "../../src/swap/interfaces/IMemeverseUniswap
 import {UniswapLP} from "../../src/swap/tokens/UniswapLP.sol";
 
 import {HookStorageHelper} from "../mocks/swap/HookStorageHelper.sol";
-import {RealV4SwapIntegrator} from "./MemeverseReferralRebateRealV4.t.sol";
+import {RealV4SwapIntegrator} from "./helpers/RealV4SwapIntegrator.sol";
 
 /// @notice Handler that drives swap / liquidity / LP-transfer / claim ops for a fixed actor set and
 ///         keeps ghost ledgers for the fee-conservation invariant.

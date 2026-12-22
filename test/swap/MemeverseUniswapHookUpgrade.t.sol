@@ -14,9 +14,9 @@ import {HookStorageHelper} from "../mocks/swap/HookStorageHelper.sol";
 import {MemeverseUniswapHookV2} from "../mocks/upgrade/MemeverseUniswapHookV2.sol";
 
 /// @notice Upgrade/facet shell that deploys with code but exposes no `poolManager()` getter.
-/// @dev The hook's `_authorizeUpgrade` and `_requireFacetPoolManager` probes read through the
-///      `ImmutableState.poolManager()` getter; with no matching selector and no fallback the probe call
-///      reverts into the probe's catch branch.
+/// @dev The hook's `_authorizeUpgrade` and `_requireFacetPoolManager` read through the
+///      `ImmutableState.poolManager()` getter; with no matching selector and no fallback the direct call
+///      reverts.
 contract PoolManagerGetterMissingShell {
     /// @notice Unrelated placeholder whose only job is to give the shell deployed code.
     /// @return Fixed marker value.
@@ -147,83 +147,59 @@ contract MemeverseUniswapHookUpgradeTest is Test, HookStorageHelper {
     function testOwnerCannotUpgradeToCodelessImplementation() external {
         MemeverseUniswapHookUpgradeable initialized = _deployHookProxy(address(this), address(this));
 
-        // An EOA upgrade target has no code, so the drift-check pre-check must reject it with a
-        // named error before the ImmutableState external call would produce an opaque decode revert.
+        // An EOA upgrade target has no code, so the direct `ImmutableState.poolManager()` read fails closed.
         address eoaTarget = address(0xDEAD);
-        vm.expectRevert(abi.encodeWithSelector(IMemeverseUniswapHook.UpgradeTargetCodeNotReady.selector, eoaTarget));
+        vm.expectRevert();
         MemeverseUniswapHookUpgradeable(address(initialized)).upgradeToAndCall(eoaTarget, "");
     }
 
-    /// @notice Test upgradeToAndCall reverts with the named guard error when the target has code but no
-    ///         `poolManager()` getter at all.
-    /// @dev Coverage: the `_authorizeUpgrade` probe's catch branch must fold this honest-failure class
-    ///      into `UpgradePoolManagerUnreadable` so the upgrade still fails closed with a greppable label
-    ///      instead of a bare revert.
+    /// @notice Test upgradeToAndCall reverts fail-closed when the target has code but no `poolManager()`
+    ///         getter at all.
+    /// @dev The direct `ImmutableState.poolManager()` read hits an unknown selector with no fallback and
+    ///      reverts, rejecting the upgrade.
     function testUpgradeRevertsWhenPoolManagerGetterMissing() external {
         PoolManagerGetterMissingShell shell = new PoolManagerGetterMissingShell();
         MemeverseUniswapHookUpgradeable initialized = _deployHookProxy(address(this), address(this));
 
-        vm.expectRevert(
-            abi.encodeWithSelector(IMemeverseUniswapHook.UpgradePoolManagerUnreadable.selector, address(shell))
-        );
+        vm.expectRevert();
         MemeverseUniswapHookUpgradeable(address(initialized)).upgradeToAndCall(address(shell), "");
     }
 
-    /// @notice Test upgradeToAndCall reverts with the named guard error when the target's `poolManager()`
-    ///         getter exists but reverts.
-    /// @dev Coverage: second catch-branch input — a reverting getter must fail closed through the same
-    ///      `UpgradePoolManagerUnreadable` label, not surface the getter's own error.
+    /// @notice Test upgradeToAndCall reverts when the target's `poolManager()` getter exists but reverts.
+    /// @dev The direct getter read bubbles the target's own revert, so the upgrade fails closed.
     function testUpgradeRevertsWhenPoolManagerGetterReverts() external {
         PoolManagerGetterRevertingShell shell = new PoolManagerGetterRevertingShell();
         MemeverseUniswapHookUpgradeable initialized = _deployHookProxy(address(this), address(this));
 
-        vm.expectRevert(
-            abi.encodeWithSelector(IMemeverseUniswapHook.UpgradePoolManagerUnreadable.selector, address(shell))
-        );
+        vm.expectRevert(abi.encodeWithSelector(PoolManagerGetterRevertingShell.GetterReverted.selector));
         MemeverseUniswapHookUpgradeable(address(initialized)).upgradeToAndCall(address(shell), "");
     }
 
     /// @notice Test upgradeToAndCall still fails closed when the target's `poolManager()` getter succeeds
     ///         but returns undecodable (empty) data.
-    /// @dev Semantic boundary of the catch branch, pinned as an executable negative-space assertion: the
-    ///      raw low-level call must revert while its revert selector should NOT equal
-    ///      `UpgradePoolManagerUnreadable` — Solidity try/catch does not catch "call succeeded but return
-    ///      data cannot be ABI-decoded", so that class bubbles up as the raw decode revert instead of the
-    ///      named error; the upgrade is still rejected (fail-closed holds, only the label differs; see
-    ///      `_authorizeUpgrade`'s comment and the `UpgradePoolManagerUnreadable` doc comment on the
-    ///      interface). A bare `vm.expectRevert()` matches any revert, so it cannot distinguish the two
-    ///      labels. `bytes4(ret)` zero-pads returndata shorter than 4 bytes, keeping the selector
-    ///      comparison safe for any revert payload shape.
+    /// @dev The direct getter call's ABI-decode failure aborts the upgrade; the low-level call pins that the
+    ///      upgrade is rejected fail-closed.
     function testUpgradeRevertsWhenPoolManagerGetterReturnsUndecodableData() external {
         PoolManagerGetterEmptyReturnShell shell = new PoolManagerGetterEmptyReturnShell();
         MemeverseUniswapHookUpgradeable initialized = _deployHookProxy(address(this), address(this));
 
         // The test contract is the proxy owner (no prank needed): without owner rights the call would die
-        // at `onlyOwner` before the probe and the negative-space assertion below would pass vacuously.
-        (bool ok, bytes memory ret) =
-            address(initialized).call(abi.encodeCall(initialized.upgradeToAndCall, (address(shell), "")));
+        // at `onlyOwner` before the getter read and the fail-closed assertion below would pass vacuously.
+        (bool ok,) = address(initialized).call(abi.encodeCall(initialized.upgradeToAndCall, (address(shell), "")));
 
         assertFalse(ok, "undecodable getter returndata must still reject the upgrade (fail-closed)");
-        assertFalse(
-            bytes4(ret) == IMemeverseUniswapHook.UpgradePoolManagerUnreadable.selector,
-            "decode failure must bubble up as the raw decode revert, not fold into the named error"
-        );
     }
 
-    /// @notice Test setFacet reverts with the named guard error when the facet has code but no
-    ///         `poolManager()` getter at all.
-    /// @dev Coverage: `_requireFacetPoolManager`'s catch branch must fold this honest-failure class into
-    ///      `FacetPoolManagerUnreadable` instead of a bare revert, mirroring the upgrade probe. The
-    ///      `hook` from setUp is used directly because its owner is this test contract.
+    /// @notice Test setFacet reverts fail-closed when the facet has code but no `poolManager()` getter at all.
+    /// @dev The direct `ImmutableState.poolManager()` read reverts, rejecting the facet. The `hook` from
+    ///      setUp is used directly because its owner is this test contract.
     function testSetFacetRevertsWhenPoolManagerGetterMissing() external {
         PoolManagerGetterMissingShell shell = new PoolManagerGetterMissingShell();
         // Read the role constant BEFORE arming expectRevert: the constant-getter call is itself an
         // external call and would otherwise consume the cheatcode instead of the setFacet call.
         bytes32 swapFacetRole = hook.SWAP_FACET_ROLE();
 
-        vm.expectRevert(
-            abi.encodeWithSelector(IMemeverseUniswapHook.FacetPoolManagerUnreadable.selector, address(shell))
-        );
+        vm.expectRevert();
         hook.setFacet(swapFacetRole, address(shell));
     }
 }

@@ -761,15 +761,6 @@
       "key": "reentrancy-events|src/swap/SwapFacet.sol|Reentrancy in SwapFacet._afterSwapLifecycleLogic(PoolId,PoolKey,SwapParams,BalanceDelta,bytes):"
     },
     {
-      "id": "4163512e7a7360884aad732215d882045e8b0d4c9dc7dca5d7c7b8a98a8c79ee",
-      "check": "reentrancy-events",
-      "impact": "Low",
-      "confidence": "Medium",
-      "location": "src/swap/SwapFacet.sol#L411-L430",
-      "summary": "Reentrancy in SwapFacet._settleProtocolFee(PoolId,Currency,uint256,address,uint256):",
-      "key": "reentrancy-events|src/swap/SwapFacet.sol|Reentrancy in SwapFacet._settleProtocolFee(PoolId,Currency,uint256,address,uint256):"
-    },
-    {
       "id": "199faa000df7d7100f0ac44937de40faf7f82a08864eb5f2681bf23aca2ba006",
       "check": "reentrancy-events",
       "impact": "Low",
@@ -1407,15 +1398,6 @@
       "location": "src/interoperation/MemeverseOmnichainInteroperation.sol#L120-L156",
       "summary": "MemeverseOmnichainInteroperation.memecoinStakingWithDelegation(address,address,uint256,address,uint256,uint256,bytes) uses timestamp for comparisons",
       "key": "timestamp|src/interoperation/MemeverseOmnichainInteroperation.sol|MemeverseOmnichainInteroperation.memecoinStakingWithDelegation(address,address,uint256,address,uint256,uint256,bytes) uses timestamp for comparisons"
-    },
-    {
-      "id": "28d6c471c1c8abf7259960d6a4517b020c443547fc0edfb8f0c5ffe70dd5c208",
-      "check": "timestamp",
-      "impact": "Low",
-      "confidence": "Medium",
-      "location": "src/swap/DynamicFeeFacet.sol#L243-L252",
-      "summary": "DynamicFeeFacet._revertIfQuoteAmountsAreNotRepresentable(OrdinarySwapMath.CurveResult,OrdinarySwapMath.FinalSettlement) uses timestamp for comparisons",
-      "key": "timestamp|src/swap/DynamicFeeFacet.sol|DynamicFeeFacet._revertIfQuoteAmountsAreNotRepresentable(OrdinarySwapMath.CurveResult,OrdinarySwapMath.FinalSettlement) uses timestamp for comparisons"
     },
     {
       "id": "f88078301b19a0dc830fea850231382d05d3e4fa5b29c247d6a081e267b8705b",

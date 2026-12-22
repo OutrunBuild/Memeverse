@@ -299,10 +299,7 @@ contract SwapFacet layout at erc7201("outrun.storage.MemeverseUniswapHook")
         // beforeSwap context and returns it for the fee/settlement math below.
         MemeverseTransientState.SwapContext memory context = _loadAndValidateSwapContext(poolId);
 
-        (Currency currencyIn, Currency currencyOut) = SwapFeeMath.swapCurrencies(key, params.zeroForOne);
         uint256 encodedFeeBps = context.encodedFeeBps;
-        uint160 preSqrtPriceX96 = context.preSqrtPriceX96;
-        uint256 storedCoreTarget = context.coreTarget;
         uint256 feeBps = _decodeSwapContextFee(encodedFeeBps);
         bool protocolFeeOnInput = _swapContextProtocolFeeOnInput(encodedFeeBps);
         (uint160 postSqrtPriceX96,,,) = poolManager.getSlot0(poolId);
@@ -314,21 +311,8 @@ contract SwapFacet layout at erc7201("outrun.storage.MemeverseUniswapHook")
         OrdinarySwapMath.SettlementPlan memory settlementPlan = OrdinarySwapMath.deriveSettlementPlan(
             params.amountSpecified, protocolFeeOnInput, feeSplit, context.discount
         );
-        uint256 coreTarget =
-            OrdinarySwapMath.poolExecutionTarget(params.amountSpecified, protocolFeeOnInput, settlementPlan);
-        if (storedCoreTarget != coreTarget) revert OrdinarySwapMath.FinalTargetNotMet();
-
-        OrdinarySwapMath.CurveResult memory actualCurve = OrdinarySwapMath.CurveResult({
-            coreInput: SwapFeeMath.actualInputAmount(delta, params.zeroForOne),
-            coreGrossOutput: SwapFeeMath.actualOutputAmount(delta, params.zeroForOne),
-            postSqrtPriceX96: postSqrtPriceX96
-        });
-        if (params.amountSpecified < 0 && actualCurve.coreInput != coreTarget) {
-            revert IMemeverseUniswapHook.ExactInputPartialFill();
-        }
-        if (params.amountSpecified > 0 && actualCurve.coreGrossOutput < coreTarget) {
-            revert IMemeverseUniswapHook.ExactOutputPartialFill();
-        }
+        OrdinarySwapMath.CurveResult memory actualCurve =
+            _validateCoreFill(params, delta, postSqrtPriceX96, context.coreTarget, protocolFeeOnInput, settlementPlan);
 
         // User input of an exact-output request before the referral discount, the number the final
         // representability gate bounds so a discount cannot move a request across the int128 limit. With the
@@ -351,7 +335,7 @@ contract SwapFacet layout at erc7201("outrun.storage.MemeverseUniswapHook")
             // the replay by rounding dust, which the LP fee inherits.
             uint128 liquidity = poolManager.getLiquidity(poolId);
             uint256 undiscountedCoreInput = OrdinarySwapMath.seedUndiscountedExactOutLpFee(
-                settlementPlan, liquidity, preSqrtPriceX96, params.zeroForOne, feeSplit.lpFeeBps
+                settlementPlan, liquidity, context.preSqrtPriceX96, params.zeroForOne, feeSplit.lpFeeBps
             );
             undiscountedUserInput = undiscountedCoreInput + settlementPlan.knownLpInputFee;
         }
@@ -366,6 +350,7 @@ contract SwapFacet layout at erc7201("outrun.storage.MemeverseUniswapHook")
             // below shrinks it.
             undiscountedUserInput = finalSettlement.userInput;
         }
+        (Currency currencyIn, Currency currencyOut) = SwapFeeMath.swapCurrencies(key, params.zeroForOne);
         uint256 rebate = context.rebate;
         uint256 discount = context.discount;
         // Output-side protocol fee on exact-in and input-side protocol fee on exact-out: P depends on the
@@ -419,8 +404,8 @@ contract SwapFacet layout at erc7201("outrun.storage.MemeverseUniswapHook")
                 poolId: poolId,
                 delta: delta,
                 trader: context.principal,
-                preSqrtPriceX96: preSqrtPriceX96,
-                postSqrtPriceX96: postSqrtPriceX96
+                preSqrtPriceX96: context.preSqrtPriceX96,
+                postSqrtPriceX96: actualCurve.postSqrtPriceX96
             })
         );
 
@@ -885,5 +870,31 @@ contract SwapFacet layout at erc7201("outrun.storage.MemeverseUniswapHook")
     function _decodeReferrer(bytes calldata hookData) internal pure returns (address referrer) {
         if (hookData.length < 20) return address(0);
         return address(bytes20(hookData[:20]));
+    }
+
+    /// @dev Check the beforeSwap target before interpreting the pool deltas as a fill.
+    function _validateCoreFill(
+        SwapParams calldata params,
+        BalanceDelta delta,
+        uint160 postSqrtPriceX96,
+        uint256 expectedCoreTarget,
+        bool protocolFeeOnInput,
+        OrdinarySwapMath.SettlementPlan memory settlementPlan
+    ) private pure returns (OrdinarySwapMath.CurveResult memory actualCurve) {
+        uint256 coreTarget =
+            OrdinarySwapMath.poolExecutionTarget(params.amountSpecified, protocolFeeOnInput, settlementPlan);
+        if (expectedCoreTarget != coreTarget) revert OrdinarySwapMath.FinalTargetNotMet();
+
+        actualCurve = OrdinarySwapMath.CurveResult({
+            coreInput: SwapFeeMath.actualInputAmount(delta, params.zeroForOne),
+            coreGrossOutput: SwapFeeMath.actualOutputAmount(delta, params.zeroForOne),
+            postSqrtPriceX96: postSqrtPriceX96
+        });
+        if (params.amountSpecified < 0 && actualCurve.coreInput != coreTarget) {
+            revert IMemeverseUniswapHook.ExactInputPartialFill();
+        }
+        if (params.amountSpecified > 0 && actualCurve.coreGrossOutput < coreTarget) {
+            revert IMemeverseUniswapHook.ExactOutputPartialFill();
+        }
     }
 }

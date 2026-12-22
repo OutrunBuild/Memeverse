@@ -450,28 +450,30 @@ contract ReferralRegistryUpgradeTest is ReferralRegistryFixture {
     /// @notice Digest of everything the production getters expose about the populated state.
     /// @dev Excludes the two expiry views, which depend on the windows and are asserted separately.
     function _stateDigest() internal view returns (bytes32) {
-        return keccak256(
-            abi.encode(
-                registry.bindingOf(boundOnly),
-                registry.bindingOf(boundThenTraded),
-                registry.bindingOf(tradedUnbound),
-                registry.referralSettings(REFERRER),
-                registry.referralSettings(OTHER_REFERRER),
-                registry.referrerTier(REFERRER),
-                registry.activeCount(REFERRER, 0),
-                registry.activeCount(REFERRER, 1),
-                registry.pendingRebate(REFERRER, UUSD),
-                registry.pendingRebate(OTHER_REFERRER, UUSD),
-                registry.activityThreshold(UUSD),
-                registry.activityThreshold(UETH),
-                registry.activityThreshold(UBNB),
-                registry.activityThreshold(PT),
-                registry.isRegistrar(address(registrar)),
-                registry.isRegistrar(STRANGER),
-                registry.hook(),
-                registry.epochStart()
-            )
+        // All fields are ABI-static, so concatenating the groups preserves the original byte sequence.
+        bytes memory accounts = abi.encode(
+            registry.bindingOf(boundOnly),
+            registry.bindingOf(boundThenTraded),
+            registry.bindingOf(tradedUnbound),
+            registry.referralSettings(REFERRER),
+            registry.referralSettings(OTHER_REFERRER),
+            registry.referrerTier(REFERRER),
+            registry.activeCount(REFERRER, 0),
+            registry.activeCount(REFERRER, 1),
+            registry.pendingRebate(REFERRER, UUSD),
+            registry.pendingRebate(OTHER_REFERRER, UUSD)
         );
+        bytes memory config = abi.encode(
+            registry.activityThreshold(UUSD),
+            registry.activityThreshold(UETH),
+            registry.activityThreshold(UBNB),
+            registry.activityThreshold(PT),
+            registry.isRegistrar(address(registrar)),
+            registry.isRegistrar(STRANGER),
+            registry.hook(),
+            registry.epochStart()
+        );
+        return keccak256(bytes.concat(accounts, config));
     }
 
     /// @notice Version marker of the live implementation (1 for the deployed leaf, which has none).

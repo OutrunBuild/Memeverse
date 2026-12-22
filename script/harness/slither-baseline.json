@@ -410,6 +410,51 @@
       "key": "incorrect-equality|src/governance/MemecoinDaoGovernorUpgradeable.sol|MemecoinDaoGovernorUpgradeable.propose(address[],uint256[],bytes[],string) uses a dangerous strict equality:"
     },
     {
+      "id": "74f7cff563318ab6d7f587389d717fd1e9b8b4f5212eaad4a69549d535b8e9a1",
+      "check": "incorrect-equality",
+      "impact": "Medium",
+      "confidence": "High",
+      "location": "src/referral/MemeverseReferralRegistryUpgradeable.sol#L545-L553",
+      "summary": "MemeverseReferralRegistryCore._activeReferees(MemeverseReferralRegistryCore.ReferralRegistryStorage,address,uint64) uses a dangerous strict equality:",
+      "key": "incorrect-equality|src/referral/MemeverseReferralRegistryUpgradeable.sol|MemeverseReferralRegistryCore._activeReferees(MemeverseReferralRegistryCore.ReferralRegistryStorage,address,uint64) uses a dangerous strict equality:"
+    },
+    {
+      "id": "ea7dfd443a22b32c58c542465ecb03fce0580d5b12bbe760d60c9c0abb29fc8a",
+      "check": "incorrect-equality",
+      "impact": "Medium",
+      "confidence": "High",
+      "location": "src/referral/MemeverseReferralRegistryUpgradeable.sol#L558-L571",
+      "summary": "MemeverseReferralRegistryCore._recordTier(MemeverseReferralRegistryCore.ReferralRegistryStorage,address,uint8,uint64,uint8) uses a dangerous strict equality:",
+      "key": "incorrect-equality|src/referral/MemeverseReferralRegistryUpgradeable.sol|MemeverseReferralRegistryCore._recordTier(MemeverseReferralRegistryCore.ReferralRegistryStorage,address,uint8,uint64,uint8) uses a dangerous strict equality:"
+    },
+    {
+      "id": "665c1a465ef79ab2bcb3a89d132c52550efa79692db43fdd38c6da46f4190ded",
+      "check": "incorrect-equality",
+      "impact": "Medium",
+      "confidence": "High",
+      "location": "src/referral/MemeverseReferralRegistryUpgradeable.sol#L605-L639",
+      "summary": "MemeverseReferralRegistryCore._referredSplit(MemeverseReferralRegistryCore.ReferralRegistryStorage,uint64,address,address,uint256,uint64) uses a dangerous strict equality:",
+      "key": "incorrect-equality|src/referral/MemeverseReferralRegistryUpgradeable.sol|MemeverseReferralRegistryCore._referredSplit(MemeverseReferralRegistryCore.ReferralRegistryStorage,uint64,address,address,uint256,uint64) uses a dangerous strict equality:"
+    },
+    {
+      "id": "d900fa81a61124eac756d02219c2000a0215d93fa814642923ddd3ebce6f0247",
+      "check": "incorrect-equality",
+      "impact": "Medium",
+      "confidence": "High",
+      "location": "src/referral/MemeverseReferralRegistryUpgradeable.sol#L445-L448",
+      "summary": "MemeverseReferralRegistryCore.discountExpiresAt(address) uses a dangerous strict equality:",
+      "key": "incorrect-equality|src/referral/MemeverseReferralRegistryUpgradeable.sol|MemeverseReferralRegistryCore.discountExpiresAt(address) uses a dangerous strict equality:"
+    },
+    {
+      "id": "649500152fbc03cc2147049ec96eabd411b4b6709f6ba018e2ae1892006bc506",
+      "check": "incorrect-equality",
+      "impact": "Medium",
+      "confidence": "High",
+      "location": "src/referral/MemeverseReferralRegistryUpgradeable.sol#L438-L441",
+      "summary": "MemeverseReferralRegistryCore.referrerExpiresAt(address) uses a dangerous strict equality:",
+      "key": "incorrect-equality|src/referral/MemeverseReferralRegistryUpgradeable.sol|MemeverseReferralRegistryCore.referrerExpiresAt(address) uses a dangerous strict equality:"
+    },
+    {
       "id": "5fc45e9222b6599e830a4865fb3248f0ffdf5b24c599c9814a66a64a957380f0",
       "check": "incorrect-equality",
       "impact": "Medium",
@@ -761,6 +806,15 @@
       "key": "reentrancy-events|src/swap/SwapFacet.sol|Reentrancy in SwapFacet._afterSwapLifecycleLogic(PoolId,PoolKey,SwapParams,BalanceDelta,bytes):"
     },
     {
+      "id": "70c2581a5d55d86f389c12aa1d9dd1e5f09bb0ba141efac0a87fa163490f9094",
+      "check": "reentrancy-events",
+      "impact": "Low",
+      "confidence": "Medium",
+      "location": "src/swap/SwapFacet.sol#L677-L690",
+      "summary": "Reentrancy in SwapFacet._collectProtocolFee(PoolId,Currency,uint256,uint256,uint256):",
+      "key": "reentrancy-events|src/swap/SwapFacet.sol|Reentrancy in SwapFacet._collectProtocolFee(PoolId,Currency,uint256,uint256,uint256):"
+    },
+    {
       "id": "199faa000df7d7100f0ac44937de40faf7f82a08864eb5f2681bf23aca2ba006",
       "check": "reentrancy-events",
       "impact": "Low",
@@ -768,6 +822,15 @@
       "location": "src/swap/SwapFacet.sol#L307-L346",
       "summary": "Reentrancy in SwapFacet.beforeInitializeLogic(address,PoolKey,uint160):",
       "key": "reentrancy-events|src/swap/SwapFacet.sol|Reentrancy in SwapFacet.beforeInitializeLogic(address,PoolKey,uint160):"
+    },
+    {
+      "id": "68137914b63435055b75e3d615036d600b4574383f38a35e1bf66084ea28b71a",
+      "check": "reentrancy-events",
+      "impact": "Low",
+      "confidence": "Medium",
+      "location": "src/swap/SwapFacet.sol#L95-L258",
+      "summary": "Reentrancy in SwapFacet.beforeSwapLogic(address,PoolKey,SwapParams,bytes):",
+      "key": "reentrancy-events|src/swap/SwapFacet.sol|Reentrancy in SwapFacet.beforeSwapLogic(address,PoolKey,SwapParams,bytes):"
     },
     {
       "id": "7c41e028aa5401aadc678077b4461b61e2e8949de807cc740a81349b28f79c4f",
@@ -1076,6 +1139,15 @@
       "key": "reentrancy-no-eth|src/swap/SwapFacet.sol|Reentrancy in SwapFacet._afterSwapLifecycleLogic(PoolId,PoolKey,SwapParams,BalanceDelta,bytes):"
     },
     {
+      "id": "4e686eea21024d740c82514fa1bf60cec397bd8f7a0597e48bbef851e1f40e5d",
+      "check": "reentrancy-no-eth",
+      "impact": "Medium",
+      "confidence": "Medium",
+      "location": "src/swap/SwapFacet.sol#L576-L597",
+      "summary": "Reentrancy in SwapFacet._resolveFirstSwap(address,bytes,bool):",
+      "key": "reentrancy-no-eth|src/swap/SwapFacet.sol|Reentrancy in SwapFacet._resolveFirstSwap(address,bytes,bool):"
+    },
+    {
       "id": "428107d6d8d45aeef68bb191d80e42e3d94a12de4340338147e39e7d7f763dea",
       "check": "reentrancy-no-eth",
       "impact": "Medium",
@@ -1083,6 +1155,15 @@
       "location": "src/swap/SwapFacet.sol#L307-L346",
       "summary": "Reentrancy in SwapFacet.beforeInitializeLogic(address,PoolKey,uint160):",
       "key": "reentrancy-no-eth|src/swap/SwapFacet.sol|Reentrancy in SwapFacet.beforeInitializeLogic(address,PoolKey,uint160):"
+    },
+    {
+      "id": "a749edcc51458decdf929ed0740224454da4db378c39fd715b1e8f45bc29ec59",
+      "check": "reentrancy-no-eth",
+      "impact": "Medium",
+      "confidence": "Medium",
+      "location": "src/swap/SwapFacet.sol#L95-L258",
+      "summary": "Reentrancy in SwapFacet.beforeSwapLogic(address,PoolKey,SwapParams,bytes):",
+      "key": "reentrancy-no-eth|src/swap/SwapFacet.sol|Reentrancy in SwapFacet.beforeSwapLogic(address,PoolKey,SwapParams,bytes):"
     },
     {
       "id": "1fff5bc9121271be39230a14320bf9faa0904f18c70740f663caab116713180f",
@@ -1398,6 +1479,78 @@
       "location": "src/interoperation/MemeverseOmnichainInteroperation.sol#L120-L156",
       "summary": "MemeverseOmnichainInteroperation.memecoinStakingWithDelegation(address,address,uint256,address,uint256,uint256,bytes) uses timestamp for comparisons",
       "key": "timestamp|src/interoperation/MemeverseOmnichainInteroperation.sol|MemeverseOmnichainInteroperation.memecoinStakingWithDelegation(address,address,uint256,address,uint256,uint256,bytes) uses timestamp for comparisons"
+    },
+    {
+      "id": "2fec3bdb4623f830aa663519571142fa474af33c8e6ea9a2ab558996918c180b",
+      "check": "timestamp",
+      "impact": "Low",
+      "confidence": "Medium",
+      "location": "src/referral/MemeverseReferralRegistryUpgradeable.sol#L545-L553",
+      "summary": "MemeverseReferralRegistryCore._activeReferees(MemeverseReferralRegistryCore.ReferralRegistryStorage,address,uint64) uses timestamp for comparisons",
+      "key": "timestamp|src/referral/MemeverseReferralRegistryUpgradeable.sol|MemeverseReferralRegistryCore._activeReferees(MemeverseReferralRegistryCore.ReferralRegistryStorage,address,uint64) uses timestamp for comparisons"
+    },
+    {
+      "id": "323aa97ad250f71c023a25ebad153468e68f5f54ed7894c6990b771a79283c29",
+      "check": "timestamp",
+      "impact": "Low",
+      "confidence": "Medium",
+      "location": "src/referral/MemeverseReferralRegistryUpgradeable.sol#L558-L571",
+      "summary": "MemeverseReferralRegistryCore._recordTier(MemeverseReferralRegistryCore.ReferralRegistryStorage,address,uint8,uint64,uint8) uses timestamp for comparisons",
+      "key": "timestamp|src/referral/MemeverseReferralRegistryUpgradeable.sol|MemeverseReferralRegistryCore._recordTier(MemeverseReferralRegistryCore.ReferralRegistryStorage,address,uint8,uint64,uint8) uses timestamp for comparisons"
+    },
+    {
+      "id": "bb9f63b90837f7020ef2b458040f133dd3057976f687590b40f84e5742ed8bda",
+      "check": "timestamp",
+      "impact": "Low",
+      "confidence": "Medium",
+      "location": "src/referral/MemeverseReferralRegistryUpgradeable.sol#L605-L639",
+      "summary": "MemeverseReferralRegistryCore._referredSplit(MemeverseReferralRegistryCore.ReferralRegistryStorage,uint64,address,address,uint256,uint64) uses timestamp for comparisons",
+      "key": "timestamp|src/referral/MemeverseReferralRegistryUpgradeable.sol|MemeverseReferralRegistryCore._referredSplit(MemeverseReferralRegistryCore.ReferralRegistryStorage,uint64,address,address,uint256,uint64) uses timestamp for comparisons"
+    },
+    {
+      "id": "85818c3e68b3826f108b96fb8478ccac9f55a9daddc836f544b693c6d1228b3b",
+      "check": "timestamp",
+      "impact": "Low",
+      "confidence": "Medium",
+      "location": "src/referral/MemeverseReferralRegistryUpgradeable.sol#L445-L448",
+      "summary": "MemeverseReferralRegistryCore.discountExpiresAt(address) uses timestamp for comparisons",
+      "key": "timestamp|src/referral/MemeverseReferralRegistryUpgradeable.sol|MemeverseReferralRegistryCore.discountExpiresAt(address) uses timestamp for comparisons"
+    },
+    {
+      "id": "cd79b59c3c6ffd5234b4d9d911725415db6ef060c3f283a92c62ae8511df9aa7",
+      "check": "timestamp",
+      "impact": "Low",
+      "confidence": "Medium",
+      "location": "src/referral/MemeverseReferralRegistryUpgradeable.sol#L406-L408",
+      "summary": "MemeverseReferralRegistryCore.hasTraded(address) uses timestamp for comparisons",
+      "key": "timestamp|src/referral/MemeverseReferralRegistryUpgradeable.sol|MemeverseReferralRegistryCore.hasTraded(address) uses timestamp for comparisons"
+    },
+    {
+      "id": "3ac02dc5de27cfa05a13d5790e030f78bc99fdd76e70ae6963fd1e84ef6f14e4",
+      "check": "timestamp",
+      "impact": "Low",
+      "confidence": "Medium",
+      "location": "src/referral/MemeverseReferralRegistryUpgradeable.sol#L207-L233",
+      "summary": "MemeverseReferralRegistryCore.onFirstSwap(address,address) uses timestamp for comparisons",
+      "key": "timestamp|src/referral/MemeverseReferralRegistryUpgradeable.sol|MemeverseReferralRegistryCore.onFirstSwap(address,address) uses timestamp for comparisons"
+    },
+    {
+      "id": "10de502ac0ac8af17c3c82e690c41fc61a4a722b454bba1a5696cb1e2faf929e",
+      "check": "timestamp",
+      "impact": "Low",
+      "confidence": "Medium",
+      "location": "src/referral/MemeverseReferralRegistryUpgradeable.sol#L241-L292",
+      "summary": "MemeverseReferralRegistryCore.onReferredSwap(address,address,address,uint256) uses timestamp for comparisons",
+      "key": "timestamp|src/referral/MemeverseReferralRegistryUpgradeable.sol|MemeverseReferralRegistryCore.onReferredSwap(address,address,address,uint256) uses timestamp for comparisons"
+    },
+    {
+      "id": "32dea2d52dcb31819d5a73f054fa4f3931e6568b3511d752ddf3416302f8dce6",
+      "check": "timestamp",
+      "impact": "Low",
+      "confidence": "Medium",
+      "location": "src/referral/MemeverseReferralRegistryUpgradeable.sol#L438-L441",
+      "summary": "MemeverseReferralRegistryCore.referrerExpiresAt(address) uses timestamp for comparisons",
+      "key": "timestamp|src/referral/MemeverseReferralRegistryUpgradeable.sol|MemeverseReferralRegistryCore.referrerExpiresAt(address) uses timestamp for comparisons"
     },
     {
       "id": "f88078301b19a0dc830fea850231382d05d3e4fa5b29c247d6a081e267b8705b",
@@ -1742,13 +1895,40 @@
       "key": "unused-return|src/swap/MemeverseSwapRouter.sol|MemeverseSwapRouter.quoteAmountsForLiquidity(address,address,uint128) ignores return value by (sqrtPriceX96,None,None,None) = poolManager.getSlot0(key.toId())"
     },
     {
-      "id": "d6be935a80ad81062177730492e5b3ee6ffa2ec8579d1d0dcfd321bf190b58a4",
+      "id": "2bbdcb6061f5a3e45743b50673e496b64ab7ba578f7df74e2a97efdb1beae550",
       "check": "unused-return",
       "impact": "Medium",
       "confidence": "Medium",
-      "location": "src/swap/MemeverseUniswapHookLens.sol#L37-L103",
-      "summary": "MemeverseUniswapHookLens.quoteSwap(IMemeverseUniswapHook,PoolKey,SwapParams,address) ignores return value by (preSqrtPriceX96,None,None,None) = poolManager.getSlot0(poolId)",
-      "key": "unused-return|src/swap/MemeverseUniswapHookLens.sol|MemeverseUniswapHookLens.quoteSwap(IMemeverseUniswapHook,PoolKey,SwapParams,address) ignores return value by (preSqrtPriceX96,None,None,None) = poolManager.getSlot0(poolId)"
+      "location": "src/swap/MemeverseUniswapHookLens.sol#L283-L311",
+      "summary": "MemeverseUniswapHookLens._previewReferral(IMemeverseUniswapHook,PoolKey,bool,address,address,bool,uint256) ignores return value by (None,rebate,discount,None) = registry.previewFirstSwap(trader,referrerHint,feeCurrency,protocolFee)",
+      "key": "unused-return|src/swap/MemeverseUniswapHookLens.sol|MemeverseUniswapHookLens._previewReferral(IMemeverseUniswapHook,PoolKey,bool,address,address,bool,uint256) ignores return value by (None,rebate,discount,None) = registry.previewFirstSwap(trader,referrerHint,feeCurrency,protocolFee)"
+    },
+    {
+      "id": "a41b5d2b66604f67656c423ba7109435001d667e0b572a1dc31c97893ec40a40",
+      "check": "unused-return",
+      "impact": "Medium",
+      "confidence": "Medium",
+      "location": "src/swap/MemeverseUniswapHookLens.sol#L283-L311",
+      "summary": "MemeverseUniswapHookLens._previewReferral(IMemeverseUniswapHook,PoolKey,bool,address,address,bool,uint256) ignores return value by (None,rebate,discount,None) = registry.previewReferral(trader,referrerHint,feeCurrency,protocolFee)",
+      "key": "unused-return|src/swap/MemeverseUniswapHookLens.sol|MemeverseUniswapHookLens._previewReferral(IMemeverseUniswapHook,PoolKey,bool,address,address,bool,uint256) ignores return value by (None,rebate,discount,None) = registry.previewReferral(trader,referrerHint,feeCurrency,protocolFee)"
+    },
+    {
+      "id": "f20ecec6477d9f5d0ecbd27d9efe75a1ebf22a7e49ce5d0628d1637101bda00b",
+      "check": "unused-return",
+      "impact": "Medium",
+      "confidence": "Medium",
+      "location": "src/swap/MemeverseUniswapHookLens.sol#L69-L186",
+      "summary": "MemeverseUniswapHookLens._quoteSwap(IMemeverseUniswapHook,PoolKey,SwapParams,address,address) ignores return value by (preSqrtPriceX96,None,None,None) = poolManager.getSlot0(poolId)",
+      "key": "unused-return|src/swap/MemeverseUniswapHookLens.sol|MemeverseUniswapHookLens._quoteSwap(IMemeverseUniswapHook,PoolKey,SwapParams,address,address) ignores return value by (preSqrtPriceX96,None,None,None) = poolManager.getSlot0(poolId)"
+    },
+    {
+      "id": "6028a8e5d65a2cbf7781dab241798a20e1a32a0f4a208118e836447cc79a2a45",
+      "check": "unused-return",
+      "impact": "Medium",
+      "confidence": "Medium",
+      "location": "src/swap/MemeverseUniswapHookLens.sol#L69-L186",
+      "summary": "MemeverseUniswapHookLens._quoteSwap(IMemeverseUniswapHook,PoolKey,SwapParams,address,address) ignores return value by OrdinarySwapMath.seedUndiscountedExactOutLpFee(settlementPlan,liquidity,preSqrtPriceX96,params.zeroForOne,feeSplit.lpFeeBps)",
+      "key": "unused-return|src/swap/MemeverseUniswapHookLens.sol|MemeverseUniswapHookLens._quoteSwap(IMemeverseUniswapHook,PoolKey,SwapParams,address,address) ignores return value by OrdinarySwapMath.seedUndiscountedExactOutLpFee(settlementPlan,liquidity,preSqrtPriceX96,params.zeroForOne,feeSplit.lpFeeBps)"
     },
     {
       "id": "a24de4b597d2a9f4f0b8a5a90f492e8e15e265d7830dea5b62e1fe4e3762a0de",

@@ -164,9 +164,9 @@ Preorder settlement 的当前实现不使用 transient state 路由。`Settlemen
 
 3. **`afterSwap` 阶段**：
    - 通过 `MemeverseTransientState.consumeCurrentSwapContext(poolId)` 弹出 transient 栈，获取六字段 `SwapContext`（编码费率/协议费币腿、`preSqrtPriceX96`、`coreTarget`、`principal`、`rebate`、`discount`）。仅当 principal 非零时视为命中——此时仅减少 depth（不清字段，由下次 push 覆盖与 transient 交易结束清除保证无残留）；zero context（principal 为零或 depth 为 0）回退 `AccountSessionContextMissing`。重新推导的目标必须与储存值一致。
-   - 经 SwapFacet internal delegatecall `DynamicFeeFacet.updateAfterSwap(...)`（与 §1.3 一致），传入 preSqrtPriceX96 与 post-swap 价格对比，更新 EWVWAP 和冲击状态（静态费率模式池零状态写入）。
-   - 将 feeBps 拆分为 LP fee bps 和 protocol fee bps。
+   - 将 `feeBps` 拆分为 LP fee bps 和 protocol fee bps，据此重新推导并核对核心目标，再校验核心 swap 是否完整成交。
    - 协议费要到核心 swap 之后才知的两条路径（exact-in / 输出侧、exact-out / 输入侧）在此调 Registry `onReferredSwap(referee, referrerHint, currency, protocolFee)` 取返佣与折扣（`SwapFacet.sol::_settleReferralFee`），返回的折扣对已推导出的最终结算应用同一共享纯变换 `OrdinarySwapMath.sol::applyDiscount` 落折扣，不重跑整份结算推导；另两条路径只读 context 里的 `rebate` / `discount`，不再向 Registry 取值。每笔 swap 只向 Registry 问一次。
+   - 校验最终用户金额和回调 delta 的可表示性。校验通过后，SwapFacet 经 delegatecall 调用 `DynamicFeeFacet.sol::updateAfterSwap`（与 §1.3 一致），传入 `preSqrtPriceX96` 与 swap 后价格，更新 EWVWAP 和冲击状态（静态费率模式池零状态写入）。
    - 对 exact-output 方向，基于实际成交金额收取 input 侧 LP fee 和 protocol fee；exact-out / 输出侧带折扣时 LP fee 改按未打折的核心输入计算（`OrdinarySwapMath.sol::calculateUndiscountedExactOutCoreInput`、`::inputLpFee`），与无折扣时逐 wei 相等——在不跨刻度位图字边界、且没有恰好填满交易者价格限制的池状态下成立，其余状态的已知差额见 [docs/spec/referral/README.md §21.3](spec/referral/README.md)。对 exact-input + output 侧 protocol fee 的场景，从实际 output 中扣除 protocol fee。
    - 当前实现中，Preorder settlement 的 hook self-call 不进入上述 `beforeSwap` / `afterSwap` 流程；其 callback 类型由 unlock payload 显式选择，费用与动态状态更新由 `SettlementFacet` 自己完成。非 self-call 的重入 swap 仍完整执行本流程。
 

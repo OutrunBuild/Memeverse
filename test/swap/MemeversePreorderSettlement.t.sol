@@ -26,6 +26,7 @@ import {IMemeverseUniswapHookLens} from "../../src/swap/interfaces/IMemeverseUni
 import {IMemeverseUniswapHook} from "../../src/swap/interfaces/IMemeverseUniswapHook.sol";
 import {MockPoolManagerForRouterTest} from "../mocks/swap/SwapRouterMocks.sol";
 import {MockPermit2ForRouterTest} from "../mocks/swap/Permit2Mocks.sol";
+import {ReferralRegistryMock} from "../mocks/referral/ReferralRegistryMock.sol";
 import {HookStorageHelper} from "../mocks/swap/HookStorageHelper.sol";
 
 contract MemeversePreorderSettlementTest is Test, HookStorageHelper {
@@ -51,7 +52,10 @@ contract MemeversePreorderSettlementTest is Test, HookStorageHelper {
     {
         // Deploy the real MemeverseUniswapHookUpgradeable behind a CREATE2-mined flag-address proxy so production
         // `_validateProxyHookAddress` and facet bindings are exercised.
-        address hookProxy = deployHookAtFlagAddress(manager_, owner_, treasury_);
+        // The pristine comparison pool must not rebind the settled pool's registry.
+        ReferralRegistryMock registry = new ReferralRegistryMock();
+        address hookProxy = deployHookAtFlagAddress(manager_, owner_, treasury_, address(this), address(registry));
+        registry.setHook(hookProxy);
         deployed = MemeverseUniswapHookUpgradeable(hookProxy);
     }
 

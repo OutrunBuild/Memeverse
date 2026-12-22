@@ -15,11 +15,25 @@ Read this file before editing any `.sol` file (all scopes), writing tests or moc
 
 ## Code-Length Prechecks (high priority)
 
-- A code-length / `extcodesize` check (`addr.code.length == 0` or equivalent) only proves that *some* code exists at the address. Any deployed contract passes it, so it cannot validate that the address is the intended contract, implements the expected interface, or has correct state. This applies to all addresses — including user-supplied or interface-discovered addresses, configured dependencies, and addresses validated before use in initializers, constructors, admin setters, upgrade gates, router/facet checks, or deployment-script readiness checks. Address correctness is a manual/off-chain responsibility (deployment config, multisig review, real interface/state probes), not something a code-length guard establishes.
-- Do NOT add a code-length presence precheck whose only effect is to convert, rename, or move an already fail-closed empty-return / ABI-decode revert (or an `extcodesize` revert) into a custom error or an earlier revert. This includes checks that validate an address before use in `initialize`/constructor preconditions, admin setters, upgrade gates, router/facet dependency checks, and deployment-script readiness checks.
-- A code-length check is allowed only when (a) presence or absence changes a real control-flow branch (artifact reuse vs deploy, salt-consumed/idempotency/logging state detection), (b) it prevents a proven silent success the next operation would not catch (clone/delegatecall to a codeless implementation; ERC-20 empty-return semantics), or (c) it is a semantic presence gate where code presence itself is the enforced property (for example entrypoints restricted to deployed contract accounts, distinct from validating that an address is the intended dependency).
-- Every allowed check requires explicit proof scoped to its category: for (a), a trace or regression test showing that observable control-flow or outcome differs when the check is removed; for (b), a trace or regression test showing that removal permits a silent success the next operation would not catch (that is, the next operation does not already fail closed); for (c), a specification or test showing that code presence itself is the enforced property and that removal admits a disallowed caller or transaction. Without applicable proof, omit the check; when in doubt, omit it.
-- A narrowly allowed check may keep only the minimal revert/error and test justified by the proven behavior; no documentation entry exists solely to name a code-length check. Label-only checks must not be introduced, and dedicated custom errors, interface declarations, tests, and documentation entries must not be added solely to label a code-length check. Existing label-only/rename prechecks and their dedicated errors, interfaces, tests, and documentation entries are removed when touching that code and are not reintroduced; affected specification text is revised through the normal spec-revision process in the same changeset. Let the first direct call that requires return data fail closed on its own.
+- `code.length` / `extcodesize` proves only that *some* code exists —
+  any contract passes. It cannot validate the intended contract,
+  interface, or state; address correctness is off-chain (config,
+  multisig review, probes).
+- Do not add a presence check that merely renames an already
+  fail-closed empty-return / ABI-decode revert into a nicer error
+  or earlier revert. Let the first call needing return data fail
+  on its own.
+- Allowed only when: (a) presence changes control flow (reuse vs
+  deploy, salt-consumed detection); (b) it blocks a proven silent
+  success the next call would miss (clone/delegatecall to a
+  codeless target, ERC-20 empty return); or (c) code presence
+  itself is the enforced property (e.g. contract-only entrypoints).
+- Every allowed check needs a test or trace showing what goes
+  wrong when it is removed. No proof, or unsure → omit.
+- Keep only the minimal error/test the proof justifies. No
+  label-only checks, errors, interfaces, tests, or doc entries;
+  remove existing label-only checks (and revise specs in the same
+  changeset) when touching that code.
 
 ## Doc-Code Citation Convention
 

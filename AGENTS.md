@@ -14,40 +14,49 @@ Memeverse is a pre-deployment Foundry (Solidity) protocol suite — memecoin lau
   6. script/harness/gate.sh when you need enforcement details or emitted evidence
 - Linked rule files below are read on trigger, not always:
   - `.harness/runtime/forge-build-and-worktree.md` — before any `forge` invocation and before any work under `.worktrees/*`
-  - `.harness/runtime/editing-conventions.md` — before editing any `.sol` (all scopes), writing tests or mocks, editing `docs/`, or editing a nested `src/AGENTS.md` / `script/AGENTS.md` / `test/AGENTS.md` (their regeneration rule lives there)
+  - `.harness/runtime/editing-conventions.md` — before editing any `.sol` (all scopes, incl. Code-Length Prechecks), writing tests or mocks, editing `docs/`, or editing a nested `src/AGENTS.md` / `script/AGENTS.md` / `test/AGENTS.md` (their regeneration rule lives there)
   - Nested `src/AGENTS.md`, `script/AGENTS.md`, `test/AGENTS.md` — before editing a `.sol` file in that scope; read only that scope's rule file (the generated `.claude/rules/<scope>.md` is equivalent). ZCode and Codex launched from the repository root do **not** auto-load these; for those tools reading them is a mandatory manual step. Tools that auto-load (DSH/Claude Code/Pi via `.claude/rules/solidity-*.md`) need no manual step.
 
 ## Truth Precedence
 
 Route by question domain rather than a linear ranking:
 
-- Task intent and requested scope → explicit human instruction; human instruction does not override safety, filesystem, policy, gate, or verification constraints.
-- Workflow / routing / verification / blocking → `.harness/policy.json` (the machine truth for classification, review routing, verification profiles, and hard blocks) → `script/harness/gate.sh` results → `AGENTS.md` and `.harness/runtime/main-session-contract.md`.
-- Product should-be → the Product Truth layer defined in `docs/ARCHITECTURE.md §2` (`docs/spec/**` plus the product root docs listed there).
-- Actual current behavior → the current revision's code, tests, gate evidence, and deployment artifacts (Implementation Evidence).
+- Task intent/scope → explicit human instruction, which does not override safety, filesystem, policy, gate, or verification constraints.
+- Workflow/routing/verification/blocking → `.harness/policy.json` (machine truth: classification, routing, profiles, hard blocks) → `gate.sh` results → `AGENTS.md` + `.harness/runtime/main-session-contract.md`.
+- Product should-be → Product Truth layer (`docs/ARCHITECTURE.md §2`: `docs/spec/**` + listed root docs).
+- Actual behavior → current code, tests, gate evidence, deployment artifacts (Implementation Evidence).
 
-Do not override policy or gate evidence with natural-language guesses.
-Product Truth specifications are normative by default; there are no inline evidence labels, and `File.sol::symbol` references in those documents are mechanically validated by `script/harness/check-spec-anchors.sh`. A semantic mismatch between spec and implementation is a conformance failure; there is no automatic spec-wins or src-wins rule. The main session / `spec-reviewer` / review discover it in the dispatch and acceptance chain, fail closed (stop current work) and record the conformance failure in the authorization-evidence / doc-round record; then resolve only through the two legal exits in `docs/ARCHITECTURE.md §2`. The gate automatically blocks only its machine-checkable subset (unexempted `missing` anchors, `spec_ownership_missing`, `spec_baseline_growth`, `adr_broken`, `code_containment_broken`, etc.). Resolved anchors are citable as current facts; `stale` is a baseline exemption and `missing` is an unexempted violation that fails gate verification.
-The Product Truth layer is defined in `docs/ARCHITECTURE.md §2` (`docs/spec/**` plus the product root docs listed there); other repository docs are context only unless referenced by the rules above, the canonical-home index in `docs/spec/README.md §2`, policy, or gate evidence. `docs/TRACEABILITY.md` lists control files and artifact locations.
+Do not override policy/gate evidence with guesses. Product Truth specs are normative, no inline evidence labels; `File.sol::symbol` refs are validated by `check-spec-anchors.sh`.
+
+A spec/implementation semantic mismatch is a conformance failure. There is no automatic spec-wins/src-wins rule. On discovery, fail closed, record it in authorization-evidence/doc-round, and resolve only via the two legal exits (`docs/ARCHITECTURE.md §2.3`).
+
+The gate blocks only its machine-checkable subset (unexempted `missing`, `spec_ownership_missing`, `spec_baseline_growth`, `adr_broken`, `code_containment_broken`, etc.).
+Resolved anchors are citable facts; `stale` = baseline exemption, `missing` = unexempted gate-failing violation.
+Other docs are context only unless referenced above, in `docs/spec/README.md §2`'s canonical-home index, by policy, or by gate evidence; `docs/TRACEABILITY.md` lists control files/artifacts.
 
 ## Architecture Decision Records (ADR)
 
-- `docs/adr/` is **tracked in Git** (`local_only: false`) so architectural decisions travel with the codebase, CI, and reviews.
-- Write an ADR only when a decision is **hard to reverse**, involves a **real tradeoff** between reasonable alternatives, and would **burn a future reader** if unrecorded (storage/upgrade topology, trust boundaries, protocol economics, core runtime architecture). Do **not** write ADRs for harness surface patterns, hook configs, regex tweaks, wording fixes, bug fixes, or reversible refactors — put those in commit messages.
-- ADRs follow the lightweight Nygard/MADR format (`NNNN-lowercase-kebab.md`, no duplicate numbers, gaps allowed, H1 heading, non-empty `## Context` / `## Decision` / `## Consequences`; optional status `proposed|accepted|rejected|superseded|deprecated`). **ADRs may reference code** (files, paths, contracts, scripts, symbols).
-- `script/harness/check-adr.sh` enforces only filename format, duplicate numbers, symlink safety, H1, required sections, and declared status. `orchestration_rules.adr.required_paths` is empty by default; even if populated, `adr_required_missing` is a non-blocking warning reminder, never a hard block. See `docs/adr/README.md`.
+- `docs/adr/` is **tracked in Git** (`local_only: false`).
+- Write an ADR only when a decision is **hard to reverse**, involves a **real tradeoff** between reasonable alternatives, and would **burn a future reader** if unrecorded.
+- Do **not** write ADRs for harness surface patterns, hook configs, regex tweaks, wording fixes, bug fixes, or reversible refactors — put those in commit messages.
+- ADR format: see `docs/adr/README.md`.
+- **ADRs may reference code** (files, paths, contracts, scripts, symbols).
+- `script/harness/check-adr.sh` enforces only filename format, duplicate numbers, symlink safety, H1, required sections, and declared status.
+- `orchestration_rules.adr.required_paths` is empty by default; even if populated, `adr_required_missing` is a non-blocking warning, never a hard block.
 
 ## Open-Source Code Containment (Hard Rule)
 
-- Solidity source is open source and read on block explorers by external integrators who cannot open internal documents. Never reference ADR files or ADR IDs (`ADR-0001`, etc.) or any `docs/` path in Solidity comments, NatSpec, inline comments, error or revert strings, names, or tests. Comments must be self-contained: state behavior, invariants, or rationale in domain terms.
-- `script/harness/check-code-containment.sh` enforces this over `orchestration_rules.code_containment.path_patterns` using its `forbidden_patterns`; every verify (including no-op) emits `code_containment_status` (`pass`/`fail`) and `code_containment_broken` findings. Containment is **one-way**: open-source code must never reference ADR IDs, ADR files, or `docs/` paths, while Product Truth documents and ADRs may reference code for clarity and traceability.
-
-## Code-Length Prechecks (Hard Rule)
-
-- Never add an `address.code.length` / `extcodesize` presence precheck whose only effect is renaming, moving, or converting an already fail-closed empty-return, ABI-decode, or `extcodesize` revert into a named error or earlier revert. This applies to all addresses — including user-supplied or interface-discovered addresses, configured dependencies, and addresses validated before use in initializers, constructors, admin setters, upgrade gates, router/facet checks, and deployment-script readiness checks. A code-length check only proves that *some* contract exists at the address — any deployed contract passes it — so it cannot validate that the address is the intended contract, implements the expected interface, or has correct state. Address correctness is a manual/off-chain responsibility (deployment config, multisig review, real interface/state probes).
-- Allowed only when (a) presence or absence changes a real control-flow branch (artifact reuse vs deploy, salt-consumed/idempotency/logging state detection), (b) it prevents a proven silent success the next operation would not catch (e.g. clone/delegatecall to a codeless implementation, ERC-20 empty-return semantics), or (c) it is a semantic presence gate where code presence itself is the enforced property (e.g. entrypoints restricted to deployed contract accounts, distinct from validating that an address is the intended dependency). Every allowed check requires explicit proof scoped to its category: for (a), a trace or regression test showing that observable control-flow or outcome differs when the check is removed; for (b), a trace or regression test showing that removal permits a silent success the next operation would not catch (that is, the next operation does not already fail closed); for (c), a specification or test showing that code presence itself is the enforced property and that removal admits a disallowed caller or transaction. Without applicable proof, omit the check; when in doubt, omit it.
-- A narrowly allowed check may keep only the minimal revert/error and test justified by the proven behavior; no documentation entry exists solely to name a code-length check. Label-only checks must not be introduced, and dedicated custom errors, interface declarations, tests, and documentation entries must not be added solely to label a code-length check. Existing label-only/rename prechecks and their dedicated errors, interfaces, tests, and documentation entries are removed when touching that code and are not reintroduced; affected specification text is revised through the normal spec-revision process in the same changeset.
-- Full rule and exceptions: `.harness/runtime/editing-conventions.md` (`Code-Length Prechecks`).
+- Solidity source is open source, read by external integrators who cannot open internal documents; containment is one-way — code must never reference ADR IDs/files or `docs/` paths, while Product Truth docs and ADRs may reference code.
+- Never reference ADR files or ADR IDs (`ADR-0001`, etc.) or any `docs/`
+  path in Solidity comments, NatSpec, inline comments, error or revert
+  strings, names, or tests.
+- Comments must be self-contained: state behavior, invariants, or rationale
+  in domain terms.
+- `script/harness/check-code-containment.sh` enforces this over
+  `orchestration_rules.code_containment.path_patterns` using its
+  `forbidden_patterns`;
+- every verify (including no-op) emits `code_containment_status`
+  (`pass`/`fail`) and `code_containment_broken` findings.
 
 ## Main-Session Rules
 

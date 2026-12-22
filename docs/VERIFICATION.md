@@ -20,7 +20,7 @@ Gate output controls:
 
 `--changed-files` accepts one or more canonical repo-relative paths. Use it after edits or in CI for real changed-file verification. Every positional argument after `--changed-files` is treated as a changed file until the next option.
 
-Both `--planned-files` and `--changed-files` apply fail-closed canonical path validation: after stripping the repository-root prefix from an absolute in-repository path or at most one leading `./` from a relative path, each path must be non-empty, contain no leading `/`, backslash, colon, or ASCII control character (U+0000–U+001F or U+007F), and split on `/` into non-empty components none of which is `.` or `..`; any other input exits nonzero with an error before classification. Policy-configured paths and diff-evidence paths retain their existing validation.
+Both `--planned-files` and `--changed-files` apply fail-closed canonical path validation: after stripping the repository-root prefix from an absolute in-repository path or at most one leading `./` from a relative path, each path must be non-empty, contain no leading `/`, backslash, colon, or ASCII control character (U+0001–U+001F or U+007F), and split on `/` into non-empty components none of which is `.` or `..`; any other input exits nonzero with an error before classification. Policy-configured paths and diff-evidence paths retain their existing validation.
 
 Local current-work verification must use exact changed-file input. Solidity changed-files mode requires diff evidence via `CHANGE_CLASSIFIER_DIFF_FILE` or `GATE_DIFF_BASE`; without it, semantic classification is blocked.
 

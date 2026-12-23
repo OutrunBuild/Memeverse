@@ -3007,4 +3007,175 @@ if grep -Eq '^test --match-path ' "$contract_fast_capture/forge_calls"; then
     exit 1
 fi
 
+assert_repo_hygiene_checker() {
+    local hygiene_tmp
+    hygiene_tmp="$(mktemp -d "$tmp_dir/repo-hygiene.XXXXXX")"
+    local real_out="$hygiene_tmp/real.json"
+    local status
+
+    # 1. Real repository passes.
+    set +e
+    bash "$repo_root/script/harness/check-repo-hygiene.sh" --root "$repo_root" --json >"$real_out"
+    status=$?
+    set -e
+    [ "$status" -eq 0 ]
+    jq -e '.ok == true and .violations == []' "$real_out" >/dev/null
+
+    # 2. Clean synthetic fixture repo passes (including allowed test/mocks abstract upgradeable harness).
+    local clean_root="$hygiene_tmp/clean"
+    mkdir -p "$clean_root/src" "$clean_root/test/mocks" "$clean_root/docs/spec" "$clean_root/.harness/runtime"
+    cat >"$clean_root/README.md" <<'EOF'
+# Fixture Repo
+EOF
+    cat >"$clean_root/src/Foo.sol" <<'EOF'
+contract Foo {
+    function bar() external pure returns (uint256) {
+        return 1;
+    }
+}
+EOF
+    cat >"$clean_root/src/AbstractUpgradeableBase.sol" <<'EOF'
+abstract contract AbstractUpgradeableBase is Initializable {
+    uint256 internal value;
+}
+EOF
+    cat >"$clean_root/src/ConcreteUpgradeable.sol" <<'EOF'
+contract ConcreteUpgradeable is Initializable {
+    uint256 internal value;
+}
+EOF
+    cat >"$clean_root/src/LayoutConcrete.sol" <<'EOF'
+contract LayoutConcrete layout at erc7201("fixture.storage.LayoutConcrete") is Initializable {
+    uint256 internal value;
+}
+EOF
+    cat >"$clean_root/test/mocks/AbstractHarness.sol" <<'EOF'
+contract AbstractHarness is AbstractUpgradeableBase {
+    function exposed() external view returns (uint256) {
+        return value;
+    }
+}
+EOF
+    cat >"$clean_root/test/Foo.t.sol" <<'EOF'
+contract FooTest {
+    function testBar() external pure {}
+}
+EOF
+    cat >"$clean_root/docs/spec/foo.md" <<'EOF'
+See `src/Foo.sol::bar` for behavior.
+EOF
+    cat >"$clean_root/.harness/runtime/registered.md" <<'EOF'
+# Registered Runtime Doc
+EOF
+    cat >"$clean_root/docs/TRACEABILITY.md" <<'EOF'
+- Registered runtime doc: .harness/runtime/registered.md
+EOF
+
+    local clean_out="$hygiene_tmp/clean.json"
+    set +e
+    bash "$repo_root/script/harness/check-repo-hygiene.sh" --root "$clean_root" --json >"$clean_out"
+    status=$?
+    set -e
+    [ "$status" -eq 0 ]
+    jq -e '.ok == true and .violations == []' "$clean_out" >/dev/null
+
+    # 3a. CJK comment in src/Foo.sol -> sol_english_only
+    local case_cjk="$hygiene_tmp/case-cjk"
+    cp -R "$clean_root" "$case_cjk"
+    printf '// 中文注释\n' >>"$case_cjk/src/Foo.sol"
+    set +e
+    bash "$repo_root/script/harness/check-repo-hygiene.sh" --root "$case_cjk" --json >"$hygiene_tmp/case-cjk.json"
+    status=$?
+    set -e
+    [ "$status" -eq 1 ]
+    jq -e '.ok == false and ([.violations[] | select(.rule == "sol_english_only" and .file == "src/Foo.sol")] | length) == 1' \
+        "$hygiene_tmp/case-cjk.json" >/dev/null
+
+    # 3b. Finding ID F-007 in test/Foo.t.sol -> sol_no_audit_refs
+    local case_audit="$hygiene_tmp/case-audit"
+    cp -R "$clean_root" "$case_audit"
+    printf '// regression for F-007\n' >>"$case_audit/test/Foo.t.sol"
+    set +e
+    bash "$repo_root/script/harness/check-repo-hygiene.sh" --root "$case_audit" --json >"$hygiene_tmp/case-audit.json"
+    status=$?
+    set -e
+    [ "$status" -eq 1 ]
+    jq -e '.ok == false and ([.violations[] | select(.rule == "sol_no_audit_refs" and .file == "test/Foo.t.sol")] | length) == 1' \
+        "$hygiene_tmp/case-audit.json" >/dev/null
+
+    # 3c. docs/superpowers/plan.md reference in docs/spec/foo.md -> doc_no_superpowers_ref
+    local case_sp="$hygiene_tmp/case-superpowers"
+    cp -R "$clean_root" "$case_sp"
+    printf 'Draft in docs/superpowers/plan.md\n' >>"$case_sp/docs/spec/foo.md"
+    set +e
+    bash "$repo_root/script/harness/check-repo-hygiene.sh" --root "$case_sp" --json >"$hygiene_tmp/case-sp.json"
+    status=$?
+    set -e
+    [ "$status" -eq 1 ]
+    jq -e '.ok == false and ([.violations[] | select(.rule == "doc_no_superpowers_ref" and .file == "docs/spec/foo.md")] | length) == 1' \
+        "$hygiene_tmp/case-sp.json" >/dev/null
+
+    # 3d. Foo.sol:42 line-number citation in docs/spec/foo.md -> doc_no_sol_line_numbers
+    local case_linenum="$hygiene_tmp/case-linenum"
+    cp -R "$clean_root" "$case_linenum"
+    printf 'See Foo.sol:42 for details.\n' >>"$case_linenum/docs/spec/foo.md"
+    set +e
+    bash "$repo_root/script/harness/check-repo-hygiene.sh" --root "$case_linenum" --json >"$hygiene_tmp/case-linenum.json"
+    status=$?
+    set -e
+    [ "$status" -eq 1 ]
+    jq -e '.ok == false and ([.violations[] | select(.rule == "doc_no_sol_line_numbers" and .file == "docs/spec/foo.md")] | length) == 1' \
+        "$hygiene_tmp/case-linenum.json" >/dev/null
+
+    # 3e. Test contracts inheriting concrete upgradeable src contracts (direct & ERC-7201 layout at) -> test_no_upgradeable_src_inheritance
+    local case_concrete="$hygiene_tmp/case-concrete"
+    cp -R "$clean_root" "$case_concrete"
+    cat >"$case_concrete/test/BadDirectConcrete.t.sol" <<'EOF'
+contract BadDirectConcreteTest is ConcreteUpgradeable {}
+EOF
+    cat >"$case_concrete/test/BadLayoutConcrete.t.sol" <<'EOF'
+contract BadLayoutConcreteTest is LayoutConcrete {}
+EOF
+    set +e
+    bash "$repo_root/script/harness/check-repo-hygiene.sh" --root "$case_concrete" --json >"$hygiene_tmp/case-concrete.json"
+    status=$?
+    set -e
+    [ "$status" -eq 1 ]
+    jq -e '
+      .ok == false and
+      ([.violations[] | select(.rule == "test_no_upgradeable_src_inheritance" and .file == "test/BadDirectConcrete.t.sol")] | length) == 1 and
+      ([.violations[] | select(.rule == "test_no_upgradeable_src_inheritance" and .file == "test/BadLayoutConcrete.t.sol")] | length) == 1
+    ' "$hygiene_tmp/case-concrete.json" >/dev/null
+
+    # 3f. Test contract outside test/mocks/ inheriting abstract upgradeable src contract -> test_no_upgradeable_src_inheritance
+    local case_abstract="$hygiene_tmp/case-abstract"
+    cp -R "$clean_root" "$case_abstract"
+    cat >"$case_abstract/test/BadAbstract.t.sol" <<'EOF'
+contract BadAbstractTest is AbstractUpgradeableBase {}
+EOF
+    set +e
+    bash "$repo_root/script/harness/check-repo-hygiene.sh" --root "$case_abstract" --json >"$hygiene_tmp/case-abstract.json"
+    status=$?
+    set -e
+    [ "$status" -eq 1 ]
+    jq -e '.ok == false and ([.violations[] | select(.rule == "test_no_upgradeable_src_inheritance" and .file == "test/BadAbstract.t.sol")] | length) == 1' \
+        "$hygiene_tmp/case-abstract.json" >/dev/null
+
+    # 3g. Unregistered .harness/runtime/unregistered.md missing from docs/TRACEABILITY.md -> runtime_doc_registered
+    local case_runtime="$hygiene_tmp/case-runtime"
+    cp -R "$clean_root" "$case_runtime"
+    cat >"$case_runtime/.harness/runtime/unregistered.md" <<'EOF'
+# Unregistered Runtime Doc
+EOF
+    set +e
+    bash "$repo_root/script/harness/check-repo-hygiene.sh" --root "$case_runtime" --json >"$hygiene_tmp/case-runtime.json"
+    status=$?
+    set -e
+    [ "$status" -eq 1 ]
+    jq -e '.ok == false and ([.violations[] | select(.rule == "runtime_doc_registered" and .file == ".harness/runtime/unregistered.md")] | length) == 1' \
+        "$hygiene_tmp/case-runtime.json" >/dev/null
+}
+
+assert_repo_hygiene_checker
+
 echo "orchestration tests passed"

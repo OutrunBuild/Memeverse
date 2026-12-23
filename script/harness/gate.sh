@@ -2576,6 +2576,23 @@ if [ "$hard_blocked" -eq 0 ] && [ -f "$repo_root/script/harness/check-agent-role
     fi
 fi
 
+# Enforce repository hygiene rules (English-only Solidity, no audit/superpowers
+# refs, no fragile .sol:line citations, no upgradeable src inheritance in tests,
+# and .harness/runtime doc registration).
+if [ "$hard_blocked" -eq 0 ] && [ -f "$repo_root/script/harness/check-repo-hygiene.sh" ]; then
+    repo_hygiene_output="$(mktemp "$repo_root/.harness/tmp/repo-hygiene.XXXXXX")"
+    register_cleanup "$repo_hygiene_output"
+    set +e
+    bash "$repo_root/script/harness/check-repo-hygiene.sh" --root "$repo_root" > "$repo_hygiene_output" 2>&1
+    repo_hygiene_exit=$?
+    set -e
+    if [ "$repo_hygiene_exit" -ne 0 ]; then
+        cat "$repo_hygiene_output" >&2
+        verification_failed=1
+        append_finding blocking_findings_json "verifier" "repo hygiene check failed (run bash script/harness/check-repo-hygiene.sh)" "repo-hygiene" "error"
+    fi
+fi
+
 # Fixture test for the forge-lint baseline manager (uses a temp repo + the
 # FORGE_LINT_JSON_FILE seam; never touches the real baseline).
 if [ "$hard_blocked" -eq 0 ] && [ -f "$repo_root/script/harness/test-forge-lint-baseline.sh" ]; then

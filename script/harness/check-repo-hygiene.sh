@@ -51,6 +51,7 @@ root="$(cd "$root" && pwd)"
 
 CHECKER_COMMON_MODULE="$script_dir/lib/checker-common.js" \
 REPO_HYGIENE_ROOT="$root" \
+REPO_HYGIENE_DEFAULT_ROOT="$default_root" \
 REPO_HYGIENE_JSON="$json_output" \
 node <<'EOF'
 'use strict';
@@ -64,8 +65,10 @@ const {
   failConfig,
   compareStrings,
   isWithinRootReal,
+  isPlainObject,
   statMaybe,
   readFileStrict,
+  loadPolicyDocument,
 } = checkerBase;
 const jsonOutput = process.env.REPO_HYGIENE_JSON === '1';
 
@@ -92,7 +95,49 @@ const SKIP_REL_PATHS = new Set([
 const CJK_RE = /[\u4e00-\u9fff]/;
 const AUDIT_FINDING_RE = /\b(?:F|L|M|H|C)-\d{2,3}\b/;
 const AUDIT_DOC_REF_RE = /\bdocs\/(?:audits|review|superpowers)\//;
+const DOC_AUDIT_REF_RE = /\bdocs\/(?:audits|review)\//;
 const SOL_LINE_NUM_RE = /\b[A-Za-z0-9_]+\.sol:\d+\b/;
+
+const defaultRoot = process.env.REPO_HYGIENE_DEFAULT_ROOT || root;
+
+function isRepoRelativePolicyPath(value) {
+  if (typeof value !== 'string' || value.length === 0 || value.trim().length === 0) return false;
+  if (value.includes('\0') || value.includes('\\')) return false;
+  if (path.posix.isAbsolute(value) || /^[A-Za-z]:/.test(value)) return false;
+  return !value.split('/').includes('..');
+}
+
+function loadProductTruthRootDocs() {
+  const rootPolicyPath = path.join(root, '.harness/policy.json');
+  const rootPolicyStat = statMaybe(rootPolicyPath, 'policy file');
+  const policyPath = rootPolicyStat ? rootPolicyPath : path.join(defaultRoot, '.harness/policy.json');
+  const policy = loadPolicyDocument(policyPath, { required: true });
+  const rules = policy.orchestration_rules;
+  if (rules === undefined || !isPlainObject(rules)) {
+    failConfig('invalid orchestration_rules in policy: ' + policyPath);
+  }
+  const specAnchors = rules.spec_anchors;
+  if (specAnchors === undefined || !isPlainObject(specAnchors)) {
+    failConfig('invalid orchestration_rules.spec_anchors in policy: ' + policyPath);
+  }
+  const docs = specAnchors.product_truth_root_docs;
+  if (!Array.isArray(docs)) {
+    failConfig('orchestration_rules.spec_anchors.product_truth_root_docs must be an array');
+  }
+  const result = [];
+  for (const item of docs) {
+    if (typeof item !== 'string' || item.length === 0) {
+      failConfig('orchestration_rules.spec_anchors.product_truth_root_docs entries must be non-empty strings');
+    }
+    if (!isRepoRelativePolicyPath(item)) {
+      failConfig('product_truth_root_docs entry must be a repository-relative path: ' + item);
+    }
+    result.push(item);
+  }
+  return result;
+}
+
+const productTruthRootDocs = new Set(loadProductTruthRootDocs());
 
 function shouldSkipDir(name, rel) {
   return SKIP_DIR_NAMES.has(name) || SKIP_REL_PATHS.has(rel);
@@ -102,13 +147,19 @@ function isSolFile(rel) {
   return /^(?:src|script|test)\/.*\.sol$/.test(rel);
 }
 
+function isProductTruthRootDoc(rel) {
+  return productTruthRootDocs.has(rel);
+}
+
 function isSuperpowersCheckDoc(rel) {
+  if (isProductTruthRootDoc(rel)) return true;
   if (rel === 'README.md') return true;
   if (!rel.startsWith('docs/') || !rel.endsWith('.md')) return false;
   if (
     rel.startsWith('docs/prompts/') ||
     rel.startsWith('docs/audits/') ||
-    rel.startsWith('docs/review/')
+    rel.startsWith('docs/review/') ||
+    rel.startsWith('docs/superpowers/')
   ) {
     return false;
   }
@@ -116,11 +167,30 @@ function isSuperpowersCheckDoc(rel) {
 }
 
 function isLineNumCheckDoc(rel) {
+  if (isProductTruthRootDoc(rel)) return true;
   if (!rel.startsWith('docs/') || !rel.endsWith('.md')) return false;
   if (
     rel.startsWith('docs/review/') ||
     rel.startsWith('docs/prompts/') ||
-    rel.startsWith('docs/audits/')
+    rel.startsWith('docs/audits/') ||
+    rel.startsWith('docs/superpowers/') ||
+    rel === 'docs/LESSONS.md'
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function isDocAuditRefCheckDoc(rel) {
+  if (isProductTruthRootDoc(rel)) return true;
+  if (rel === 'README.md') return true;
+  if (!rel.startsWith('docs/') || !rel.endsWith('.md')) return false;
+  if (
+    rel.startsWith('docs/audits/') ||
+    rel.startsWith('docs/review/') ||
+    rel.startsWith('docs/prompts/') ||
+    rel.startsWith('docs/superpowers/') ||
+    rel === 'docs/LESSONS.md'
   ) {
     return false;
   }
@@ -128,13 +198,33 @@ function isLineNumCheckDoc(rel) {
 }
 
 function isRelevantFile(rel) {
-  return isSolFile(rel) || isSuperpowersCheckDoc(rel) || isLineNumCheckDoc(rel);
+  return (
+    isSolFile(rel) ||
+    isSuperpowersCheckDoc(rel) ||
+    isLineNumCheckDoc(rel) ||
+    isDocAuditRefCheckDoc(rel)
+  );
 }
 
 function splitLines(text) {
   const lines = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
   if (lines.length > 0 && lines[lines.length - 1] === '') lines.pop();
   return lines;
+}
+
+function* iterNonFencedLines(text) {
+  const lines = splitLines(text);
+  let inFence = false;
+  for (let i = 0; i < lines.length; i += 1) {
+    const trimmed = lines[i].trim();
+    if (trimmed.startsWith('```') || trimmed.startsWith('~~~')) {
+      inFence = !inFence;
+      continue;
+    }
+    if (!inFence) {
+      yield { line: i + 1, text: lines[i] };
+    }
+  }
 }
 
 // Strip // and /* ... */ comments and string literal bodies while preserving
@@ -214,6 +304,17 @@ function lineNumberAt(text, index) {
 
 function parseSolidityContracts(text) {
   const stripped = stripSolidityCommentsAndStrings(text);
+  const aliasMap = new Map();
+  const importRe = /\bimport\s*\{([^}]*)\}\s*from\b/g;
+  let importMatch;
+  while ((importMatch = importRe.exec(stripped)) !== null) {
+    for (const specifier of importMatch[1].split(',')) {
+      const aliasMatch = /\b([A-Za-z_]\w*)\s+as\s+([A-Za-z_]\w*)\b/.exec(specifier);
+      if (aliasMatch) {
+        aliasMap.set(aliasMatch[2], aliasMatch[1]);
+      }
+    }
+  }
   const contracts = [];
   const contractRe = /\b(?:(abstract)\s+)?contract\s+(\w+)\b([^{;]*)\{/g;
   let match;
@@ -239,7 +340,8 @@ function parseSolidityContracts(text) {
         if (!trimmed) continue;
         const idMatch = /^(?:[A-Za-z_]\w*\.)*([A-Za-z_]\w*)$/.exec(trimmed);
         if (idMatch) {
-          bases.push(idMatch[1]);
+          const baseName = idMatch[1];
+          bases.push(aliasMap.get(baseName) || baseName);
         }
       }
     }
@@ -384,15 +486,14 @@ for (const rel of sortedRels) {
 
   const checkSuperpowers = isSuperpowersCheckDoc(rel);
   const checkLineNums = isLineNumCheckDoc(rel);
-  if (checkSuperpowers || checkLineNums) {
-    const lines = splitLines(text);
-    for (let i = 0; i < lines.length; i += 1) {
-      const line = lines[i];
+  const checkAuditRefs = isDocAuditRefCheckDoc(rel);
+  if (checkSuperpowers || checkLineNums || checkAuditRefs) {
+    for (const { line: lineNumber, text: line } of iterNonFencedLines(text)) {
       if (checkSuperpowers && line.includes('docs/superpowers')) {
         violations.push({
           rule: 'doc_no_superpowers_ref',
           file: rel,
-          line: i + 1,
+          line: lineNumber,
           message: 'product documentation references docs/superpowers',
         });
       }
@@ -402,8 +503,21 @@ for (const rel of sortedRels) {
           violations.push({
             rule: 'doc_no_sol_line_numbers',
             file: rel,
-            line: i + 1,
+            line: lineNumber,
             message: 'documentation contains fragile Solidity line-number citation: ' + lineNumMatch[0],
+          });
+        }
+      }
+      if (checkAuditRefs) {
+        const docAuditRefMatch = DOC_AUDIT_REF_RE.exec(line);
+        const findingMatch = AUDIT_FINDING_RE.exec(line);
+        if (docAuditRefMatch || findingMatch) {
+          const hit = docAuditRefMatch ? docAuditRefMatch[0] : findingMatch[0];
+          violations.push({
+            rule: 'doc_no_audit_refs',
+            file: rel,
+            line: lineNumber,
+            message: 'documentation contains prohibited audit/review reference: ' + hit,
           });
         }
       }
@@ -446,33 +560,71 @@ for (const contract of srcContracts) {
   }
 }
 
+const localContractBases = new Map();
+function registerContractBases(contract) {
+  if (!localContractBases.has(contract.name)) {
+    localContractBases.set(contract.name, new Set());
+  }
+  const bases = localContractBases.get(contract.name);
+  for (const base of contract.bases) {
+    bases.add(base);
+  }
+}
+for (const contract of srcContracts) {
+  registerContractBases(contract);
+}
+for (const entry of testContractsByFile) {
+  for (const contract of entry.contracts) {
+    registerContractBases(contract);
+  }
+}
+
+function collectTransitiveAncestors(baseNames) {
+  const ancestors = new Set();
+  const stack = [...baseNames];
+  while (stack.length > 0) {
+    const current = stack.pop();
+    if (ancestors.has(current)) continue;
+    ancestors.add(current);
+    const bases = localContractBases.get(current);
+    if (!bases) continue;
+    for (const base of bases) {
+      if (!ancestors.has(base)) {
+        stack.push(base);
+      }
+    }
+  }
+  return ancestors;
+}
+
 for (const entry of testContractsByFile) {
   const inTestMocks = entry.file.startsWith('test/mocks/');
   for (const contract of entry.contracts) {
-    for (const base of contract.bases) {
-      if (concreteUpgradeable.has(base)) {
-        violations.push({
-          rule: 'test_no_upgradeable_src_inheritance',
-          file: entry.file,
-          line: contract.line,
-          message:
-            'test contract ' +
-            contract.name +
-            ' inherits concrete upgradeable src contract ' +
-            base,
-        });
-      } else if (!inTestMocks && abstractUpgradeable.has(base)) {
-        violations.push({
-          rule: 'test_no_upgradeable_src_inheritance',
-          file: entry.file,
-          line: contract.line,
-          message:
-            'test contract ' +
-            contract.name +
-            ' outside test/mocks/ inherits abstract upgradeable src contract ' +
-            base,
-        });
-      }
+    const ancestors = collectTransitiveAncestors(contract.bases);
+    const concreteHits = [...ancestors].filter((base) => concreteUpgradeable.has(base)).sort(compareStrings);
+    const abstractHits = [...ancestors].filter((base) => abstractUpgradeable.has(base)).sort(compareStrings);
+    if (concreteHits.length > 0) {
+      violations.push({
+        rule: 'test_no_upgradeable_src_inheritance',
+        file: entry.file,
+        line: contract.line,
+        message:
+          'test contract ' +
+          contract.name +
+          ' inherits concrete upgradeable src contract ' +
+          concreteHits[0],
+      });
+    } else if (!inTestMocks && abstractHits.length > 0) {
+      violations.push({
+        rule: 'test_no_upgradeable_src_inheritance',
+        file: entry.file,
+        line: contract.line,
+        message:
+          'test contract ' +
+          contract.name +
+          ' outside test/mocks/ inherits abstract upgradeable src contract ' +
+          abstractHits[0],
+      });
     }
   }
 }

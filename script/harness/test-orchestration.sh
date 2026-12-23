@@ -3174,8 +3174,96 @@ EOF
     [ "$status" -eq 1 ]
     jq -e '.ok == false and ([.violations[] | select(.rule == "runtime_doc_registered" and .file == ".harness/runtime/unregistered.md")] | length) == 1' \
         "$hygiene_tmp/case-runtime.json" >/dev/null
+
+    # 3h. Fenced code blocks in docs are ignored by doc checks.
+    local case_fenced="$hygiene_tmp/case-fenced"
+    cp -R "$clean_root" "$case_fenced"
+    cat >>"$case_fenced/docs/spec/foo.md" <<'EOF'
+```text
+Bar.sol:42
+See docs/superpowers/plan.md and docs/review/x.md; fixed F-007.
+```
+EOF
+    set +e
+    bash "$repo_root/script/harness/check-repo-hygiene.sh" --root "$case_fenced" --json >"$hygiene_tmp/case-fenced.json"
+    status=$?
+    set -e
+    [ "$status" -eq 0 ]
+    jq -e '.ok == true and .violations == []' "$hygiene_tmp/case-fenced.json" >/dev/null
+
+    # 3i. Audit/review references and finding IDs in product docs -> doc_no_audit_refs.
+    local case_doc_audit="$hygiene_tmp/case-doc-audit"
+    cp -R "$clean_root" "$case_doc_audit"
+    printf 'See docs/review/feedback.md\nTracked as F-007.\n' >>"$case_doc_audit/docs/spec/foo.md"
+    set +e
+    bash "$repo_root/script/harness/check-repo-hygiene.sh" --root "$case_doc_audit" --json >"$hygiene_tmp/case-doc-audit.json"
+    status=$?
+    set -e
+    [ "$status" -eq 1 ]
+    jq -e '.ok == false and ([.violations[] | select(.rule == "doc_no_audit_refs" and .file == "docs/spec/foo.md")] | length) == 2' \
+        "$hygiene_tmp/case-doc-audit.json" >/dev/null
+
+    # 3j. docs/LESSONS.md is exempt from doc audit-ref and line-number checks.
+    local case_lessons="$hygiene_tmp/case-lessons"
+    cp -R "$clean_root" "$case_lessons"
+    printf '# Lessons\n\n| L-001 | See F-007 docs/review/x.md Foo.sol:42 |\n' >"$case_lessons/docs/LESSONS.md"
+    set +e
+    bash "$repo_root/script/harness/check-repo-hygiene.sh" --root "$case_lessons" --json >"$hygiene_tmp/case-lessons.json"
+    status=$?
+    set -e
+    [ "$status" -eq 0 ]
+    jq -e '.ok == true and .violations == []' "$hygiene_tmp/case-lessons.json" >/dev/null
+
+    # 3k. Aliased import of abstract upgradeable src contract in a non-mock test -> test_no_upgradeable_src_inheritance.
+    local case_alias="$hygiene_tmp/case-alias"
+    cp -R "$clean_root" "$case_alias"
+    cat >"$case_alias/test/Alias.t.sol" <<'EOF'
+import {AbstractUpgradeableBase as BaseAlias} from "../src/AbstractUpgradeableBase.sol";
+
+contract AliasTest is BaseAlias {}
+EOF
+    set +e
+    bash "$repo_root/script/harness/check-repo-hygiene.sh" --root "$case_alias" --json >"$hygiene_tmp/case-alias.json"
+    status=$?
+    set -e
+    [ "$status" -eq 1 ]
+    jq -e '.ok == false and ([.violations[] | select(.rule == "test_no_upgradeable_src_inheritance" and .file == "test/Alias.t.sol")] | length) == 1' \
+        "$hygiene_tmp/case-alias.json" >/dev/null
+
+    # 3l. Transitive inheritance through a test/mocks harness is detected for a non-mock test.
+    local case_transitive="$hygiene_tmp/case-transitive"
+    cp -R "$clean_root" "$case_transitive"
+    cat >"$case_transitive/test/Transitive.t.sol" <<'EOF'
+contract TransitiveTest is AbstractHarness {}
+EOF
+    set +e
+    bash "$repo_root/script/harness/check-repo-hygiene.sh" --root "$case_transitive" --json >"$hygiene_tmp/case-transitive.json"
+    status=$?
+    set -e
+    [ "$status" -eq 1 ]
+    jq -e '.ok == false and ([.violations[] | select(.rule == "test_no_upgradeable_src_inheritance" and .file == "test/Transitive.t.sol")] | length) == 1' \
+        "$hygiene_tmp/case-transitive.json" >/dev/null
+
+    # 3m. Policy-driven product truth root doc outside docs/ is scanned and flagged for finding IDs.
+    local case_policy_doc="$hygiene_tmp/case-policy-doc"
+    cp -R "$clean_root" "$case_policy_doc"
+    mkdir -p "$case_policy_doc/.harness"
+    cat >"$case_policy_doc/.harness/policy.json" <<'EOF'
+{"orchestration_rules": {"spec_anchors": {"product_truth_root_docs": ["docs/spec/foo.md", "PRODUCT.md"]}}}
+EOF
+    printf 'Finding M-03 applies here.\n' >"$case_policy_doc/PRODUCT.md"
+    set +e
+    bash "$repo_root/script/harness/check-repo-hygiene.sh" --root "$case_policy_doc" --json >"$hygiene_tmp/case-policy-doc.json"
+    status=$?
+    set -e
+    [ "$status" -eq 1 ]
+    jq -e '.ok == false and ([.violations[] | select(.rule == "doc_no_audit_refs" and .file == "PRODUCT.md")] | length) == 1' \
+        "$hygiene_tmp/case-policy-doc.json" >/dev/null
 }
 
 assert_repo_hygiene_checker
+
+bash "$repo_root/script/harness/test-diff-evidence.sh"
+python3 "$repo_root/.agents/hooks/safety-guard.py" --self-test
 
 echo "orchestration tests passed"

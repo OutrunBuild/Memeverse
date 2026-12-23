@@ -1192,6 +1192,44 @@ validate_test_mapping_references() {
     [ "$invalid" -eq 0 ]
 }
 
+validate_test_mapping_completeness() {
+    local policy_file="$1"
+    local repo_root="$2"
+    local test_path
+    local referenced_test_path
+    local referenced_test_paths=()
+    local covered=0
+    local invalid=0
+
+    mapfile -t referenced_test_paths < <(jq -r '
+        [
+            (.test_mapping | to_entries[] | .value.tests[]?),
+            (.test_mapping | to_entries[] | .value.rules[]? | .change_tests[]?),
+            (.test_mapping | to_entries[] | .value.rules[]? | .evidence_tests[]?),
+            (.testing_gaps[]?[]? | .paths[]?)
+        ]
+        | unique[]
+    ' "$policy_file")
+
+    while IFS= read -r test_path; do
+        [ -n "$test_path" ] || continue
+        test_path="test/${test_path}"
+        covered=0
+        for referenced_test_path in "${referenced_test_paths[@]}"; do
+            if [ "$referenced_test_path" = "$test_path" ]; then
+                covered=1
+                break
+            fi
+        done
+        if [ "$covered" -ne 1 ]; then
+            printf '[gate] ERROR: test file not covered by test_mapping or testing_gaps: %s\n' "$test_path" >&2
+            invalid=1
+        fi
+    done < <(find "$repo_root/test" -name '*.t.sol' -printf '%P\n' | sort)
+
+    [ "$invalid" -eq 0 ]
+}
+
 validate_spec_ownership_policy() {
     local policy_file="$1"
     local repo_root="$2"
@@ -1530,6 +1568,9 @@ if ! validate_json_file_against_schema "$policy_file" "$policy_schema_file"; the
 fi
 if ! validate_test_mapping_references "$policy_file" "$repo_root"; then
     die "test_mapping reference validation failed"
+fi
+if ! validate_test_mapping_completeness "$policy_file" "$repo_root"; then
+    die "test_mapping completeness validation failed"
 fi
 if ! validate_spec_ownership_policy "$policy_file" "$repo_root"; then
     die "spec_ownership policy validation failed"

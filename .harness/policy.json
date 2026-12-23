@@ -512,7 +512,15 @@
             "test/swap/MemeverseSwapRouterPermit2.t.sol",
             "test/swap/MemeverseSwapRouterInterface.t.sol",
             "test/swap/MemeverseSwapRouterPsmReserve.t.sol"
-          ],
+          ,
+            "test/swap/MemeverseSwapGasBenchmark.t.sol",
+            "test/swap/MemeverseSwapRouterIntegration.t.sol",
+            "test/swap/MemeverseSwapRouterPermit2Integration.t.sol",
+            "test/swap/MemeverseSwapRouterRecipientAndPermit2.t.sol",
+            "test/swap/fork/MemeverseSwapForkPermit2.t.sol",
+            "test/swap/fork/PsmReserveBuyFork.t.sol",
+            "test/swap/fork/PsmReserveFork.t.sol"
+],
           "evidence_tests": [
             "test/swap/MemeverseSwapRouter.t.sol",
             "test/swap/MemeverseSwapRouterPermit2.t.sol",
@@ -535,7 +543,15 @@
             "test/swap/UniswapLP.t.sol",
             "test/referral/ReferralHookReferral.t.sol",
             "test/referral/ReferralEndToEnd.t.sol"
-          ],
+          ,
+            "test/mocks/swap/HookStorageHelperSanity.t.sol",
+            "test/swap/AddLiquiditySamePoolReentrancy.t.sol",
+            "test/swap/MemeverseUniswapHookDrainedPool.t.sol",
+            "test/swap/MemeverseUniswapHookLpFeeConservationInvariant.t.sol",
+            "test/swap/MemeverseUniswapHookUpgrade.t.sol",
+            "test/swap/ModifyLiquiditySelfCallSkip.t.sol",
+            "test/swap/fork/MemeverseSwapForkLiquidity.t.sol"
+],
           "evidence_tests": [
             "test/swap/ForwardByteEq.t.sol",
             "test/swap/MemeverseDiamondFacets.t.sol",
@@ -561,7 +577,9 @@
             "test/swap/MemeverseSwapRouter.t.sol",
             "test/swap/MemeverseSwapRouterPermit2.t.sol",
             "test/swap/MemeverseUniswapHookLiquidity.t.sol"
-          ],
+          ,
+            "test/formal/LiquidityAmountsFormal.t.sol"
+],
           "evidence_tests": [
             "test/swap/MemeverseSwapRouter.t.sol",
             "test/swap/MemeverseSwapRouterPermit2.t.sol",
@@ -580,7 +598,13 @@
             "test/verse/MemeverseLauncherRegistration.t.sol",
             "test/verse/MemeverseLauncherViews.t.sol",
             "test/verse/MemeverseLauncherFeePreviewConsistency.t.sol"
-          ],
+          ,
+            "test/mocks/verse/MemeverseLauncherTestHelperSanity.t.sol",
+            "test/verse/MemeverseLauncherEndToEndInvariant.t.sol",
+            "test/verse/MemeverseLauncherFourPoolPlan.t.sol",
+            "test/verse/MemeverseLauncherFundraisingBoundary.t.sol",
+            "test/verse/MemeverseLauncherGenesisThresholdRegression.t.sol"
+],
           "evidence_tests": [
             "test/verse/MemeverseLauncherLifecycle.t.sol",
             "test/verse/MemeverseLauncherConfig.t.sol",
@@ -608,7 +632,9 @@
           "change_tests": [
             "test/verse/MemeverseLauncherBootstrapLiquidity.t.sol",
             "test/verse/MemeverseLauncherMintPOLToken.t.sol"
-          ],
+          ,
+            "test/verse/MemeverseLauncherUnwrapSlippage.t.sol"
+],
           "evidence_tests": [
             "test/verse/MemeverseLauncherBootstrapLiquidity.t.sol",
             "test/verse/MemeverseLauncherMintPOLToken.t.sol",
@@ -629,7 +655,9 @@
           "change_tests": [
             "test/verse/MemeverseLauncherPOLendSettlementIntegration.t.sol",
             "test/verse/MemeverseLauncherPOLendSettlementInvariant.t.sol"
-          ],
+          ,
+            "test/verse/MemeverseLauncherSettlement.t.sol"
+],
           "evidence_tests": [
             "test/verse/MemeverseLauncherPOLendSettlementIntegration.t.sol",
             "test/verse/MemeverseLauncherPOLendSettlementInvariant.t.sol",
@@ -653,7 +681,9 @@
             "test/verse/MemeverseLauncherPOLendSettlementIntegration.t.sol",
             "test/verse/MemeverseLauncherTripleAbsentSettlement.t.sol",
             "test/verse/MemeverseLauncherSiblingDirectCall.t.sol"
-          ],
+          ,
+            "test/verse/MemeverseLauncherPreorderIntegration.t.sol"
+],
           "evidence_tests": [
             "test/verse/MemeverseLauncherSwapIntegration.t.sol",
             "test/verse/MemeverseLauncherPOLendSettlementIntegration.t.sol",
@@ -714,7 +744,9 @@
         {
           "change_tests": [
             "test/verse/libraries/InitialPriceCalculator.t.sol"
-          ],
+          ,
+            "test/verse/libraries/InitialPriceCalculatorProperties.t.sol"
+],
           "evidence_tests": [
             "test/verse/libraries/InitialPriceCalculator.t.sol"
           ],
@@ -728,7 +760,9 @@
             "test/verse/registration/MemeverseRegistrarAtLocal.t.sol",
             "test/verse/registration/MemeverseRegistrarOmnichain.t.sol",
             "test/verse/registration/MemeverseRegistrationCenter.t.sol"
-          ],
+          ,
+            "test/verse/registration/GasSweepPoC.t.sol"
+],
           "evidence_tests": [
             "test/verse/registration/MemeverseRegistrarAtLocal.t.sol",
             "test/verse/registration/MemeverseRegistrarOmnichain.t.sol",
@@ -756,7 +790,9 @@
             "test/verse/YieldDispatcher.t.sol",
             "test/verse/deployment/MemeverseProxyDeployer.t.sol",
             "test/common/omnichain/OFTComposeSettleVerify.t.sol"
-          ],
+          ,
+            "test/token/MemePolBurnAllowanceAndDispatcherDust.t.sol"
+],
           "evidence_tests": [
             "test/verse/YieldDispatcher.t.sol",
             "test/verse/deployment/MemeverseProxyDeployer.t.sol",
@@ -786,7 +822,13 @@
             "test/governance/GovernanceCycleIncentivizerUpgradeable.t.sol",
             "test/governance/GovernanceIncentivizerPairIntegration.t.sol",
             "test/governance/MemecoinDaoGovernorUpgradeable.t.sol"
-          ],
+          ,
+            "test/governance/GovernorAllowancePreRegistration.t.sol",
+            "test/governance/GovernorTreasuryAllowanceGuard.t.sol",
+            "test/governance/IncentivizerUpgradeTreasuryDrain.t.sol",
+            "test/governance/MemecoinDaoGovernorCancel.t.sol",
+            "test/governance/SyncTreasuryBalancePermissionless.t.sol"
+],
           "evidence_tests": [
             "test/governance/GovernanceCycleIncentivizerUpgradeable.t.sol",
             "test/governance/GovernanceIncentivizerPairIntegration.t.sol",
@@ -807,7 +849,10 @@
             "test/common/omnichain/OFTComposeSettleVerify.t.sol",
             "test/interoperation/StakerExactApproval.t.sol",
             "test/interoperation/StakerTokenVaultBinding.t.sol"
-          ],
+          ,
+            "test/interoperation/LzComposeGasBenchmark.t.sol",
+            "test/mocks/infrastructure/MockMessagingComposerEndpoint.t.sol"
+],
           "evidence_tests": [
             "test/interoperation/MemeverseOmnichainInteroperation.t.sol",
             "test/interoperation/OmnichainMemecoinStaker.t.sol",
@@ -833,7 +878,9 @@
           "change_tests": [
             "test/token/Memecoin.t.sol",
             "test/token/MemePol.t.sol"
-          ],
+          ,
+            "test/token/MemePolBurnAllowanceAndDispatcherDust.t.sol"
+],
           "evidence_tests": [
             "test/token/Memecoin.t.sol",
             "test/token/MemePol.t.sol"
@@ -850,7 +897,10 @@
           "change_tests": [
             "test/yield/MemecoinYieldVault.t.sol",
             "test/yield/libraries/OutrunSafeERC20.t.sol"
-          ],
+          ,
+            "test/yield/MemecoinYieldVaultInvariants.t.sol",
+            "test/yield/MemeverseYieldVaultWithdrawReachability.t.sol"
+],
           "evidence_tests": [
             "test/yield/MemecoinYieldVault.t.sol",
             "test/yield/libraries/OutrunSafeERC20.t.sol"
@@ -868,7 +918,14 @@
             "test/polend/POLend.t.sol",
             "test/verse/MemeverseLauncherPOLendIntegration.t.sol",
             "test/polend/POLRedeemMeasurementInvariants.t.sol"
-          ],
+          ,
+            "test/mocks/polend/POLendStorageHelperSanity.t.sol",
+            "test/polend/POLendCreditInvariants.t.sol",
+            "test/polend/POLendCreditPOLendIntegration.t.sol",
+            "test/polend/POLendPrivilegedGuards.t.sol",
+            "test/polend/POLendReserveAndCredit.t.sol",
+            "test/polend/POLendUpgradeStorage.t.sol"
+],
           "evidence_tests": [
             "test/polend/POLend.t.sol",
             "test/verse/MemeverseLauncherPOLendIntegration.t.sol",
@@ -894,7 +951,10 @@
             "test/polend/POLSplitter.t.sol",
             "test/verse/MemeverseLauncherPOLendIntegration.t.sol",
             "test/polend/POLRedeemMeasurementInvariants.t.sol"
-          ],
+          ,
+            "test/mocks/polend/POLSplitterStorageHelperSanity.t.sol",
+            "test/polend/POLSplitterInvariants.t.sol"
+],
           "evidence_tests": [
             "test/polend/POLSplitter.t.sol",
             "test/verse/MemeverseLauncherPOLendIntegration.t.sol",
@@ -1047,7 +1107,10 @@
             "test/swap/MemeverseUniswapHookLaunchFeeInvariant.t.sol",
             "test/swap/MemeverseDynamicFeeFacetRevertPropagation.t.sol",
             "test/swap/MemeverseQuoteReadOnly.t.sol"
-          ],
+          ,
+            "test/formal/DynamicFeeMathFormal.t.sol",
+            "test/swap/DynamicFeeStaticMode.t.sol"
+],
           "evidence_tests": [
             "test/swap/DynamicFeeFacet.t.sol",
             "test/swap/libraries/DynamicFeeMath.t.sol",
@@ -1086,7 +1149,15 @@
             "test/swap/BeforeSwapReentrancyGuard.t.sol",
             "test/referral/ReferralSwapDifferential.t.sol",
             "test/referral/ReferralEndToEnd.t.sol"
-          ],
+          ,
+            "test/referral/fork/ReferralSwapFork.t.sol",
+            "test/swap/FacetGuardCompliance.t.sol",
+            "test/swap/MemeverseUniswapHookAfterSwapReentrancy.t.sol",
+            "test/swap/SwapFacetCallerGuards.t.sol",
+            "test/swap/fork/MemeverseSwapFork.t.sol",
+            "test/swap/fork/MemeverseSwapForkFuzz.t.sol",
+            "test/swap/fork/MemeverseSwapForkSmoke.t.sol"
+],
           "evidence_tests": [
             "test/swap/MemeverseDiamondFacets.t.sol",
             "test/swap/MemeverseSwapRouter.t.sol",
@@ -1120,7 +1191,9 @@
             "test/swap/MemeverseDiamondFacets.t.sol",
             "test/swap/DynamicFeeFacet.t.sol",
             "test/referral/ReferralHookReferral.t.sol"
-          ],
+          ,
+            "test/swap/HookStorageLayout.t.sol"
+],
           "evidence_tests": [
             "test/swap/MemeverseAddressBatchStateOf.t.sol",
             "test/swap/MemeverseDiamondFacets.t.sol",
@@ -1183,7 +1256,12 @@
             "test/swap/MemeverseUniswapHookLaunchFeeInvariant.t.sol",
             "test/swap/SettlementReentrancyRealV4.t.sol",
             "test/swap/ForwardByteEq.t.sol"
-          ],
+          ,
+            "test/swap/MemeversePreorderSettlement.t.sol",
+            "test/swap/MemeverseUniswapHookPreorderSettlementInvariant.t.sol",
+            "test/swap/fork/MemeverseSwapForkPartialFill.t.sol",
+            "test/swap/fork/MemeverseSwapForkPreorder.t.sol"
+],
           "evidence_tests": [
             "test/swap/MemeverseDiamondFacets.t.sol",
             "test/swap/SettlementReentrancy.t.sol",
@@ -1219,7 +1297,9 @@
             "test/swap/SettlementSequentialExecution.t.sol",
             "test/referral/ReferralHookReferral.t.sol",
             "test/referral/ReferralEndToEnd.t.sol"
-          ],
+          ,
+            "test/swap/MemeverseUniswapHookDrainedPoolSettlement.t.sol"
+],
           "evidence_tests": [
             "test/swap/SettlementReentrancy.t.sol",
             "test/swap/SettlementReentrancyRealV4.t.sol",
@@ -1302,7 +1382,10 @@
         {
           "change_tests": [
             "test/swap/FeeMath.t.sol"
-          ],
+          ,
+            "test/formal/FeeMathFormal.t.sol",
+            "test/swap/libraries/FeeLibraryProperties.t.sol"
+],
           "evidence_tests": [
             "test/swap/FeeMath.t.sol"
           ],
@@ -1330,7 +1413,9 @@
             "test/referral/ReferralSwapDifferential.t.sol",
             "test/referral/ReferralEndToEnd.t.sol",
             "test/referral/ReferralSwapInvariant.t.sol"
-          ],
+          ,
+            "test/formal/OrdinarySwapMathFormal.t.sol"
+],
           "evidence_tests": [
             "test/swap/libraries/OrdinarySwapMath.t.sol",
             "test/referral/ReferralSwapSettlement.t.sol",
@@ -1391,7 +1476,10 @@
             "test/referral/ReferralRegistrySettlement.t.sol",
             "test/referral/ReferralRegistryTier.t.sol",
             "test/referral/ReferralRegistryUpgrade.t.sol"
-          ],
+          ,
+            "test/formal/ReferralMathFormal.t.sol",
+            "test/referral/fork/ReferralSwapFork.t.sol"
+],
           "evidence_tests": [
             "test/referral/ReferralRegistry.t.sol",
             "test/referral/ReferralRegistryClaim.t.sol",

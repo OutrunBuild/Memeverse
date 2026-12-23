@@ -422,6 +422,41 @@ assert_invalid_test_mapping_references_are_rejected() {
     grep -Fq "\"reason\":\"$fmt_reason\"" "$case_stderr"
 }
 
+assert_test_mapping_completeness_rejects_orphan() {
+    local case_name="completeness-orphan"
+    local repo="$tmp_dir/$case_name.repo"
+    local stderr="$tmp_dir/$case_name.stderr"
+    local status
+
+    mkdir -p "$repo/script/harness" "$repo/.harness"
+    cp script/harness/gate.sh "$repo/script/harness/gate.sh"
+    cp -R .harness/policy.json .harness/schemas "$repo/.harness/"
+    materialize_test_mapping_tests "$repo/.harness/policy.json" "$repo"
+    materialize_policy_spec_docs "$repo/.harness/policy.json" "$repo"
+    printf 'contract OrphanCompletenessProbe {}\n' >"$repo/test/swap/OrphanCompletenessProbe.t.sol"
+
+    set +e
+    (
+        cd "$repo"
+        bash script/harness/gate.sh --classify-only
+    ) >/dev/null 2>"$stderr"
+    status=$?
+    set -e
+
+    [ "$status" -ne 0 ] || {
+        echo "$case_name: orphan test file was accepted" >&2
+        return 1
+    }
+    grep -Fq "test file not covered by test_mapping or testing_gaps: test/swap/OrphanCompletenessProbe.t.sol" "$stderr" || {
+        echo "$case_name: orphan test path missing from gate error output" >&2
+        return 1
+    }
+    grep -Fq "test_mapping completeness validation failed" "$stderr" || {
+        echo "$case_name: completeness failure message missing from gate error output" >&2
+        return 1
+    }
+}
+
 assert_delegated_review_rules_are_rejected_and_removed() {
     local repo="$tmp_dir/delegated-review-rules.repo"
     local stderr="$tmp_dir/delegated-review-rules.stderr"
@@ -2870,6 +2905,7 @@ assert_gate_adr_and_containment() {
 }
 
 assert_invalid_test_mapping_references_are_rejected
+assert_test_mapping_completeness_rejects_orphan
 assert_delegated_review_rules_are_rejected_and_removed
 assert_block_rule_removed_variants_are_rejected
 assert_shared_facet_paths_map_to_consumers

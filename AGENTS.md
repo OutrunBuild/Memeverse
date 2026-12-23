@@ -1,138 +1,71 @@
 # AGENTS Contract
 
-Memeverse is a pre-deployment Foundry (Solidity) protocol suite — memecoin launcher, Uniswap v4 hook swap, governance, yield vaults, and LayerZero omnichain components — whose repository work is routed through a policy/gate harness (`script/harness/gate.sh` + `.harness/policy.json`). Goal: route repository work through the harness without violating policy, review, or verification rules.
+Memeverse is a pre-deployment Foundry (Solidity) protocol suite — memecoin launcher, Uniswap v4 hook swap, governance, yield vaults, and LayerZero omnichain components — routed through `.harness/policy.json` and `script/harness/gate.sh`.
 
 ## Session Entry
 
-- AGENTS.md is the session entry for Memeverse.
-- Load only the files needed for the current task. Control-file read order is fixed:
-  1. AGENTS.md
-  2. .harness/policy.json
-  3. .harness/runtime/main-session-contract.md
-  4. docs/TRACEABILITY.md when you need control-file or artifact locations
-  5. docs/VERIFICATION.md when you need verification profile or verdict rules
-  6. script/harness/gate.sh when you need enforcement details or emitted evidence
-- Linked rule files below are read on trigger, not always:
-  - `.harness/runtime/forge-build-and-worktree.md` — before any `forge` invocation and before any work under `.worktrees/*`
-  - `.harness/runtime/editing-conventions.md` — before editing any `.sol` (all scopes, incl. Code-Length Prechecks), writing tests or mocks, editing `docs/`, or editing a nested `src/AGENTS.md` / `script/AGENTS.md` / `test/AGENTS.md` (their regeneration rule lives there)
-  - Nested `src/AGENTS.md`, `script/AGENTS.md`, `test/AGENTS.md` — before editing a `.sol` file in that scope; read only that scope's rule file (the generated `.claude/rules/<scope>.md` is equivalent). ZCode and Codex launched from the repository root do **not** auto-load these; for those tools reading them is a mandatory manual step. Tools that auto-load (DSH/Claude Code/Pi via `.claude/rules/solidity-*.md`) need no manual step.
+Load only what the task needs, in order:
+1. `AGENTS.md`
+2. `.harness/policy.json`
+3. `.harness/runtime/main-session-contract.md`
+4. `docs/TRACEABILITY.md` (control-file/artifact locations)
+5. `docs/VERIFICATION.md` (verification profiles/verdicts)
+6. `script/harness/gate.sh` (only when policy/runtime/verification docs do not answer the question)
+
+Read on trigger:
+- `.harness/runtime/forge-build-and-worktree.md` — before any `forge` invocation or `.worktrees/*` work.
+- `.harness/runtime/editing-conventions.md` — before editing `.sol` (incl. Code-Length Prechecks), tests/mocks, `docs/`, or nested `src/AGENTS.md` / `script/AGENTS.md` / `test/AGENTS.md`.
+- Nested `src/AGENTS.md`, `script/AGENTS.md`, `test/AGENTS.md` — before editing `.sol` in that scope (equivalent to generated `.claude/rules/solidity-*.md`; read manually in ZCode/Codex).
 
 ## Truth Precedence
 
-Route by question domain rather than a linear ranking:
+Route by domain (`docs/ARCHITECTURE.md §2`):
+- **Task intent/scope**: explicit human instruction (never overrides safety, filesystem, policy, gate, or verification rules).
+- **Workflow/routing/blocking**: `.harness/policy.json` → `gate.sh` results → `AGENTS.md` + `.harness/runtime/main-session-contract.md`. Never guess over policy/gate evidence.
+- **Product should-be**: Product Truth (`docs/ARCHITECTURE.md §2`: `docs/spec/**` + listed root docs); normative, `File.sol::symbol` anchors validated by `check-spec-anchors.sh`.
+- **Actual behavior**: code, tests, gate evidence, deployment artifacts (Implementation Evidence).
 
-- Task intent/scope → explicit human instruction, which does not override safety, filesystem, policy, gate, or verification constraints.
-- Workflow/routing/verification/blocking → `.harness/policy.json` (machine truth: classification, routing, profiles, hard blocks) → `gate.sh` results → `AGENTS.md` + `.harness/runtime/main-session-contract.md`.
-- Product should-be → Product Truth layer (`docs/ARCHITECTURE.md §2`: `docs/spec/**` + listed root docs).
-- Actual behavior → current code, tests, gate evidence, deployment artifacts (Implementation Evidence).
+A spec/implementation semantic mismatch is a conformance failure (no automatic spec-wins/src-wins). Fail closed, record it in authorization-evidence/doc-round, and resolve only via `docs/ARCHITECTURE.md §2.3`.
 
-Do not override policy/gate evidence with guesses. Product Truth specs are normative, no inline evidence labels; `File.sol::symbol` refs are validated by `check-spec-anchors.sh`.
+## ADRs & Containment
 
-A spec/implementation semantic mismatch is a conformance failure. There is no automatic spec-wins/src-wins rule. On discovery, fail closed, record it in authorization-evidence/doc-round, and resolve only via the two legal exits (`docs/ARCHITECTURE.md §2.3`).
-
-The gate blocks only its machine-checkable subset (unexempted `missing`, `spec_ownership_missing`, `spec_baseline_growth`, `adr_broken`, `code_containment_broken`, etc.).
-Resolved anchors are citable facts; `stale` = baseline exemption, `missing` = unexempted gate-failing violation.
-Other docs are context only unless referenced above, in `docs/spec/README.md §2`'s canonical-home index, by policy, or by gate evidence; `docs/TRACEABILITY.md` lists control files/artifacts.
-
-## Architecture Decision Records (ADR)
-
-- `docs/adr/` is **tracked in Git** (`local_only: false`).
-- Write an ADR only when a decision is **hard to reverse**, involves a **real tradeoff** between reasonable alternatives, and would **burn a future reader** if unrecorded.
-- Do **not** write ADRs for harness surface patterns, hook configs, regex tweaks, wording fixes, bug fixes, or reversible refactors — put those in commit messages.
-- ADR format: see `docs/adr/README.md`.
-- **ADRs may reference code** (files, paths, contracts, scripts, symbols).
-- `script/harness/check-adr.sh` enforces only filename format, duplicate numbers, symlink safety, H1, required sections, and declared status.
-- `orchestration_rules.adr.required_paths` is empty by default; even if populated, `adr_required_missing` is a non-blocking warning, never a hard block.
-
-## Open-Source Code Containment (Hard Rule)
-
-- Solidity source is open source, read by external integrators who cannot open internal documents; containment is one-way — code must never reference ADR IDs/files or `docs/` paths, while Product Truth docs and ADRs may reference code.
-- Never reference ADR files or ADR IDs (`ADR-0001`, etc.) or any `docs/`
-  path in Solidity comments, NatSpec, inline comments, error or revert
-  strings, names, or tests.
-- Comments must be self-contained: state behavior, invariants, or rationale
-  in domain terms.
-- `script/harness/check-code-containment.sh` enforces this over
-  `orchestration_rules.code_containment.path_patterns` using its
-  `forbidden_patterns`;
-- every verify (including no-op) emits `code_containment_status`
-  (`pass`/`fail`) and `code_containment_broken` findings.
+- **ADRs**: Git-tracked in `docs/adr/` (`local_only: false`); write only when `docs/adr/README.md`'s 3-question test passes (`check-adr.sh`; `adr_required_missing` is advisory).
+- **Self-contained code comments**: Solidity (`src/`, `script/`, `test/`) is open source — state behavior, invariants, and rationale in domain terms only; never cite internal `docs/`, ADR IDs, or audit/review finding IDs in code, strings, names, or non-audit docs.
+- **Mechanical enforcement**: `check-code-containment.sh` and `check-repo-hygiene.sh` enforce containment, English-only Solidity, line-number-free docs, upgradeable-`src/` test inheritance, and runtime-doc registration.
 
 ## Main-Session Rules
 
-- main-orchestrator stays in the primary session and is never a project agent file.
-- Derive `change_class`, `surface_sensitivity`, `orchestration_profile`, `harness_writer_roles`, `code_writer_roles`, and `code_review_roles` from policy/gate evidence before delegating.
-- Low-risk small-change exception: the main session may directly make and self-review a change it judges low-risk — one that alters no runtime behavior, spec truth, policy/product semantics, fund flow, permissions, invariants, or reentrancy surface (e.g. view/pure functions, getters, constants, error-message text, NatSpec, comments, wording, typos, formatting) — without dispatching writer or reviewer agents, even if gate classifies it `prod-semantic` / `full-review` / `delegated`. Hard-excluded (still dispatch per gate profile): any change that does alter any of those concerns — including semantic or behavioral edits to contracts, `policy.json`, `gate.sh`, `.harness/runtime`, `docs/spec`, or `AGENTS.md`. The exception exempts only writer/reviewer dispatch, never gate verification, doc-round judgment, or the authorization-evidence protocol.
-- Current local task completion defaults to `gate:fast`. Use `full`, `ci`, release, or merge-equivalent verification only when explicitly requested or running in that context.
-- Current Solidity contracts are pre-deployment development artifacts unless a human explicitly says deployed compatibility must be preserved.
-- Review roles remain reviewer-only; do not place verifier inside review roles.
-- Project agent files (all agent trees listed in docs/TRACEABILITY.md) are execution files. They do not define policy or verdict rules.
-- Agent role-body contract text (from the `## Role` section onward) is replicated across every agent tree listed in docs/TRACEABILITY.md (currently three: `.claude/agents/`, `.codex/agents/`, `.zcode/agents/`); each tree is that tool's agent-definition directory (Claude Code, Codex, ZCode). Any role-body revision or new role file must land in all trees' same-named files within the same change; never scope a role-body fix or addition to a single tree.
-- Do not create a parallel control plane outside policy, gate, and project agent files.
-- Deleting untracked files from the current git working tree requires explicit human confirmation.
+- `main-orchestrator` stays in the primary session and is never a project agent file.
+- Derive `change_class`, `surface_sensitivity`, `orchestration_profile`, `harness_writer_roles`, `code_writer_roles`, and `code_review_roles` from `gate.sh --classify-only --planned-files` before delegating.
+- **Low-risk small-change exception**: main session may directly edit and self-review changes altering no runtime behavior, spec truth, policy/product semantics, fund flow, permissions, invariants, or reentrancy surface (e.g. view/pure getters, constants, error text, NatSpec, comments, typos, formatting) without writer/reviewer dispatch. Hard-excluded: semantic/behavioral edits to contracts, `policy.json`, `gate.sh`, `.harness/runtime`, `docs/spec`, or `AGENTS.md`. Never exempts gate verification, doc-round judgment, or authorization-evidence.
+- Default local verification is `gate:fast`; run `full`/`ci`/release only when requested or in that context.
+- Contracts are pre-deployment artifacts unless a human explicitly requires deployed compatibility.
+- Review roles are reviewer-only (never place `verifier` in review roles). Project agent files are execution files, not policy.
+- **3-tree role sync**: role bodies (`## Role` onward) are replicated identically across `.claude/agents/`, `.codex/agents/`, and `.zcode/agents/` in the same change (`check-agent-role-sync.sh`).
+- No parallel control plane outside policy, gate, and project agent files.
+- Deleting untracked working-tree files requires explicit human confirmation.
 
 ## Uncommitted Changes
 
-- Do not overwrite, delete, or revert uncommitted changes you did not create. If a required edit overlaps them, stop and report it.
-- Parallel-change ownership: when you notice a suspicious or out-of-scope change mid-task, do not assume it was made by a subagent you dispatched. First check whether a parallel session or another workflow is also editing the same file (compare file mtime, git status/diff, the active state of other agents and sessions, and review/batch documents). When ownership is uncertain, treat the change as someone else's uncommitted work: do not revert, restore, or rewrite it — stop and report. Before reverting any suspicious or out-of-scope change, confirm more than once that it is not a parallel-session change.
-
-## Context Scope
-
-- Use the minimum repository context needed to classify, route, edit, review, and verify the task.
-- Do not read Solidity code for harness/docs-only work unless a policy rule or requested change depends on Solidity surface classification.
-- Do not read `script/harness/gate.sh` when policy, runtime, or verification docs already answer the routing question.
-- If tool output is empty, partial, or suspicious, retry once with a different command before treating it as evidence.
-
-## Audit and Review Reference Containment
-
-- `docs/audits/**`, `docs/review/**`, external audit/review reports are fix-input only. Never write finding IDs (`F-007`/`L-001`/`M-03`/review numbers) or doc references into code or non-audit docs.
-- Prohibited sinks: Solidity comments/NatSpec, error/revert strings, names (contract/function/variable/event/error), test names/descriptions, scripts, and all non-audit docs (spec/README/ARCHITECTURE/GLOSSARY/TRACEABILITY etc.).
-- Fixes self-contained: state behavior/invariant/rationale, not provenance (`fix for F-007` / `per review comment 12` etc.). Traceability stays in audit docs or the driving task doc; inline refs only if human explicitly requests.
-
-## Product Documentation Reference Containment
-
-- Product docs (`docs/**` except `docs/audits/**` and `docs/review/**`) are internal. Never reference them from code — Solidity comments, NatSpec, error strings, inline comments.
-- Comments must be self-contained: state behavior, invariant, or rationale in domain terms, no `see docs/...` / `per docs/...`.
-- Applies to `src/**/*.sol` and `script/**/*.sol`; product docs may cross-reference each other.
-- `docs/superpowers/**`, where present, holds superpowers-workflow design drafts and plan artifacts. It is never product truth: untracked by Git (gitignored where configured), unmaintained, and may be stale or deleted at any time. Product docs must not reference it — no `docs/superpowers/**` path citations from product docs (`docs/**` except `docs/prompts/**`, `docs/audits/**`, `docs/review/**`) or `README.md`. Harness-control files may name it only to exclude it from a truth scope.
+- Never overwrite, delete, or revert uncommitted changes you did not create; if edits overlap, stop and report.
+- **Parallel-change ownership**: if an unexpected/out-of-scope change appears mid-task, check mtime, `git status`/`diff`, and parallel sessions before assuming subagent authorship. When ownership is uncertain, stop and report — never revert without confirming it is not parallel-session work.
 
 ## Harness Dispatch Procedure
 
-When `.harness/policy.json` exists and the task modifies repository files:
+Trigger whenever `.harness/policy.json` exists and repository files change (skip for read-only questions/exploration).
 
-1. **Classify before editing.** After the planned-file set is known and before the first edit, run `bash script/harness/gate.sh --classify-only --planned-files <path> [<path> ...]` with exact existing paths and intended-created paths. If the planned-file set is not knowable yet, inspect only enough context to identify candidate paths, then classify before editing. `--planned-files` is pre-edit routing only: it needs no diff evidence and conservatively classifies planned Solidity files as semantic. `--changed-files` is only for real changed-file verification after edits or in CI. Do not use stale mental classification.
-2. **Surface completeness.** Every file that will be modified or created must match a surface pattern in policy.json. Unknown paths are blocked until policy is updated.
-3. **Follow the emitted flow.** Use the `orchestration_profile`, writer roles, review roles, verifier requirement, and blockers emitted by policy and gate evidence. Detailed flow rules — prod-semantic sequence, product-doc round, spec-reviewer hook, authorization-evidence protocol, direct-review risk record, README attestation, retry routing — live in `.harness/runtime/main-session-contract.md`.
+1. **Classify pre-edit**: `bash script/harness/gate.sh --classify-only --planned-files <path>...` with exact existing and intended-created paths (`--changed-files` is post-edit only).
+2. **Surface completeness**: every touched path must match `.harness/policy.json`; unknown paths block until policy is updated.
+3. **Follow emitted flow**: route writers, reviewers, doc-round, `spec-reviewer`, authorization-evidence, risk/attestation records, and retries per `.harness/runtime/main-session-contract.md`.
 
 ## Verification Contract
 
-- gate.sh is the enforcement entrypoint.
-- Completion, readiness, or pass claims require fresh output from the selected matching gate profile.
-- For pre-edit routing, invoke `gate.sh --classify-only` with the exact planned-file set via `--planned-files`.
-- For local current-work verification, invoke `gate.sh` with the exact changed-file set via `--changed-files`. If any Solidity file is involved, also provide diff evidence via `CHANGE_CLASSIFIER_DIFF_FILE` or `GATE_DIFF_BASE`.
-- `fix:` changes that add or modify regression tests must attach a base-regression sensitivity record: run `bash script/harness/prove-regression-sensitivity.sh --base <ref>` and pass `PROVE_RED_RECORD=<path>` to `gate.sh`. `confirmed` is required; `not-a-regression` and `inconclusive` are not evidence. The record is keyed by `(base, inputs_sha256)`; any later edit to `src/`, `test/`, `script/`, `foundry.toml`, or `remappings.txt` makes it stale and gate rejects it. A missing record on a Solidity test change is a gate warning, not a hard block — the delivery rule still expects the record. The record proves only sensitivity; the reviewer's `Regression Test Oracle Review` checks expectation correctness.
-- `forge-lint` baseline drift caused by unchanged accepted findings must use `bash script/harness/forge-lint-baseline.sh rehash --write` after review; full re-snapshot requires explicit `regen --accept-new`.
-- See docs/VERIFICATION.md for profile meanings and command entrypoints.
-
-## When Not To Trigger Harness
-
-- User asks a question without requesting code changes
-- User requests exploration only
-- Task is purely conversational
-
-## Completion Loop
-
-Before final response, check:
-
-- the intended planned-file set is known, or the task is reported blocked
-- all requested files or items are handled, or marked blocked
-- every edited path was classified pre-edit, matches `.harness/policy.json`, and no edited path is outside the classified surface
-- writer, reviewer, and verifier routing followed policy and gate evidence
-- validation command and result are fresh
-- no edited code or doc introduces audit/review finding IDs or document references (containment rules above)
-- no edited code introduces product-doc references (`docs/**` in `src/**/*.sol`/`script/**/*.sol` comments or strings) or ADR IDs/filenames in open-source Solidity
-- final answer reports only completed work, validation, and blockers
+- `script/harness/gate.sh` is the enforcement entrypoint; pass/completion claims require fresh output from the matching profile (`docs/VERIFICATION.md`).
+- Post-edit verify uses `--changed-files <path>...`; Solidity edits require diff evidence via `GATE_DIFF_BASE` or `CHANGE_CLASSIFIER_DIFF_FILE`.
+- `fix:` changes adding/modifying regression tests should attach a `confirmed` sensitivity record (`bash script/harness/prove-regression-sensitivity.sh --base <ref>` → `PROVE_RED_RECORD=<path>`; stale records are rejected; missing record warns).
+- Shifted accepted `forge-lint` findings use `bash script/harness/forge-lint-baseline.sh rehash --write` after review; full re-snapshot requires `regen --accept-new`.
+- Keep context minimal (skip Solidity for harness/docs-only tasks; retry once on empty/partial tool output). Before finishing, confirm all edited paths stayed in classified surfaces, routing matched gate evidence, validation is fresh, and report only completed work, validation, and blockers.
 
 ## Escalation Boundaries
 
-Escalate instead of deciding locally when a change would alter product semantics, fund flow, permission semantics, security assumptions, upgrade behavior, or acceptance thresholds for residual risk.
+Escalate instead of deciding locally when a change alters product semantics, fund flow, permission semantics, security assumptions, upgrade behavior, or residual-risk acceptance thresholds.

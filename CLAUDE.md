@@ -2,10 +2,8 @@
 
 ## Agent vs Skill Dispatch (Claude Code only)
 
-Names under `.claude/agents/` — `spec-reviewer`, `security-reviewer`, `logic-reviewer`, `refinement-reviewer`, `verifier`, `process-implementer`, `solidity-implementer`, etc. — are **agents**. Dispatch them with the Agent tool (`subagent_type`), never with the Skill tool. Calling an agent via the Skill tool fails with `Unknown skill: <name>`.
+Names under `.claude/agents/` (`solidity-implementer`, `process-implementer`, `spec-reviewer`, `logic-reviewer`, `security-reviewer`, `refinement-reviewer`, `verifier`) are **agents** — dispatch them with the Agent tool (`subagent_type`), never with the Skill tool (`Skill` is for slash-command/plugin skills only).
 
-The Skill tool is only for registered skills (slash commands / plugin skills). If unsure whether a name is an agent or a skill, check `.claude/agents/` first.
+## Worktree Tooling (Claude Code only)
 
-## Worktree tooling (Claude Code only)
-
-This project keeps worktrees under `.worktrees/` (see .harness/runtime/forge-build-and-worktree.md "Worktree Dependency Rule"; `script/harness/prepare-worktree-libs.sh` only recognizes `.worktrees/*`). For tasks that edit repo files, do NOT use the Agent tool's `isolation: "worktree"` option or the `EnterWorktree` tool — both place the worktree under `.claude/worktrees/`, which `prepare-worktree-libs.sh` ignores, so the worktree lacks `lib/` and every `forge`/`gate.sh` run fails. When isolation is genuinely needed, create the worktree manually: `git worktree add .worktrees/<name>`.
+Keep worktrees under `.worktrees/` via `git worktree add .worktrees/<name>` (see `.harness/runtime/forge-build-and-worktree.md`). Do not use Agent `isolation: "worktree"` or `EnterWorktree`: both create worktrees under `.claude/worktrees/`, which `script/harness/prepare-worktree-libs.sh` ignores, breaking `lib/` setup for `forge` and `gate.sh`.

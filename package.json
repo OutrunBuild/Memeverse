@@ -9,12 +9,12 @@
   },
   "scripts": {
     "lint": "npx solhint --disc --noPoster -c solhint.config.js \"src/**/*.sol\" && npx solhint --disc --noPoster -c solhint-test.config.js \"test/**/*.sol\"",
-    "build": "forge build",
-    "test": "forge test",
+    "build": "bash script/harness/forge-serialize.sh build",
+    "test": "bash script/harness/forge-serialize.sh test",
     "gate:fast": "bash ./script/harness/gate.sh --profile fast",
     "gate:full": "bash ./script/harness/gate.sh --profile full",
     "gate:ci": "bash ./script/harness/gate.sh --profile ci",
-    "gas:report": "forge test --gas-report"
+    "gas:report": "bash script/harness/forge-serialize.sh test --gas-report"
   },
   "devDependencies": {
     "solhint": "^6.2.1"

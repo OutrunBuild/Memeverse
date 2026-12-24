@@ -100,11 +100,19 @@ const SOL_LINE_NUM_RE = /\b[A-Za-z0-9_]+\.sol:\d+\b/;
 
 const defaultRoot = process.env.REPO_HYGIENE_DEFAULT_ROOT || root;
 
-function isRepoRelativePolicyPath(value) {
-  if (typeof value !== 'string' || value.length === 0 || value.trim().length === 0) return false;
-  if (value.includes('\0') || value.includes('\\')) return false;
-  if (path.posix.isAbsolute(value) || /^[A-Za-z]:/.test(value)) return false;
-  return !value.split('/').includes('..');
+function normalizeRepoRelativePolicyPath(value) {
+  if (typeof value !== 'string' || value.length === 0 || value.trim().length === 0) return null;
+  if (value !== value.trim()) return null;
+  if (value.includes('\0') || value.includes('\\')) return null;
+  if (path.posix.isAbsolute(value) || /^[A-Za-z]:/.test(value)) return null;
+  let normalized = value;
+  while (normalized.startsWith('./')) {
+    normalized = normalized.slice(2);
+  }
+  if (normalized.length === 0) return null;
+  const segments = normalized.split('/');
+  if (segments.some((segment) => segment === '' || segment === '.' || segment === '..')) return null;
+  return normalized;
 }
 
 function loadProductTruthRootDocs() {
@@ -129,10 +137,11 @@ function loadProductTruthRootDocs() {
     if (typeof item !== 'string' || item.length === 0) {
       failConfig('orchestration_rules.spec_anchors.product_truth_root_docs entries must be non-empty strings');
     }
-    if (!isRepoRelativePolicyPath(item)) {
+    const normalized = normalizeRepoRelativePolicyPath(item);
+    if (!normalized) {
       failConfig('product_truth_root_docs entry must be a repository-relative path: ' + item);
     }
-    result.push(item);
+    result.push(normalized);
   }
   return result;
 }
@@ -214,17 +223,44 @@ function splitLines(text) {
 
 function* iterNonFencedLines(text) {
   const lines = splitLines(text);
-  let inFence = false;
-  for (let i = 0; i < lines.length; i += 1) {
-    const trimmed = lines[i].trim();
-    if (trimmed.startsWith('```') || trimmed.startsWith('~~~')) {
-      inFence = !inFence;
+  let i = 0;
+  while (i < lines.length) {
+    const opener = parseFenceOpener(lines[i]);
+    if (!opener) {
+      yield { line: i + 1, text: lines[i] };
+      i += 1;
       continue;
     }
-    if (!inFence) {
-      yield { line: i + 1, text: lines[i] };
+    let closeIndex = -1;
+    for (let j = i + 1; j < lines.length; j += 1) {
+      if (isFenceCloser(lines[j], opener)) {
+        closeIndex = j;
+        break;
+      }
     }
+    if (closeIndex === -1) {
+      yield { line: i + 1, text: lines[i] };
+      i += 1;
+      continue;
+    }
+    i = closeIndex + 1;
   }
+}
+
+function parseFenceOpener(line) {
+  const match = /^( {0,3})(`{3,}|~{3,})(.*)$/.exec(line);
+  if (!match) return null;
+  const fence = match[2];
+  const char = fence[0];
+  const info = match[3];
+  if (char === '`' && info.includes('`')) return null;
+  return { char, length: fence.length };
+}
+
+function isFenceCloser(line, opener) {
+  const match = /^( {0,3})(`+|~+)[ \t]*$/.exec(line);
+  if (!match) return false;
+  return match[2][0] === opener.char && match[2].length >= opener.length;
 }
 
 // Strip // and /* ... */ comments and string literal bodies while preserving
@@ -302,19 +338,102 @@ function lineNumberAt(text, index) {
   return line;
 }
 
-function parseSolidityContracts(text) {
-  const stripped = stripSolidityCommentsAndStrings(text);
-  const aliasMap = new Map();
-  const importRe = /\bimport\s*\{([^}]*)\}\s*from\b/g;
-  let importMatch;
-  while ((importMatch = importRe.exec(stripped)) !== null) {
-    for (const specifier of importMatch[1].split(',')) {
-      const aliasMatch = /\b([A-Za-z_]\w*)\s+as\s+([A-Za-z_]\w*)\b/.exec(specifier);
-      if (aliasMatch) {
-        aliasMap.set(aliasMatch[2], aliasMatch[1]);
+function stripSolidityCommentsKeepStrings(text) {
+  const normalized = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+  const out = [];
+  const len = normalized.length;
+  let i = 0;
+  while (i < len) {
+    const ch = normalized[i];
+    const next = i + 1 < len ? normalized[i + 1] : '';
+    if (ch === '/' && next === '/') {
+      out.push('  ');
+      i += 2;
+      while (i < len && normalized[i] !== '\n') {
+        out.push(' ');
+        i += 1;
       }
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      out.push('  ');
+      i += 2;
+      while (i < len) {
+        if (normalized[i] === '*' && i + 1 < len && normalized[i + 1] === '/') {
+          out.push('  ');
+          i += 2;
+          break;
+        }
+        out.push(normalized[i] === '\n' ? '\n' : ' ');
+        i += 1;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      const quote = ch;
+      out.push(ch);
+      i += 1;
+      while (i < len) {
+        const sc = normalized[i];
+        out.push(sc);
+        if (sc === '\\' && i + 1 < len) {
+          out.push(normalized[i + 1]);
+          i += 2;
+          continue;
+        }
+        i += 1;
+        if (sc === quote) break;
+      }
+      continue;
+    }
+    out.push(ch);
+    i += 1;
+  }
+  return out.join('');
+}
+
+function parseSolidityImports(text) {
+  const symbols = new Map();
+  const namespaces = new Map();
+  const plain = [];
+  const addSymbol = (localName, originalName, importPath) => {
+    if (!symbols.has(localName)) symbols.set(localName, []);
+    symbols.get(localName).push({ path: importPath, originalName });
+  };
+  const addNamespace = (ns, importPath) => {
+    if (!namespaces.has(ns)) namespaces.set(ns, []);
+    namespaces.get(ns).push(importPath);
+  };
+  let match;
+  const symbolImportRe = /\bimport\s*\{([^}]*)\}\s*from\s*(['"])([^'"]*)\2/g;
+  while ((match = symbolImportRe.exec(text)) !== null) {
+    const importPath = match[3];
+    for (const part of match[1].split(',')) {
+      const spec = part.trim();
+      if (!spec) continue;
+      const specMatch = /^([A-Za-z_]\w*)(?:\s+as\s+([A-Za-z_]\w*))?$/.exec(spec);
+      if (!specMatch) continue;
+      addSymbol(specMatch[2] || specMatch[1], specMatch[1], importPath);
     }
   }
+  const namespaceImportRe = /\bimport\s*\*\s*as\s+([A-Za-z_]\w*)\s+from\s*(['"])([^'"]*)\2/g;
+  while ((match = namespaceImportRe.exec(text)) !== null) {
+    addNamespace(match[1], match[3]);
+  }
+  const plainAsImportRe = /\bimport\s*(['"])([^'"]*)\1\s+as\s+([A-Za-z_]\w*)\s*;/g;
+  while ((match = plainAsImportRe.exec(text)) !== null) {
+    addNamespace(match[3], match[2]);
+  }
+  const plainImportRe = /\bimport\s*(['"])([^'"]*)\1\s*;/g;
+  while ((match = plainImportRe.exec(text)) !== null) {
+    plain.push(match[2]);
+  }
+  return { symbols, namespaces, plain };
+}
+
+function parseSolidityFile(text) {
+  const imports = parseSolidityImports(stripSolidityCommentsKeepStrings(text));
+  const stripped = stripSolidityCommentsAndStrings(text);
   const contracts = [];
   const contractRe = /\b(?:(abstract)\s+)?contract\s+(\w+)\b([^{;]*)\{/g;
   let match;
@@ -338,10 +457,9 @@ function parseSolidityContracts(text) {
       for (const rawPart of baseList.split(',')) {
         const trimmed = rawPart.trim();
         if (!trimmed) continue;
-        const idMatch = /^(?:[A-Za-z_]\w*\.)*([A-Za-z_]\w*)$/.exec(trimmed);
+        const idMatch = /^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*$/.exec(trimmed);
         if (idMatch) {
-          const baseName = idMatch[1];
-          bases.push(aliasMap.get(baseName) || baseName);
+          bases.push(trimmed);
         }
       }
     }
@@ -349,7 +467,7 @@ function parseSolidityContracts(text) {
     contracts.push({ name, isAbstract, bases, line });
   }
 
-  return contracts;
+  return { contracts, imports };
 }
 
 function isUpgradeableName(name) {
@@ -439,6 +557,9 @@ const sortedRels = Array.from(collectedFiles.keys()).sort(compareStrings);
 const violations = [];
 const srcContracts = [];
 const testContractsByFile = [];
+const contractsByFile = new Map();
+const fileImports = new Map();
+const globalNameFiles = new Map();
 let checkedFilesCount = 0;
 
 for (const rel of sortedRels) {
@@ -471,14 +592,23 @@ for (const rel of sortedRels) {
       }
     }
 
-    if (rel.startsWith('src/')) {
-      for (const contract of parseSolidityContracts(text)) {
-        srcContracts.push({ ...contract, file: rel });
+    if (rel.startsWith('src/') || rel.startsWith('test/')) {
+      const parsed = parseSolidityFile(text);
+      const contractMap = new Map();
+      for (const contract of parsed.contracts) {
+        contractMap.set(contract.name, contract);
+        if (!globalNameFiles.has(contract.name)) {
+          globalNameFiles.set(contract.name, new Set());
+        }
+        globalNameFiles.get(contract.name).add(rel);
+        if (rel.startsWith('src/')) {
+          srcContracts.push({ ...contract, file: rel });
+        }
       }
-    } else if (rel.startsWith('test/')) {
-      const parsed = parseSolidityContracts(text);
-      if (parsed.length > 0) {
-        testContractsByFile.push({ file: rel, contracts: parsed });
+      contractsByFile.set(rel, contractMap);
+      fileImports.set(rel, parsed.imports);
+      if (rel.startsWith('test/') && parsed.contracts.length > 0) {
+        testContractsByFile.push({ file: rel, contracts: parsed.contracts });
       }
     }
     continue;
@@ -525,16 +655,93 @@ for (const rel of sortedRels) {
   }
 }
 
+function resolveImportFiles(fromFile, importPath) {
+  const normalizedImport = importPath.replace(/\\/g, '/');
+  const candidates = [];
+  const tryAdd = (rel) => {
+    const normalized = path.posix.normalize(rel).replace(/^\.\//, '');
+    if (contractsByFile.has(normalized) && !candidates.includes(normalized)) {
+      candidates.push(normalized);
+    }
+  };
+  if (normalizedImport.startsWith('.')) {
+    tryAdd(path.posix.join(path.posix.dirname(fromFile), normalizedImport));
+  } else {
+    tryAdd(normalizedImport);
+  }
+  return candidates;
+}
+
+function dedupeContractRefs(refs) {
+  const seen = new Set();
+  const out = [];
+  for (const ref of refs) {
+    const key = ref.file + '::' + ref.name;
+    if (!seen.has(key)) {
+      seen.add(key);
+      out.push(ref);
+    }
+  }
+  return out;
+}
+
+function resolveBaseCandidates(file, rawBase) {
+  const imports = fileImports.get(file) || { symbols: new Map(), namespaces: new Map(), plain: [] };
+  if (rawBase.includes('.')) {
+    const parts = rawBase.split('.');
+    const name = parts[parts.length - 1];
+    const qualifier = parts.slice(0, -1).join('.');
+    const paths = imports.namespaces.get(qualifier) || [];
+    const refs = [];
+    for (const importPath of paths) {
+      for (const importedFile of resolveImportFiles(file, importPath)) {
+        if (contractsByFile.get(importedFile)?.has(name)) {
+          refs.push({ file: importedFile, name });
+        }
+      }
+    }
+    const unique = dedupeContractRefs(refs);
+    return unique.length === 1 ? unique : [];
+  }
+  const localMap = contractsByFile.get(file);
+  if (localMap && localMap.has(rawBase)) {
+    return [{ file, name: rawBase }];
+  }
+  const symbolEntries = imports.symbols.get(rawBase) || [];
+  if (symbolEntries.length > 0) {
+    const refs = [];
+    for (const entry of symbolEntries) {
+      for (const importedFile of resolveImportFiles(file, entry.path)) {
+        if (contractsByFile.get(importedFile)?.has(entry.originalName)) {
+          refs.push({ file: importedFile, name: entry.originalName });
+        }
+      }
+    }
+    const unique = dedupeContractRefs(refs);
+    return unique.length === 1 ? unique : [];
+  }
+  const plainRefs = [];
+  for (const importPath of imports.plain) {
+    for (const importedFile of resolveImportFiles(file, importPath)) {
+      if (contractsByFile.get(importedFile)?.has(rawBase)) {
+        plainRefs.push({ file: importedFile, name: rawBase });
+      }
+    }
+  }
+  if (imports.plain.length > 0) {
+    const unique = dedupeContractRefs(plainRefs);
+    return unique.length === 1 ? unique : [];
+  }
+  const globalFiles = [...(globalNameFiles.get(rawBase) || new Set())];
+  const globalRefs = dedupeContractRefs(globalFiles.map((f) => ({ file: f, name: rawBase })));
+  return globalRefs.length === 1 ? globalRefs : [];
+}
+
 // Rule 5: transitive upgradeability across src/**/*.sol
-const upgradeableNames = new Set();
+const upgradeableKeys = new Set();
 for (const contract of srcContracts) {
   if (isUpgradeableName(contract.name)) {
-    upgradeableNames.add(contract.name);
-  }
-  for (const base of contract.bases) {
-    if (isUpgradeableName(base)) {
-      upgradeableNames.add(base);
-    }
+    upgradeableKeys.add(contract.file + '::' + contract.name);
   }
 }
 
@@ -542,67 +749,82 @@ let changed = true;
 while (changed) {
   changed = false;
   for (const contract of srcContracts) {
-    if (!upgradeableNames.has(contract.name) && contract.bases.some((b) => upgradeableNames.has(b))) {
-      upgradeableNames.add(contract.name);
+    const key = contract.file + '::' + contract.name;
+    if (upgradeableKeys.has(key)) continue;
+    let isUpgradeable = false;
+    for (const rawBase of contract.bases) {
+      const simpleBase = rawBase.split('.').pop();
+      if (isUpgradeableName(simpleBase)) {
+        isUpgradeable = true;
+        break;
+      }
+      for (const candidate of resolveBaseCandidates(contract.file, rawBase)) {
+        if (upgradeableKeys.has(candidate.file + '::' + candidate.name)) {
+          isUpgradeable = true;
+          break;
+        }
+      }
+      if (isUpgradeable) break;
+    }
+    if (isUpgradeable) {
+      upgradeableKeys.add(key);
       changed = true;
     }
   }
 }
 
-const concreteUpgradeable = new Set();
-const abstractUpgradeable = new Set();
+const concreteUpgradeableKeys = new Set();
+const abstractUpgradeableKeys = new Set();
 for (const contract of srcContracts) {
-  if (!upgradeableNames.has(contract.name)) continue;
+  const key = contract.file + '::' + contract.name;
+  if (!upgradeableKeys.has(key)) continue;
   if (contract.isAbstract) {
-    abstractUpgradeable.add(contract.name);
+    abstractUpgradeableKeys.add(key);
   } else {
-    concreteUpgradeable.add(contract.name);
+    concreteUpgradeableKeys.add(key);
   }
 }
 
-const localContractBases = new Map();
-function registerContractBases(contract) {
-  if (!localContractBases.has(contract.name)) {
-    localContractBases.set(contract.name, new Set());
+function collectUpgradeableAncestors(file, contract) {
+  const concrete = new Set();
+  const abstract = new Set();
+  const visited = new Set();
+  const stack = [];
+  for (const rawBase of contract.bases) {
+    for (const candidate of resolveBaseCandidates(file, rawBase)) {
+      stack.push(candidate);
+    }
   }
-  const bases = localContractBases.get(contract.name);
-  for (const base of contract.bases) {
-    bases.add(base);
-  }
-}
-for (const contract of srcContracts) {
-  registerContractBases(contract);
-}
-for (const entry of testContractsByFile) {
-  for (const contract of entry.contracts) {
-    registerContractBases(contract);
-  }
-}
-
-function collectTransitiveAncestors(baseNames) {
-  const ancestors = new Set();
-  const stack = [...baseNames];
   while (stack.length > 0) {
-    const current = stack.pop();
-    if (ancestors.has(current)) continue;
-    ancestors.add(current);
-    const bases = localContractBases.get(current);
-    if (!bases) continue;
-    for (const base of bases) {
-      if (!ancestors.has(base)) {
-        stack.push(base);
+    const candidate = stack.pop();
+    const key = candidate.file + '::' + candidate.name;
+    if (visited.has(key)) continue;
+    visited.add(key);
+    if (concreteUpgradeableKeys.has(key)) {
+      concrete.add(candidate.name);
+    } else if (abstractUpgradeableKeys.has(key)) {
+      abstract.add(candidate.name);
+    }
+    const contractMap = contractsByFile.get(candidate.file);
+    const record = contractMap ? contractMap.get(candidate.name) : null;
+    if (!record) continue;
+    for (const rawBase of record.bases) {
+      for (const parent of resolveBaseCandidates(candidate.file, rawBase)) {
+        if (!visited.has(parent.file + '::' + parent.name)) {
+          stack.push(parent);
+        }
       }
     }
   }
-  return ancestors;
+  return { concrete, abstract };
 }
 
 for (const entry of testContractsByFile) {
   const inTestMocks = entry.file.startsWith('test/mocks/');
   for (const contract of entry.contracts) {
-    const ancestors = collectTransitiveAncestors(contract.bases);
-    const concreteHits = [...ancestors].filter((base) => concreteUpgradeable.has(base)).sort(compareStrings);
-    const abstractHits = [...ancestors].filter((base) => abstractUpgradeable.has(base)).sort(compareStrings);
+    const ancestors = collectUpgradeableAncestors(entry.file, contract);
+    const concreteHits = [...ancestors.concrete].sort(compareStrings);
+    const abstractHits = [...ancestors.abstract].sort(compareStrings);
     if (concreteHits.length > 0) {
       violations.push({
         rule: 'test_no_upgradeable_src_inheritance',

@@ -3259,6 +3259,110 @@ EOF
     [ "$status" -eq 1 ]
     jq -e '.ok == false and ([.violations[] | select(.rule == "doc_no_audit_refs" and .file == "PRODUCT.md")] | length) == 1' \
         "$hygiene_tmp/case-policy-doc.json" >/dev/null
+
+    # 3n. CommonMark fences: nested/4-backtick, tilde, and non-closing fence-like lines are respected.
+    local case_fenced_cm="$hygiene_tmp/case-fenced-cm"
+    cp -R "$clean_root" "$case_fenced_cm"
+    cat >>"$case_fenced_cm/docs/spec/foo.md" <<'EOF'
+````markdown
+```
+F-007 docs/review/x.md Bar.sol:42 docs/superpowers/p.md
+```
+````
+~~~text
+```
+F-008 docs/review/y.md Bar.sol:43 docs/superpowers/q.md
+```
+~~~
+```text
+inside F-009 docs/superpowers/r.md
+```text
+still inside F-010
+```
+EOF
+    set +e
+    bash "$repo_root/script/harness/check-repo-hygiene.sh" --root "$case_fenced_cm" --json >"$hygiene_tmp/case-fenced-cm.json"
+    status=$?
+    set -e
+    [ "$status" -eq 0 ]
+    jq -e '.ok == true and .violations == []' "$hygiene_tmp/case-fenced-cm.json" >/dev/null
+
+    # 3o. A four-space-indented fence-like line is not a fence and does not hide following content.
+    local case_fenced_indent="$hygiene_tmp/case-fenced-indent"
+    cp -R "$clean_root" "$case_fenced_indent"
+    printf '    ```text\nF-011\n' >>"$case_fenced_indent/docs/spec/foo.md"
+    set +e
+    bash "$repo_root/script/harness/check-repo-hygiene.sh" --root "$case_fenced_indent" --json >"$hygiene_tmp/case-fenced-indent.json"
+    status=$?
+    set -e
+    [ "$status" -eq 1 ]
+    jq -e '.ok == false and ([.violations[] | select(.rule == "doc_no_audit_refs" and .file == "docs/spec/foo.md")] | length) == 1' \
+        "$hygiene_tmp/case-fenced-indent.json" >/dev/null
+
+    # 3p. An unclosed fence cannot hide the rest of the document.
+    local case_fenced_unclosed="$hygiene_tmp/case-fenced-unclosed"
+    cp -R "$clean_root" "$case_fenced_unclosed"
+    printf '```text\nF-012\n' >>"$case_fenced_unclosed/docs/spec/foo.md"
+    set +e
+    bash "$repo_root/script/harness/check-repo-hygiene.sh" --root "$case_fenced_unclosed" --json >"$hygiene_tmp/case-fenced-unclosed.json"
+    status=$?
+    set -e
+    [ "$status" -eq 1 ]
+    jq -e '.ok == false and ([.violations[] | select(.rule == "doc_no_audit_refs" and .file == "docs/spec/foo.md")] | length) == 1' \
+        "$hygiene_tmp/case-fenced-unclosed.json" >/dev/null
+
+    # 3q. Duplicate contract names resolve per file/import context instead of merging chains.
+    local case_dup="$hygiene_tmp/case-dup"
+    cp -R "$clean_root" "$case_dup"
+    cat >"$case_dup/test/mocks/RealHarness.sol" <<'EOF'
+import {AbstractUpgradeableBase} from "../../src/AbstractUpgradeableBase.sol";
+
+contract DuplicateHarness is AbstractUpgradeableBase {}
+EOF
+    cat >"$case_dup/test/mocks/PlainHarness.sol" <<'EOF'
+contract DuplicateHarness {}
+EOF
+    cat >"$case_dup/test/BadDuplicate.t.sol" <<'EOF'
+import {DuplicateHarness} from "./mocks/RealHarness.sol";
+
+contract BadDuplicateTest is DuplicateHarness {}
+EOF
+    cat >"$case_dup/test/CleanDuplicate.t.sol" <<'EOF'
+import {DuplicateHarness} from "./mocks/PlainHarness.sol";
+
+contract CleanDuplicateTest is DuplicateHarness {}
+EOF
+    cat >"$case_dup/test/AmbiguousDuplicate.t.sol" <<'EOF'
+contract AmbiguousDuplicateTest is DuplicateHarness {}
+EOF
+    set +e
+    bash "$repo_root/script/harness/check-repo-hygiene.sh" --root "$case_dup" --json >"$hygiene_tmp/case-dup.json"
+    status=$?
+    set -e
+    [ "$status" -eq 1 ]
+    jq -e '
+      .ok == false and
+      ([.violations[] | select(.rule == "test_no_upgradeable_src_inheritance")] | length) == 1 and
+      ([.violations[] | select(.file == "test/BadDuplicate.t.sol" and .rule == "test_no_upgradeable_src_inheritance")] | length) == 1 and
+      ([.violations[] | select(.file == "test/CleanDuplicate.t.sol")] | length) == 0 and
+      ([.violations[] | select(.file == "test/AmbiguousDuplicate.t.sol")] | length) == 0
+    ' "$hygiene_tmp/case-dup.json" >/dev/null
+
+    # 3r. Leading ./ in policy product truth root docs is normalized before matching.
+    local case_policy_prefix="$hygiene_tmp/case-policy-prefix"
+    cp -R "$clean_root" "$case_policy_prefix"
+    mkdir -p "$case_policy_prefix/.harness"
+    cat >"$case_policy_prefix/.harness/policy.json" <<'EOF'
+{"orchestration_rules": {"spec_anchors": {"product_truth_root_docs": ["./docs/spec/foo.md", "./PRODUCT.md"]}}}
+EOF
+    printf 'Finding F-013 applies here.\n' >"$case_policy_prefix/PRODUCT.md"
+    set +e
+    bash "$repo_root/script/harness/check-repo-hygiene.sh" --root "$case_policy_prefix" --json >"$hygiene_tmp/case-policy-prefix.json"
+    status=$?
+    set -e
+    [ "$status" -eq 1 ]
+    jq -e '.ok == false and ([.violations[] | select(.rule == "doc_no_audit_refs" and .file == "PRODUCT.md")] | length) == 1' \
+        "$hygiene_tmp/case-policy-prefix.json" >/dev/null
 }
 
 assert_repo_hygiene_checker

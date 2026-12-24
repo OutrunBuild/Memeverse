@@ -1413,11 +1413,12 @@ from pathlib import Path
 import shutil
 import sys
 
-root = Path.cwd()
+root = Path.cwd().resolve()
 source = Path(sys.argv[1])
 try:
+    entry_parent = Path(os.path.abspath(source)).parent.resolve(strict=True)
     target = source.resolve(strict=True)
-    if root in Path(os.path.abspath(source)).parents or root in target.parents or not target.is_file():
+    if root == entry_parent or root in entry_parent.parents or root in target.parents or not target.is_file():
         sys.exit(1)
     shutil.copyfile(target, sys.argv[2])
 except (OSError, RuntimeError):

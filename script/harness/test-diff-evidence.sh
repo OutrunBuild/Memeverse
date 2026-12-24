@@ -19,6 +19,7 @@ git diff --cached >"$patch"
 cp "$patch" inside.diff
 ln -s "$PWD/inside.diff" "$fixture/link"
 ln -s "$patch" inside-link
+ln -s "$PWD" "$fixture/repo-link"
 
 classify() {
     CHANGE_CLASSIFIER_DIFF_FILE="$1" bash script/harness/gate.sh --classify-only "${@:2}" >"$fixture/record"
@@ -30,7 +31,7 @@ fi
 grep -Fq 'unknown argument: fast' "$fixture/error"
 classify "$patch" --profile fast --changed-files "$file"
 jq -e '.profile == "fast" and .final_verdict == "classified"' "$fixture/record" >/dev/null
-for invalid in inside.diff "$PWD/inside.diff" "$fixture/link" inside-link; do
+for invalid in inside.diff "$PWD/inside.diff" "$fixture/link" inside-link "$fixture/repo-link/inside-link"; do
     if classify "$invalid" --changed-files "$file"; then
         echo "Gate accepted in-repository evidence: $invalid" >&2
         exit 1

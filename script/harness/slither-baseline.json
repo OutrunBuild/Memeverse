@@ -1922,15 +1922,6 @@
       "key": "unused-return|src/swap/MemeverseUniswapHookLens.sol|MemeverseUniswapHookLens._quoteSwap(IMemeverseUniswapHook,PoolKey,SwapParams,address,address) ignores return value by (preSqrtPriceX96,None,None,None) = poolManager.getSlot0(poolId)"
     },
     {
-      "id": "6028a8e5d65a2cbf7781dab241798a20e1a32a0f4a208118e836447cc79a2a45",
-      "check": "unused-return",
-      "impact": "Medium",
-      "confidence": "Medium",
-      "location": "src/swap/MemeverseUniswapHookLens.sol#L69-L186",
-      "summary": "MemeverseUniswapHookLens._quoteSwap(IMemeverseUniswapHook,PoolKey,SwapParams,address,address) ignores return value by OrdinarySwapMath.seedUndiscountedExactOutLpFee(settlementPlan,liquidity,preSqrtPriceX96,params.zeroForOne,feeSplit.lpFeeBps)",
-      "key": "unused-return|src/swap/MemeverseUniswapHookLens.sol|MemeverseUniswapHookLens._quoteSwap(IMemeverseUniswapHook,PoolKey,SwapParams,address,address) ignores return value by OrdinarySwapMath.seedUndiscountedExactOutLpFee(settlementPlan,liquidity,preSqrtPriceX96,params.zeroForOne,feeSplit.lpFeeBps)"
-    },
-    {
       "id": "a24de4b597d2a9f4f0b8a5a90f492e8e15e265d7830dea5b62e1fe4e3762a0de",
       "check": "unused-return",
       "impact": "Medium",
@@ -1994,13 +1985,13 @@
       "key": "unused-return|src/swap/SwapFacet.sol|SwapFacet._afterSwapLifecycleLogic(PoolId,PoolKey,SwapParams,BalanceDelta,bytes) ignores return value by (postSqrtPriceX96,None,None,None) = poolManager.getSlot0(poolId)"
     },
     {
-      "id": "8c92009a5e74116fa1b09bbd30b1b75e8d1a8fbb894a67df468ca946429898f9",
+      "id": "e61694e6711cf8e88c837fc715a0e64ea0b65655866d1dc38babacf45477ce7c",
       "check": "unused-return",
       "impact": "Medium",
       "confidence": "Medium",
-      "location": "src/swap/SwapFacet.sol#L87-L171",
-      "summary": "SwapFacet.beforeSwapLogic(address,PoolKey,SwapParams,bytes) ignores return value by (preSqrtPriceX96,None,None,None) = poolManager.getSlot0(poolId)",
-      "key": "unused-return|src/swap/SwapFacet.sol|SwapFacet.beforeSwapLogic(address,PoolKey,SwapParams,bytes) ignores return value by (preSqrtPriceX96,None,None,None) = poolManager.getSlot0(poolId)"
+      "location": "src/swap/SwapFacet.sol#L95-L250",
+      "summary": "SwapFacet.beforeSwapLogic(address,PoolKey,SwapParams,bytes) ignores return value by (preSqrtPriceX96,preTick,None,None) = poolManager.getSlot0(poolId)",
+      "key": "unused-return|src/swap/SwapFacet.sol|SwapFacet.beforeSwapLogic(address,PoolKey,SwapParams,bytes) ignores return value by (preSqrtPriceX96,preTick,None,None) = poolManager.getSlot0(poolId)"
     },
     {
       "id": "6ea8f2dd1b73ea7f318fddd8307e50a07c84ff442b0490645afa6348516d16b1",

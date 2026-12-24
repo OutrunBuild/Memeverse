@@ -4,9 +4,11 @@ pragma solidity ^0.8.35;
 import {FullMath} from "@uniswap/v4-core/src/libraries/FullMath.sol";
 import {SqrtPriceMath} from "@uniswap/v4-core/src/libraries/SqrtPriceMath.sol";
 import {SwapMath} from "@uniswap/v4-core/src/libraries/SwapMath.sol";
+import {TickBitmap} from "@uniswap/v4-core/src/libraries/TickBitmap.sol";
 import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
 
 import {FeeMath} from "./FeeMath.sol";
+import {LiquidityQuote} from "./LiquidityQuote.sol";
 import {MemeversePoolKeyLib} from "./MemeversePoolKeyLib.sol";
 
 /// @title OrdinarySwapMath
@@ -46,6 +48,11 @@ library OrdinarySwapMath {
         uint160 postSqrtPriceX96;
     }
 
+    struct PriceStop {
+        uint160 effectiveSqrtPriceStopX96;
+        bool stopsAtFullRangeEndpoint;
+    }
+
     struct CapacityResult {
         uint256 inputCapacity;
         uint256 outputCapacity;
@@ -73,6 +80,8 @@ library OrdinarySwapMath {
     error AmountNotRepresentable();
     error FinalTargetNotMet();
     error DiscountExceedsProtocolFee();
+
+    uint256 private constant MAX_INT256 = (uint256(1) << 255) - 1;
 
     function deriveFeeSplit(uint256 totalFeeBps) internal pure returns (FeeSplit memory feeSplit) {
         if (totalFeeBps > FeeMath.BPS_BASE) revert InvalidFeeBps();
@@ -226,6 +235,39 @@ library OrdinarySwapMath {
         if (!valid) revert InvalidRawSqrtPriceLimit();
     }
 
+    /// @notice Validates liquidity, pre-swap price, and raw price limit, clamping the limit into the
+    ///         full-range position's endpoints `[MIN_SQRT_PRICE_X96, MAX_SQRT_PRICE_X96]`.
+    function resolvePriceStop(uint128 activeLiquidity, uint160 preSqrtPriceX96, bool zeroForOne, uint160 rawLimitX96)
+        internal
+        pure
+        returns (PriceStop memory priceStop)
+    {
+        if (activeLiquidity == 0) revert InvalidActiveLiquidity();
+
+        if (preSqrtPriceX96 < LiquidityQuote.MIN_SQRT_PRICE_X96 || preSqrtPriceX96 >= LiquidityQuote.MAX_SQRT_PRICE_X96)
+        {
+            revert InvalidPreSqrtPrice();
+        }
+        validateRawSqrtPriceLimit(zeroForOne, rawLimitX96, preSqrtPriceX96);
+
+        if (zeroForOne) {
+            priceStop.effectiveSqrtPriceStopX96 =
+                rawLimitX96 > LiquidityQuote.MIN_SQRT_PRICE_X96 ? rawLimitX96 : LiquidityQuote.MIN_SQRT_PRICE_X96;
+            priceStop.stopsAtFullRangeEndpoint =
+                priceStop.effectiveSqrtPriceStopX96 == LiquidityQuote.MIN_SQRT_PRICE_X96;
+            return priceStop;
+        }
+
+        priceStop.effectiveSqrtPriceStopX96 =
+            rawLimitX96 < LiquidityQuote.MAX_SQRT_PRICE_X96 ? rawLimitX96 : LiquidityQuote.MAX_SQRT_PRICE_X96;
+        priceStop.stopsAtFullRangeEndpoint = priceStop.effectiveSqrtPriceStopX96 == LiquidityQuote.MAX_SQRT_PRICE_X96;
+    }
+
+    /// @notice Limit-independent single-step price-impact estimator shared by `DynamicFeeFacet.prepareSwapFee`
+    ///         and `DynamicFeeFacet.quote` solely to select the dynamic fee rate.
+    /// @dev Intentionally runs a single step toward the full-range endpoint without consulting a trader price
+    ///      limit so dynamic-fee selection never depends on `sqrtPriceLimitX96` and stays identical between
+    ///      execution and preview. Final settlement and quote curves never reuse this result.
     function calculateOriginalRequestCurve(
         uint128 activeLiquidity,
         uint160 preSqrtPriceX96,
@@ -237,7 +279,7 @@ library OrdinarySwapMath {
             return curveResult;
         }
 
-        uint160 endpoint = zeroForOne ? _fullRangeLowerSqrtPriceX96() : _fullRangeUpperSqrtPriceX96();
+        uint160 endpoint = zeroForOne ? LiquidityQuote.MIN_SQRT_PRICE_X96 : LiquidityQuote.MAX_SQRT_PRICE_X96;
         (curveResult.postSqrtPriceX96, curveResult.coreInput, curveResult.coreGrossOutput,) =
             SwapMath.computeSwapStep(preSqrtPriceX96, endpoint, activeLiquidity, amountSpecified, 0);
         if (amountSpecified > 0 && curveResult.coreGrossOutput != uint256(amountSpecified)) {
@@ -245,125 +287,171 @@ library OrdinarySwapMath {
         }
     }
 
-    /// @notice Core input an exact-output swap needs to deliver `undiscountedCoreOutputTarget`, read off the
-    ///         v4 curve from the pre-swap price by replaying one curve step.
-    /// @dev This is the core input of the same exact-output request without a referral discount. A swap whose
-    ///      fee is on the output and that carries a discount moves a smaller target, yet its LP fee has to
-    ///      equal the undiscounted one, so that fee is derived from this input (`inputLpFee`) and never from
-    ///      the core input the pool actually moved.
-    ///      The step targets the pool's full-range endpoint on purpose. A trader price limit must not be the
-    ///      target: it only bounds where the price may stop, while the input of a fully filled target does not
-    ///      depend on it.
-    ///      Known limit, shared with the quote curve functions of this library: the replay is a single step.
-    ///      The pool core steps once per tick-bitmap word (256 x tickSpacing ticks) and rounds the price at
-    ///      the end of every step, so when the price path of the target crosses a word edge the core runs two
-    ///      or more steps and its input for that target differs from this one by rounding dust. The LP fee
-    ///      derived here inherits that difference, so it can be a few wei off the fee the core's own input
-    ///      would give. Away from a word edge both agree exactly.
-    ///      Reverts `FinalTargetNotExecutable` unless the step returns exactly the target: an output the
-    ///      position cannot deliver would otherwise be read as the input of the capped output and understate
-    ///      the LP fee.
+    /// @notice Core input an exact-output swap needs to deliver `undiscountedCoreOutputTarget`, replayed
+    ///         word-by-word across the full-range tick bitmap up to the caller's clamped price limit.
+    /// @dev This is the exact core input of the same exact-output request without a referral discount. A swap
+    ///      whose fee is on the output and that carries a discount moves a smaller target, yet its LP fee has
+    ///      to equal the undiscounted one, so that fee is derived from this input (`inputLpFee`) and never
+    ///      from the reduced core input the pool actually moved.
+    ///      Replaying against the clamped `rawLimitX96` with the same per-word tick-bitmap stepping as v4 core
+    ///      matches the undiscounted swap wei for wei across word edges and when the undiscounted target
+    ///      exactly fills an internal price limit (where `SwapMath.computeSwapStep` prices off the limit).
+    ///      Reverts `FinalTargetNotExecutable` unless the target is fully deliverable without exhausting a
+    ///      full-range endpoint.
     function calculateUndiscountedExactOutCoreInput(
         uint128 activeLiquidity,
         uint160 preSqrtPriceX96,
         bool zeroForOne,
+        uint160 rawLimitX96,
         uint256 undiscountedCoreOutputTarget
     ) internal pure returns (uint256 coreInput) {
-        uint256 finalTarget = undiscountedCoreOutputTarget;
-        if (finalTarget > uint256(type(int256).max)) revert AmountNotRepresentable();
-        if (finalTarget == 0) return 0;
-        int256 amountRemaining;
-        amountRemaining = int256(finalTarget);
+        if (undiscountedCoreOutputTarget > MAX_INT256) {
+            revert AmountNotRepresentable();
+        }
+        if (undiscountedCoreOutputTarget == 0) return 0;
+        PriceStop memory priceStop = resolvePriceStop(activeLiquidity, preSqrtPriceX96, zeroForOne, rawLimitX96);
         coreInput =
-        calculateOriginalRequestCurve(activeLiquidity, preSqrtPriceX96, zeroForOne, amountRemaining).coreInput;
+        _simulateExecutableFullRangeSwap(
+            activeLiquidity,
+            preSqrtPriceX96,
+            TickMath.getTickAtSqrtPrice(preSqrtPriceX96),
+            zeroForOne,
+            false,
+            undiscountedCoreOutputTarget,
+            priceStop
+        )
+        .coreInput;
     }
 
     /// @notice Seeds `SettlementPlan.knownLpInputFee` with the undiscounted LP fee of an exact-output swap
     ///         whose protocol fee is on the output and that carries a referral discount, and returns the
     ///         undiscounted core input that fee is priced on.
-    /// @dev Execution and quote both derive this fee through the helper so both run the same two steps on
-    ///      the undiscounted core output target: replay the target into its core input
-    ///      (`calculateUndiscountedExactOutCoreInput`) and price the input-side LP fee on that input
-    ///      (`inputLpFee`). The plan is updated through its memory reference; the returned core input lets
-    ///      execution also bound the undiscounted user input.
+    /// @dev Execution (`SwapFacet`) derives this fee through the helper by running two steps on the
+    ///      undiscounted core output target: replay the target into its core input
+    ///      (`calculateUndiscountedExactOutCoreInput`, stepping word-by-word up to the clamped `rawLimitX96`)
+    ///      and price the input-side LP fee on that input (`inputLpFee`). Quotes (`MemeverseUniswapHookLens`)
+    ///      reuse `finalSettlement.lpFee` from the cross-checked undiscounted quote, which runs the identical
+    ///      multi-word curve and `inputLpFee` formula. The plan is updated through its memory reference; the
+    ///      returned core input lets execution also bound the undiscounted user input.
     function seedUndiscountedExactOutLpFee(
         SettlementPlan memory self,
         uint128 activeLiquidity,
         uint160 preSqrtPriceX96,
         bool zeroForOne,
+        uint160 rawLimitX96,
         uint256 lpFeeBps
     ) internal pure returns (uint256 undiscountedCoreInput) {
         undiscountedCoreInput = calculateUndiscountedExactOutCoreInput(
-            activeLiquidity, preSqrtPriceX96, zeroForOne, self.coreOutputTarget
+            activeLiquidity, preSqrtPriceX96, zeroForOne, rawLimitX96, self.coreOutputTarget
         );
         self.knownLpInputFee = inputLpFee(undiscountedCoreInput, lpFeeBps);
     }
 
+    /// @notice Computes the exact multi-word core input and output capacity up to the clamped price limit.
+    /// @dev Sums `SqrtPriceMath` deltas word-by-word across the full-range tick bitmap, matching the total
+    ///      input/output that v4 `Pool.swap` can consume/deliver up to `effectiveSqrtPriceStopX96`.
+    ///      Performs explicit full-range multi-word summation for external and test capacity queries; it is not
+    ///      used on the swap hot path, which pairs `resolvePriceStop` with target-bounded
+    ///      `revertIfFinalTargetIsNotExecutable`.
     function calculateCapacity(uint128 activeLiquidity, uint160 preSqrtPriceX96, bool zeroForOne, uint160 rawLimitX96)
         internal
         pure
         returns (CapacityResult memory capacityResult)
     {
-        if (activeLiquidity == 0) revert InvalidActiveLiquidity();
+        PriceStop memory priceStop = resolvePriceStop(activeLiquidity, preSqrtPriceX96, zeroForOne, rawLimitX96);
+        capacityResult.effectiveSqrtPriceStopX96 = priceStop.effectiveSqrtPriceStopX96;
+        capacityResult.stopsAtFullRangeEndpoint = priceStop.stopsAtFullRangeEndpoint;
 
-        uint160 lowerEndpoint = _fullRangeLowerSqrtPriceX96();
-        uint160 upperEndpoint = _fullRangeUpperSqrtPriceX96();
-        if (preSqrtPriceX96 < lowerEndpoint || preSqrtPriceX96 >= upperEndpoint) revert InvalidPreSqrtPrice();
-        validateRawSqrtPriceLimit(zeroForOne, rawLimitX96, preSqrtPriceX96);
+        uint160 sqrtPriceX96 = preSqrtPriceX96;
+        uint160 stopX96 = priceStop.effectiveSqrtPriceStopX96;
+        int24 tick = TickMath.getTickAtSqrtPrice(preSqrtPriceX96);
 
-        if (zeroForOne) {
-            capacityResult.effectiveSqrtPriceStopX96 = rawLimitX96 > lowerEndpoint ? rawLimitX96 : lowerEndpoint;
-            capacityResult.stopsAtFullRangeEndpoint = capacityResult.effectiveSqrtPriceStopX96 == lowerEndpoint;
-            capacityResult.inputCapacity = SqrtPriceMath.getAmount0Delta(
-                capacityResult.effectiveSqrtPriceStopX96, preSqrtPriceX96, activeLiquidity, true
-            );
-            capacityResult.outputCapacity = SqrtPriceMath.getAmount1Delta(
-                capacityResult.effectiveSqrtPriceStopX96, preSqrtPriceX96, activeLiquidity, false
-            );
-            return capacityResult;
+        while (sqrtPriceX96 != stopX96) {
+            (uint160 stepTargetX96, uint160 sqrtPriceNextX96, int24 nextTick) =
+                _nextWordStep(sqrtPriceX96, tick, stopX96, zeroForOne);
+            if (zeroForOne) {
+                capacityResult.inputCapacity += SqrtPriceMath.getAmount0Delta(
+                    stepTargetX96, sqrtPriceX96, activeLiquidity, true
+                );
+                capacityResult.outputCapacity += SqrtPriceMath.getAmount1Delta(
+                    stepTargetX96, sqrtPriceX96, activeLiquidity, false
+                );
+            } else {
+                capacityResult.inputCapacity += SqrtPriceMath.getAmount1Delta(
+                    sqrtPriceX96, stepTargetX96, activeLiquidity, true
+                );
+                capacityResult.outputCapacity += SqrtPriceMath.getAmount0Delta(
+                    sqrtPriceX96, stepTargetX96, activeLiquidity, false
+                );
+            }
+
+            if (stepTargetX96 == stopX96) break;
+            sqrtPriceX96 = sqrtPriceNextX96;
+            tick = nextTick;
         }
-
-        capacityResult.effectiveSqrtPriceStopX96 = rawLimitX96 < upperEndpoint ? rawLimitX96 : upperEndpoint;
-        capacityResult.stopsAtFullRangeEndpoint = capacityResult.effectiveSqrtPriceStopX96 == upperEndpoint;
-        capacityResult.inputCapacity = SqrtPriceMath.getAmount1Delta(
-            preSqrtPriceX96, capacityResult.effectiveSqrtPriceStopX96, activeLiquidity, true
-        );
-        capacityResult.outputCapacity = SqrtPriceMath.getAmount0Delta(
-            preSqrtPriceX96, capacityResult.effectiveSqrtPriceStopX96, activeLiquidity, false
-        );
     }
 
-    /// @dev Replays the fee-free final step against the direction-specific capacity stop before v4 narrows its delta.
-    ///      An exact-output plan is gated on its undiscounted `coreOutputTarget`. The swap the pool executes for
-    ///      such a plan is never larger than that target, so this gate alone decides executability: a referral
-    ///      discount can neither rescue a rejected request nor break an executable one.
+    /// @notice Reverts `FinalTargetNotExecutable` unless the gated core target is completely fillable across
+    ///         the full-range tick bitmap before `priceStop` without exhausting a full-range endpoint.
+    /// @dev Steps word-by-word computing only the specified-side delta (`SqrtPriceMath.getAmount0/1Delta`) on
+    ///      each word until `remaining` fits, avoiding `SwapMath.computeSwapStep` and `getNextSqrtPriceFrom*`
+    ///      on the common interior-word path. For exact-output swaps when `priceStop.stopsAtFullRangeEndpoint`
+    ///      is true and the final word step reaches `stopX96`, also checks whether `getNextSqrtPriceFromOutput`
+    ///      rounds the post-swap price onto `stopX96` (which would exhaust full-range liquidity); exact-input
+    ///      rounds capacity up and `getNextSqrtPriceFromInput` rounds conservatively away from `stopX96`, so
+    ///      `remaining < stepCapacity` cannot reach `stopX96` on exact-input.
+    ///      An exact-output plan is gated on its undiscounted `coreOutputTarget`: the swap the pool executes
+    ///      is never larger than that target, so a referral discount can neither rescue a rejected request nor
+    ///      break an executable one.
+    ///      `preTick` must come from the same pool snapshot's `slot0.tick` after `resolvePriceStop` validation,
+    ///      or from `TickMath.getTickAtSqrtPrice(preSqrtPriceX96)`.
     function revertIfFinalTargetIsNotExecutable(
         uint128 activeLiquidity,
         uint160 preSqrtPriceX96,
+        int24 preTick,
+        bool zeroForOne,
         int256 amountSpecified,
         SettlementPlan memory settlementPlan,
-        CapacityResult memory capacityResult
+        PriceStop memory priceStop
     ) internal pure {
         if (amountSpecified == 0) return;
-        uint256 finalTarget = amountSpecified < 0 ? settlementPlan.coreInputTarget : settlementPlan.coreOutputTarget;
-        uint256 capacity = amountSpecified < 0 ? capacityResult.inputCapacity : capacityResult.outputCapacity;
-        if (finalTarget > capacity || (capacityResult.stopsAtFullRangeEndpoint && finalTarget == capacity)) {
-            revert FinalTargetNotExecutable();
-        }
-        if (!capacityResult.stopsAtFullRangeEndpoint) return;
+        bool exactIn = amountSpecified < 0;
+        uint256 remaining = exactIn ? settlementPlan.coreInputTarget : settlementPlan.coreOutputTarget;
+        if (remaining == 0) return;
 
-        int256 amountRemaining = amountSpecified < 0 ? -int256(finalTarget) : int256(finalTarget);
-        (uint160 postSqrtPriceX96,,,) = SwapMath.computeSwapStep(
-            preSqrtPriceX96, capacityResult.effectiveSqrtPriceStopX96, activeLiquidity, amountRemaining, 0
-        );
-        // v4's exact-output price step rounds in the overshoot direction, so with output capacity rounded
-        // down, the post-swap price can land exactly on the endpoint even though target < capacity held
-        // above; landing there means the full-range position is exhausted by rounding dust. The capacity
-        // gate above already established capacityResult.stopsAtFullRangeEndpoint == true on this path, so
-        // only this price check remains.
-        if (postSqrtPriceX96 == capacityResult.effectiveSqrtPriceStopX96) {
-            revert FinalTargetNotExecutable();
+        uint160 sqrtPriceX96 = preSqrtPriceX96;
+        int24 tick = preTick;
+        uint160 stopX96 = priceStop.effectiveSqrtPriceStopX96;
+
+        while (sqrtPriceX96 != stopX96) {
+            (uint160 stepTargetX96, uint160 sqrtPriceNextX96, int24 nextTick) =
+                _nextWordStep(sqrtPriceX96, tick, stopX96, zeroForOne);
+            uint256 stepCapacity =
+                _stepSpecifiedCapacity(activeLiquidity, sqrtPriceX96, stepTargetX96, zeroForOne, exactIn);
+
+            if (remaining < stepCapacity) {
+                if (!exactIn && priceStop.stopsAtFullRangeEndpoint && stepTargetX96 == stopX96) {
+                    if (
+                        SqrtPriceMath.getNextSqrtPriceFromOutput(sqrtPriceX96, activeLiquidity, remaining, zeroForOne)
+                            == stopX96
+                    ) break;
+                }
+                return;
+            }
+            if (remaining == stepCapacity) {
+                if (priceStop.stopsAtFullRangeEndpoint && stepTargetX96 == stopX96) break;
+                return;
+            }
+
+            if (stepTargetX96 == stopX96) break;
+            unchecked {
+                remaining -= stepCapacity;
+            }
+            sqrtPriceX96 = sqrtPriceNextX96;
+            tick = nextTick;
         }
+
+        revert FinalTargetNotExecutable();
     }
 
     /// @notice Reverts when a quote's core or user amounts exceed the widest value a PoolManager delta can carry.
@@ -379,6 +467,12 @@ library OrdinarySwapMath {
         ) revert AmountNotRepresentable();
     }
 
+    /// @notice Replays the executable final quote curve word-by-word against `priceStop`.
+    /// @dev When `poolExecutionTarget` equals the gated target (all undiscounted swaps, exact-in swaps, and
+    ///      exact-out fee-on-input swaps), `_simulateExecutableFullRangeSwap` enforces the identical
+    ///      executability gate in a single pass. For discounted exact-out fee-on-output swaps where the pool
+    ///      executes a smaller target than the gated undiscounted `coreOutputTarget`, the undiscounted target
+    ///      is gated first via `revertIfFinalTargetIsNotExecutable` before simulating the reduced target.
     function calculateFinalQuoteCurve(
         uint128 activeLiquidity,
         uint160 preSqrtPriceX96,
@@ -386,40 +480,24 @@ library OrdinarySwapMath {
         int256 amountSpecified,
         bool protocolFeeOnInput,
         SettlementPlan memory settlementPlan,
-        CurveResult memory originalCurve,
-        CapacityResult memory capacityResult
+        PriceStop memory priceStop
     ) internal pure returns (CurveResult memory finalCurve) {
         if (amountSpecified == 0) {
             finalCurve.postSqrtPriceX96 = preSqrtPriceX96;
             return finalCurve;
         }
-        revertIfFinalTargetIsNotExecutable(
-            activeLiquidity, preSqrtPriceX96, amountSpecified, settlementPlan, capacityResult
-        );
 
-        uint256 originalTarget = amountSpecified < 0 ? _absoluteExactInput(amountSpecified) : uint256(amountSpecified);
+        int24 preTick = TickMath.getTickAtSqrtPrice(preSqrtPriceX96);
+        uint256 gatedTarget = amountSpecified < 0 ? settlementPlan.coreInputTarget : settlementPlan.coreOutputTarget;
         uint256 finalTarget = poolExecutionTarget(amountSpecified, protocolFeeOnInput, settlementPlan);
-        bool originalEndsStrictlyInside = zeroForOne
-            ? originalCurve.postSqrtPriceX96 > capacityResult.effectiveSqrtPriceStopX96
-            : originalCurve.postSqrtPriceX96 < capacityResult.effectiveSqrtPriceStopX96;
-        if (finalTarget == originalTarget && originalEndsStrictlyInside) return originalCurve;
-
-        int256 amountRemaining;
-        if (amountSpecified < 0) {
-            uint256 largestExactInput = uint256(1) << 255;
-            if (finalTarget > largestExactInput) revert AmountNotRepresentable();
-            amountRemaining = finalTarget == largestExactInput ? type(int256).min : -int256(finalTarget);
-        } else {
-            if (finalTarget > uint256(type(int256).max)) revert AmountNotRepresentable();
-            amountRemaining = int256(finalTarget);
+        if (finalTarget != gatedTarget) {
+            revertIfFinalTargetIsNotExecutable(
+                activeLiquidity, preSqrtPriceX96, preTick, zeroForOne, amountSpecified, settlementPlan, priceStop
+            );
         }
-
-        (finalCurve.postSqrtPriceX96, finalCurve.coreInput, finalCurve.coreGrossOutput,) = SwapMath.computeSwapStep(
-            preSqrtPriceX96, capacityResult.effectiveSqrtPriceStopX96, activeLiquidity, amountRemaining, 0
+        return _simulateExecutableFullRangeSwap(
+            activeLiquidity, preSqrtPriceX96, preTick, zeroForOne, amountSpecified < 0, finalTarget, priceStop
         );
-        if (amountSpecified < 0 ? finalCurve.coreInput != finalTarget : finalCurve.coreGrossOutput != finalTarget) {
-            revert FinalTargetNotExecutable();
-        }
     }
 
     /// @notice Derives the final per-party settlement for the core swap the plan targeted: what the user pays in,
@@ -577,11 +655,127 @@ library OrdinarySwapMath {
         }
     }
 
-    function _fullRangeLowerSqrtPriceX96() private pure returns (uint160) {
-        return TickMath.getSqrtPriceAtTick(MemeversePoolKeyLib.FULL_RANGE_LOWER_TICK);
+    /// @dev Mirrors `TickBitmap.nextInitializedTickWithinOneWord` for Memeverse pools, relying on the
+    ///      hook-enforced invariant that every pool holds a single full-range position
+    ///      `[FULL_RANGE_LOWER_TICK, FULL_RANGE_UPPER_TICK]` at `DEFAULT_TICK_SPACING` with only those two
+    ///      endpoint ticks initialized in the pool's tick bitmap.
+    function _nextFullRangeTick(int24 tick, bool zeroForOne) private pure returns (int24 tickNext) {
+        int24 compressed = TickBitmap.compress(tick, MemeversePoolKeyLib.DEFAULT_TICK_SPACING);
+        uint8 bitPos;
+        if (zeroForOne) {
+            (, bitPos) = TickBitmap.position(compressed);
+            tickNext = (compressed - int24(uint24(bitPos))) * MemeversePoolKeyLib.DEFAULT_TICK_SPACING;
+            if (tickNext < MemeversePoolKeyLib.FULL_RANGE_LOWER_TICK) {
+                tickNext = MemeversePoolKeyLib.FULL_RANGE_LOWER_TICK;
+            }
+            return tickNext;
+        }
+        unchecked {
+            ++compressed;
+        }
+        (, bitPos) = TickBitmap.position(compressed);
+        tickNext = (compressed + int24(uint24(type(uint8).max - bitPos))) * MemeversePoolKeyLib.DEFAULT_TICK_SPACING;
+        if (tickNext > MemeversePoolKeyLib.FULL_RANGE_UPPER_TICK) {
+            tickNext = MemeversePoolKeyLib.FULL_RANGE_UPPER_TICK;
+        }
     }
 
-    function _fullRangeUpperSqrtPriceX96() private pure returns (uint160) {
-        return TickMath.getSqrtPriceAtTick(MemeversePoolKeyLib.FULL_RANGE_UPPER_TICK);
+    /// @dev Resolves the next non-zero-width word step toward `stopX96`, skipping zero-width boundary steps
+    ///      when `sqrtPriceX96` already sits on a word-edge tick.
+    function _nextWordStep(uint160 sqrtPriceX96, int24 tick, uint160 stopX96, bool zeroForOne)
+        private
+        pure
+        returns (uint160 stepTargetX96, uint160 sqrtPriceNextX96, int24 nextTick)
+    {
+        while (true) {
+            int24 tickNext = _nextFullRangeTick(tick, zeroForOne);
+            sqrtPriceNextX96 = TickMath.getSqrtPriceAtTick(tickNext);
+            unchecked {
+                nextTick = zeroForOne ? tickNext - 1 : tickNext;
+            }
+            if (sqrtPriceX96 != sqrtPriceNextX96) {
+                stepTargetX96 = SwapMath.getSqrtPriceTarget(zeroForOne, sqrtPriceNextX96, stopX96);
+                return (stepTargetX96, sqrtPriceNextX96, nextTick);
+            }
+            tick = nextTick;
+        }
+    }
+
+    function _stepSpecifiedCapacity(
+        uint128 activeLiquidity,
+        uint160 sqrtPriceX96,
+        uint160 stepTargetX96,
+        bool zeroForOne,
+        bool exactIn
+    ) private pure returns (uint256) {
+        if (exactIn) {
+            return zeroForOne
+                ? SqrtPriceMath.getAmount0Delta(stepTargetX96, sqrtPriceX96, activeLiquidity, true)
+                : SqrtPriceMath.getAmount1Delta(sqrtPriceX96, stepTargetX96, activeLiquidity, true);
+        }
+        return zeroForOne
+            ? SqrtPriceMath.getAmount1Delta(stepTargetX96, sqrtPriceX96, activeLiquidity, false)
+            : SqrtPriceMath.getAmount0Delta(sqrtPriceX96, stepTargetX96, activeLiquidity, false);
+    }
+
+    /// @dev Replays Uniswap v4 `Pool.swap` at zero core fee across the full-range tick bitmap up to
+    ///      `priceStop`. Reverts `AmountNotRepresentable` if `targetAmount` exceeds the signed `int256` range,
+    ///      and reverts `FinalTargetNotExecutable` if `targetAmount` cannot be completely filled or if the
+    ///      post-swap price reaches a full-range endpoint.
+    function _simulateExecutableFullRangeSwap(
+        uint128 activeLiquidity,
+        uint160 preSqrtPriceX96,
+        int24 preTick,
+        bool zeroForOne,
+        bool exactIn,
+        uint256 targetAmount,
+        PriceStop memory priceStop
+    ) private pure returns (CurveResult memory curve) {
+        if (targetAmount == 0) {
+            curve.postSqrtPriceX96 = preSqrtPriceX96;
+            return curve;
+        }
+        uint256 largestExactInput = uint256(1) << 255;
+        if (exactIn ? targetAmount > largestExactInput : targetAmount > MAX_INT256) {
+            revert AmountNotRepresentable();
+        }
+
+        uint160 sqrtPriceX96 = preSqrtPriceX96;
+        int24 tick = preTick;
+        uint160 stopX96 = priceStop.effectiveSqrtPriceStopX96;
+        uint256 remaining = targetAmount;
+
+        while (sqrtPriceX96 != stopX96) {
+            (uint160 stepTargetX96,, int24 nextTick) = _nextWordStep(sqrtPriceX96, tick, stopX96, zeroForOne);
+            int256 stepRemaining;
+            if (exactIn) {
+                // `remaining` is bounded above by `largestExactInput` and decreases monotonically across steps.
+                // forge-lint: disable-next-line(unsafe-typecast)
+                stepRemaining = remaining == largestExactInput ? type(int256).min : -int256(remaining);
+            } else {
+                // `remaining` is bounded above by `MAX_INT256` and decreases monotonically across steps.
+                // forge-lint: disable-next-line(unsafe-typecast)
+                stepRemaining = int256(remaining);
+            }
+
+            uint256 stepIn;
+            uint256 stepOut;
+            (sqrtPriceX96, stepIn, stepOut,) =
+                SwapMath.computeSwapStep(sqrtPriceX96, stepTargetX96, activeLiquidity, stepRemaining, 0);
+
+            curve.coreInput += stepIn;
+            curve.coreGrossOutput += stepOut;
+            unchecked {
+                remaining -= exactIn ? stepIn : stepOut;
+            }
+
+            if (remaining == 0 || sqrtPriceX96 == stopX96) break;
+            tick = nextTick;
+        }
+
+        if (remaining != 0 || (priceStop.stopsAtFullRangeEndpoint && sqrtPriceX96 == stopX96)) {
+            revert FinalTargetNotExecutable();
+        }
+        curve.postSqrtPriceX96 = sqrtPriceX96;
     }
 }

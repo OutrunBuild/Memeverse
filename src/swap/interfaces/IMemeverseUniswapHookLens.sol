@@ -37,13 +37,10 @@ interface IMemeverseUniswapHookLens {
     /// @dev `referrerHint` is the referrer address the swap's hook data would carry. The quote is the one of
     ///      the same swap executed with that address, whatever the trader's state: on a first swap the
     ///      address can bind, on any later swap it attributes that swap alone, whatever the trader's binding.
-    ///      A quote matches what the swap will settle provided the hint is the one executed, the state is
-    ///      unchanged, the price path of the swap stays inside one tick-bitmap word and the request does
-    ///      not exactly fill the trader's price limit. Otherwise quote and swap differ by a few wei of
-    ///      rounding: the quote replays the curve in one step, the pool core one step per word edge it
-    ///      crosses. At a word edge a wei short of the one-step capacity the quote calls a request
-    ///      executable whose swap reverts without a discount, so a caller must send a slippage limit
-    ///      instead of the quoted amount.
+    ///      A quote matches what the swap will settle wei for wei — across tick-bitmap word boundaries and
+    ///      at exact internal price limits — provided `referrerHint` matches execution and pool state does not
+    ///      change between the quote and execution. Callers should still pass a slippage limit to guard against
+    ///      pool state movement before execution.
     ///      Mirrors the conservation guard of execution: it reverts `ReferralAmountExceedsProtocolFee` when the
     ///      Registry preview answers a rebate plus discount above the gross protocol fee. A discount is quoted on
     ///      every request shape through the same shared settlement math the hook executes with, so the trader

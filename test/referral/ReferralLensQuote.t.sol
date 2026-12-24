@@ -1032,16 +1032,12 @@ contract ReferralLensQuoteTest is ReferralEndToEndFixture {
         }
     }
 
-    /// @notice PINS a known deviation of the quote that the referral discount is not part of. An exact-output request
-    ///         with the fee on the input that exactly fills an internal price limit makes the pool core move the
-    ///         price onto the limit and take the input that move costs, while the quote replays the request from its
-    ///         output amount and lands a shade above the limit. The quote promises fifteen wei less input than the
-    ///         swap takes: fourteen of core input and one of fee. The Router quote of a trader without referral
-    ///         economics and the Lens quote of a trader with a discount show the same fifteen wei, so a discount
-    ///         neither adds to the gap nor hides it. Every other amount is quoted exactly.
+    /// @notice An exact-output request with the fee on the input that exactly fills an internal price limit moves the
+    ///         pool onto the limit, and both the Router quote without referral economics and the discounted quote match
+    ///         the settled swap wei for wei.
     /// @dev Pinned state: the fee held flat, a referee bound by a one-ether swap, and the limit 800 ticks below the
-    ///      price that swap leaves. The largest request that fills the limit is pinned with it.
-    function test_ExactOutWithFeeOnInput_ExactlyFillingAPriceLimit_PinsTheQuotedInputBelowTheSettledInput() public {
+    ///      price that swap leaves.
+    function test_ExactOutWithFeeOnInput_ExactlyFillingAPriceLimit_QuoteMatchesSettledInput() public {
         _setFlatFee(LIMITED_FEE_BPS);
         _setDiscount(REFERRER, REFERRER_DISCOUNT_BPS);
         AtomicSessionAccount trader = _boundReferee(true);
@@ -1055,39 +1051,35 @@ contract ReferralLensQuoteTest is ReferralEndToEndFixture {
         SwapParams memory params = _limited(true, false, boundary, limitX96);
         uint256 atState = vm.snapshotState();
 
-        // Without referral economics: the Router's quote, and the swap.
+        // Without referral economics: the Router's quote and the swap match wei for wei.
         AtomicSessionAccount stranger = _newTrader();
         IMemeverseUniswapHook.SwapQuote memory plainQuote = router.quoteSwap(chainA.key, params, address(stranger));
         Outcome memory plainSwap = _swapAndMeasure(chainA, stranger, params, "", address(0));
         (uint160 postSqrtPriceX96,,,) = manager.getSlot0(chainA.poolId);
         assertEq(postSqrtPriceX96, limitX96, "precondition: the request exactly fills the price limit");
         assertEq(plainQuote.referralDiscountAmount, 0, "no discount on this quote");
-        assertEq(
-            plainSwap.traderInputPaid - plainQuote.estimatedUserInputAmount,
-            15,
-            "the quote promises fifteen wei less input"
-        );
+        assertEq(plainSwap.traderInputPaid, plainQuote.estimatedUserInputAmount, "quoted input matches paid input");
         assertEq(plainQuote.estimatedUserOutputAmount, plainSwap.traderOutputReceived, "the output is as quoted");
+        assertEq(plainQuote.estimatedLpFeeAmount, plainSwap.lpFeeCollected, "the LP fee is as quoted");
         assertEq(plainQuote.estimatedProtocolFeeAmount, plainSwap.treasuryDelta, "the protocol fee is as quoted");
         uint256 quotedCoreInput = plainQuote.estimatedUserInputAmount - plainQuote.estimatedLpFeeAmount
             - plainQuote.estimatedProtocolFeeAmount;
-        uint256 quotedFee = plainQuote.estimatedUserInputAmount - quotedCoreInput;
-        assertEq(plainSwap.poolInputReceived - quotedCoreInput, 14, "fourteen wei of the gap are core input");
-        assertEq(plainSwap.traderInputPaid - plainSwap.poolInputReceived - quotedFee, 1, "one wei of the gap is fee");
+        assertEq(plainSwap.poolInputReceived, quotedCoreInput, "core input matches quoted core input");
 
-        // With a discount, from the same pool state: the same fifteen wei, and the discount itself as quoted.
+        // With a discount, from the same pool state: every settled amount matches the quote wei for wei.
         vm.revertToState(atState);
         IMemeverseUniswapHook.SwapQuote memory discountedQuote = router.quoteSwap(chainA.key, params, address(trader));
         Outcome memory discountedSwap = _swapAndMeasure(chainA, trader, params, "", REFERRER);
         assertGt(discountedQuote.referralDiscountAmount, 0, "a discounted swap");
         assertEq(
-            discountedSwap.traderInputPaid - discountedQuote.estimatedUserInputAmount,
-            15,
-            "the quote promises the same fifteen wei less input"
+            discountedSwap.traderInputPaid,
+            discountedQuote.estimatedUserInputAmount,
+            "discounted quoted input matches paid input"
         );
         assertEq(
             discountedQuote.estimatedUserOutputAmount, discountedSwap.traderOutputReceived, "the output is as quoted"
         );
+        assertEq(discountedQuote.estimatedLpFeeAmount, discountedSwap.lpFeeCollected, "the LP fee is as quoted");
         assertEq(discountedQuote.referralRebateAmount, discountedSwap.rebate, "the rebate is as quoted");
         assertEq(discountedQuote.referralDiscountAmount, discountedSwap.discount, "the discount is as quoted");
         assertEq(
@@ -1097,21 +1089,84 @@ contract ReferralLensQuoteTest is ReferralEndToEndFixture {
         );
     }
 
-    /// @notice PINS a known corner of the one-step replay at a tick-bitmap word edge. The Lens, and the hook's gate
-    ///         before the core swap, price a request as ONE curve step; the pool core steps at the word edge. Right
-    ///         above the edge the two disagree by one wei of capacity: the largest exact-output request the Lens
-    ///         still quotes under a price limit has an undiscounted target that exactly fills the one-step capacity
-    ///         up to that limit, and the two-step core cannot deliver it. That swap fails in `afterSwap` with
-    ///         `ExactOutputPartialFill`, and nothing told the trader so: the Lens calls the request executable. A
-    ///         discount due on the same request lowers the target the pool is asked for, so the swap settles, one
-    ///         wei of input above the quote. Whether the quote should step like the core is an open decision; this
-    ///         pins the corner as it is.
+    /// @notice When an exact-output swap with the fee on the output has an undiscounted target that exactly fills an
+    ///         internal price limit, the discounted swap and the undiscounted swap collect the exact same LP fee and
+    ///         both match their quotes wei for wei. Tested in both swap directions.
+    function test_ExactOutWithFeeOnOutput_ExactlyFillingAPriceLimit_DiscountedAndUndiscountedLpFeesMatch() public {
+        _setFlatFee(LIMITED_FEE_BPS);
+        _setDiscount(REFERRER, REFERRER_DISCOUNT_BPS);
+        for (uint256 direction = 0; direction < 2; direction++) {
+            bool zeroForOne = direction == 0;
+            uint256 atStart = vm.snapshotState();
+            AtomicSessionAccount trader = _boundReferee(zeroForOne);
+            AtomicSessionAccount stranger = _newTrader();
+
+            _configureFeeSide(chainA, zeroForOne, false);
+            uint160 limitX96 = _limitTicksAway(zeroForOne ? -LIMIT_DISTANCE_TICKS : LIMIT_DISTANCE_TICKS);
+            (uint128 liquidity, uint160 preSqrtPriceX96) = _poolState(chainA);
+            OrdinarySwapMath.CapacityResult memory capacity =
+                OrdinarySwapMath.calculateCapacity(liquidity, preSqrtPriceX96, zeroForOne, limitX96);
+            uint256 boundary = _largestRequestThatFits(chainA, zeroForOne, false, limitX96, capacity.outputCapacity);
+            SwapParams memory onLimit = _limited(zeroForOne, false, boundary, limitX96);
+            uint256 undiscountedTarget =
+                OrdinarySwapMath.deriveSettlementPlan(onLimit.amountSpecified, false, _flatFeeSplit()).coreOutputTarget;
+            assertEq(
+                undiscountedTarget,
+                capacity.outputCapacity,
+                "precondition: undiscounted target exactly fills limit capacity"
+            );
+
+            uint256 atBoundary = vm.snapshotState();
+            IMemeverseUniswapHook.SwapQuote memory plainQuote = _quote(chainA, onLimit, address(stranger), address(0));
+            Outcome memory plainSwap = _swapAndMeasure(chainA, stranger, onLimit, "", address(0));
+            (uint160 postSqrtPriceX96,,,) = manager.getSlot0(chainA.poolId);
+            assertEq(postSqrtPriceX96, limitX96, "precondition: undiscounted swap lands on the price limit");
+
+            vm.revertToState(atBoundary);
+            IMemeverseUniswapHook.SwapQuote memory discountedQuote =
+                _quote(chainA, onLimit, address(trader), address(0));
+            Outcome memory discountedSwap = _swapAndMeasure(chainA, trader, onLimit, "", REFERRER);
+
+            assertEq(plainQuote.referralDiscountAmount, 0, "no discount on undiscounted quote");
+            assertGt(discountedQuote.referralDiscountAmount, 0, "discount applied on discounted quote");
+            assertEq(
+                plainQuote.estimatedUserInputAmount,
+                plainSwap.traderInputPaid,
+                "undiscounted quoted input matches paid input"
+            );
+            assertEq(
+                plainQuote.estimatedLpFeeAmount,
+                plainSwap.lpFeeCollected,
+                "undiscounted quoted LP fee matches collected LP fee"
+            );
+            assertEq(
+                discountedQuote.estimatedUserInputAmount,
+                discountedSwap.traderInputPaid,
+                "discounted quoted input matches paid input"
+            );
+            assertEq(
+                discountedQuote.estimatedLpFeeAmount,
+                discountedSwap.lpFeeCollected,
+                "discounted quoted LP fee matches collected LP fee"
+            );
+            assertEq(
+                discountedSwap.lpFeeCollected,
+                plainSwap.lpFeeCollected,
+                "discounted and undiscounted LP fees match at exact internal price limit"
+            );
+
+            vm.revertToState(atStart);
+        }
+    }
+
+    /// @notice Across a tick-bitmap word edge, a request whose undiscounted target equals the one-step capacity (one
+    ///         wei above the two-step core capacity up to the price limit) is rejected alike by the Router quote, the
+    ///         discounted Lens quote, and `beforeSwap` for both undiscounted and discounted swaps. One wei less fits
+    ///         the two-step capacity and settles wei for wei with its quotes, preserving LP fee parity.
     /// @dev Pinned state: the word-edge pool after a one-tenth-of-an-ether swap up, which leaves it at tick 17,
     ///      right above the edge at tick 0; the fee held flat; the price limit 300 ticks below. The referee is bound
     ///      on the chain's other pool, so the word-edge pool stays where it is until the discounted swap.
-    function test_WordEdge_AtTheOneStepCapacity_TheLensCallsTheRequestExecutableWhileTheUndiscountedSwapReverts()
-        public
-    {
+    function test_WordEdge_AtTheOneStepCapacity_LensAndBeforeSwapRejectAlike() public {
         _setFlatFee(LIMITED_FEE_BPS);
         _setDiscount(REFERRER, REFERRER_DISCOUNT_BPS);
         ChainContext memory pool = wordEdgePool;
@@ -1139,63 +1194,93 @@ contract ReferralLensQuoteTest is ReferralEndToEndFixture {
         assertEq(oneStepCapacity, 1_578_732_161_195_751_346, "pinned one-step capacity");
         assertEq(twoStepCapacity, oneStepCapacity - 1, "the core falls one wei short of the one-step capacity");
 
-        // The undiscounted request: the Lens answers it, its target exactly fills the one-step capacity, and the
-        // core swap cannot deliver that target.
-        IMemeverseUniswapHook.SwapQuote memory plainQuote =
-            router.quoteSwap(pool.key, params, address(QUOTE_PROBE_TRADER));
-        assertEq(plainQuote.feeBps, LIMITED_FEE_BPS, "the flat fee rate");
-        assertEq(plainQuote.referralDiscountAmount, 0, "no discount on this quote");
-        assertEq(plainQuote.estimatedUserOutputAmount, request, "the requested output");
-        uint256 grossProtocolFee = plainQuote.estimatedProtocolFeeAmount;
+        uint256 grossProtocolFee = OrdinarySwapMath.deriveSettlementPlan(params.amountSpecified, false, _flatFeeSplit())
+            .coreOutputTarget - request;
         assertEq(
             request + grossProtocolFee, oneStepCapacity, "the undiscounted target exactly fills the one-step capacity"
         );
         assertEq(_coreStepCount(pool, params, int256(request + grossProtocolFee)), 2, "the core steps at tick 0");
-        (bytes4 reason, bytes4 callback,) = _swapRevertReason(pool, _newTrader(), params, "");
-        assertEq(
-            reason, IMemeverseUniswapHook.ExactOutputPartialFill.selector, "the core delivers less than the target"
-        );
-        assertEq(callback, IHooks.afterSwap.selector, "the shortfall is caught after the core swap");
 
-        // With a discount due the pool is asked for less than the one-step capacity, so the same request settles.
-        // Its core swap still crosses the word edge in two steps, and the one-step quote lands one wei below it.
-        (, uint256 rebate, uint256 discount) = _expectedSplit(pool, REFERRER, grossProtocolFee);
-        assertGt(discount, 0, "a discount is due");
-        assertEq(
-            _coreStepCount(pool, params, int256(request + grossProtocolFee - discount)),
-            2,
-            "the discounted target still crosses the word edge"
-        );
-        IMemeverseUniswapHook.SwapQuote memory quote = _quote(pool, params, address(trader), address(0));
-        Outcome memory outcome = _swapAndMeasure(pool, trader, params, "", REFERRER);
+        // At the one-step capacity (one wei above two-step core capacity), both quotes and beforeSwap reject alike.
+        vm.expectRevert(OrdinarySwapMath.FinalTargetNotExecutable.selector);
+        router.quoteSwap(pool.key, params, address(QUOTE_PROBE_TRADER));
 
-        assertEq(quote.estimatedUserOutputAmount, request, "the quote promises the requested output");
-        assertEq(outcome.traderOutputReceived, request, "the trader receives its request");
-        assertEq(quote.referralRebateAmount, rebate, "quoted rebate = the live terms");
-        assertEq(outcome.rebate, rebate, "the rebate is as quoted");
-        assertEq(quote.referralDiscountAmount, discount, "quoted discount = the live terms");
-        assertEq(outcome.discount, discount, "the discount is as quoted");
+        vm.expectRevert(OrdinarySwapMath.FinalTargetNotExecutable.selector);
+        _quote(pool, params, address(trader), address(0));
+
+        (bytes4 plainReason, bytes4 plainCallback,) = _swapRevertReason(pool, _newTrader(), params, "");
+        assertEq(plainCallback, IHooks.beforeSwap.selector, "undiscounted swap refused before the core swap");
         assertEq(
-            quote.estimatedProtocolFeeAmount + quote.referralDiscountAmount,
-            grossProtocolFee,
-            "estimated protocol fee + discount = P"
+            plainReason,
+            OrdinarySwapMath.FinalTargetNotExecutable.selector,
+            "undiscounted swap refused by the capacity gate"
+        );
+
+        (bytes4 discountedReason, bytes4 discountedCallback,) = _swapRevertReason(pool, trader, params, "");
+        assertEq(discountedCallback, IHooks.beforeSwap.selector, "discounted swap refused before the core swap");
+        assertEq(
+            discountedReason,
+            OrdinarySwapMath.FinalTargetNotExecutable.selector,
+            "discounted swap refused by the capacity gate"
+        );
+
+        // One wei smaller fits the two-step capacity: both undiscounted and discounted settle wei for wei with quotes.
+        SwapParams memory smaller = _limited(true, false, request - 1, limitX96);
+        uint256 atSmaller = vm.snapshotState();
+
+        AtomicSessionAccount stranger = _newTrader();
+        IMemeverseUniswapHook.SwapQuote memory smallerPlainQuote =
+            router.quoteSwap(pool.key, smaller, address(stranger));
+        Outcome memory smallerPlainSwap = _swapAndMeasure(pool, stranger, smaller, "", address(0));
+        assertEq(smallerPlainQuote.referralDiscountAmount, 0, "no discount on undiscounted quote");
+        assertEq(smallerPlainQuote.estimatedUserOutputAmount, request - 1, "undiscounted quoted output");
+        assertEq(smallerPlainSwap.traderOutputReceived, request - 1, "undiscounted received output");
+        assertEq(
+            smallerPlainQuote.estimatedUserInputAmount,
+            smallerPlainSwap.traderInputPaid,
+            "undiscounted quoted input matches paid input"
         );
         assertEq(
-            outcome.treasuryDelta,
-            quote.estimatedProtocolFeeAmount - quote.referralRebateAmount,
+            smallerPlainQuote.estimatedLpFeeAmount,
+            smallerPlainSwap.lpFeeCollected,
+            "undiscounted quoted LP fee matches collected LP fee"
+        );
+        assertEq(
+            smallerPlainQuote.estimatedProtocolFeeAmount,
+            smallerPlainSwap.treasuryDelta,
+            "undiscounted quoted protocol fee matches treasury receipt"
+        );
+
+        vm.revertToState(atSmaller);
+        IMemeverseUniswapHook.SwapQuote memory smallerDiscountedQuote =
+            _quote(pool, smaller, address(trader), address(0));
+        Outcome memory smallerDiscountedSwap = _swapAndMeasure(pool, trader, smaller, "", REFERRER);
+        assertGt(smallerDiscountedQuote.referralDiscountAmount, 0, "a discount is due");
+        assertEq(smallerDiscountedQuote.estimatedUserOutputAmount, request - 1, "discounted quoted output");
+        assertEq(smallerDiscountedSwap.traderOutputReceived, request - 1, "discounted received output");
+        assertEq(
+            smallerDiscountedQuote.estimatedUserInputAmount,
+            smallerDiscountedSwap.traderInputPaid,
+            "discounted quoted input matches paid input"
+        );
+        assertEq(
+            smallerDiscountedQuote.estimatedLpFeeAmount,
+            smallerDiscountedSwap.lpFeeCollected,
+            "discounted quoted LP fee matches collected LP fee"
+        );
+        assertEq(
+            smallerDiscountedSwap.lpFeeCollected,
+            smallerPlainSwap.lpFeeCollected,
+            "discounted and undiscounted LP fees match at two-step capacity"
+        );
+        assertEq(smallerDiscountedQuote.referralRebateAmount, smallerDiscountedSwap.rebate, "the rebate is as quoted");
+        assertEq(
+            smallerDiscountedQuote.referralDiscountAmount, smallerDiscountedSwap.discount, "the discount is as quoted"
+        );
+        assertEq(
+            smallerDiscountedSwap.treasuryDelta,
+            smallerDiscountedQuote.estimatedProtocolFeeAmount - smallerDiscountedQuote.referralRebateAmount,
             "treasury receipt = estimated protocol fee - rebate"
-        );
-        assertEq(quote.estimatedLpFeeAmount, outcome.lpFeeCollected, "the LP fee is the undiscounted one, as quoted");
-        assertEq(quote.estimatedLpFeeAmount, 111_309_851_756_112_363, "pinned LP fee");
-        assertEq(
-            outcome.poolInputReceived + outcome.lpFeeCollected, outcome.traderInputPaid, "paid = pool input + LP fee"
-        );
-        assertEq(quote.estimatedUserInputAmount, 1_708_979_571_137_737_115, "pinned quoted input");
-        assertEq(outcome.traderInputPaid, 1_708_979_571_137_737_116, "pinned input paid");
-        assertEq(
-            outcome.traderInputPaid - quote.estimatedUserInputAmount,
-            1,
-            "the quote promises one wei less input: one curve step against the core's two"
         );
     }
 

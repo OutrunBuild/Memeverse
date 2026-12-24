@@ -6,7 +6,7 @@
 
 本文描述推荐返佣服务；各部分的实现与验证状态见「文档状态」。
 
-- **文档状态**：本文是规范性规范，正文描述的要求默认是规范要求，不使用行内证据标签；实现证据见 [docs/IMPLEMENTATION_EVIDENCE.md](../../IMPLEMENTATION_EVIDENCE.md)，架构决策见本地 `docs/adr/README.md`（`docs/adr/` 为 local-only、gitignored，不随远程仓库分发），代码引用仅作可追溯性锚点。Registry、hook、Lens 与部署脚本已实现并有测试覆盖。实现：`src/referral/MemeverseReferralRegistryUpgradeable.sol`（绑定、档位、期限、返佣账本、`claimRebate`、视图、事件、`setHook`）；`MemeverseUniswapHookUpgradeable.sol`、`SwapFacet.sol` 与 `OrdinarySwapMath.sol`（首笔绑定与四条路径的折扣结算）；`MemeverseUniswapHookLens.sol`（`quoteSwapWithReferrer`）；`script/DeployReferralRegistry.s.sol` 与 `script/DeployMemeverseHookProxy.s.sol`。测试：`test/referral/ReferralRegistry*.t.sol`、`test/referral/ReferralHookReferral.t.sol`、`test/referral/ReferralSwapSettlement.t.sol`、`test/referral/ReferralSwapDifferential.t.sol`、`test/referral/ReferralSwapInvariant.t.sol`、`test/referral/ReferralLensQuote.t.sol`、`test/referral/ReferralEndToEnd.t.sol`、`test/referral/fork/ReferralSwapFork.t.sol`、`test/swap/libraries/OrdinarySwapMath.t.sol`、`test/script/DeployReferralRegistry.t.sol`、`test/script/DeployMemeverseHookProxy.t.sol`。swap 四路径不变量套件（§22.2 第 5、6、10、11 条）已落地并通过：`ReferralSwapInvariantTest` 与 `ReferralSwapWordEdgeTest`（同在 `test/referral/ReferralSwapInvariant.t.sol`），2026-12-14 实测 11 passed（13 条不变量，256 轮 / 128,000 次调用）。已知偏差与决策：报价与舍入的已知偏差（§21.3），用户已决定本次不处理（§23.3）。§22 是验收标准；当前状态（fork 套件已运行通过，2026-12-19；评审状态见 §22.5）。既有代码（swap 四路径结算、协议费币腿解析、account session）的行为以代码与测试证据为准。四路径的协议费币腿选择、容量与价格限制规则不变；结算数学已增加折扣项（§9.3）。`[未知]` 表示仓库内无部署级最终值（§21）。
+- **文档状态**：本文是规范性规范，正文描述的要求默认是规范要求，不使用行内证据标签；实现证据见 [docs/IMPLEMENTATION_EVIDENCE.md](../../IMPLEMENTATION_EVIDENCE.md)，架构决策见本地 `docs/adr/README.md`（`docs/adr/` 为 local-only、gitignored，不随远程仓库分发），代码引用仅作可追溯性锚点。Registry、hook、Lens 与部署脚本已实现并有测试覆盖。实现：`src/referral/MemeverseReferralRegistryUpgradeable.sol`（绑定、档位、期限、返佣账本、`claimRebate`、视图、事件、`setHook`）；`MemeverseUniswapHookUpgradeable.sol`、`SwapFacet.sol` 与 `OrdinarySwapMath.sol`（首笔绑定与四条路径的折扣结算）；`MemeverseUniswapHookLens.sol`（`quoteSwapWithReferrer`）；`script/DeployReferralRegistry.s.sol` 与 `script/DeployMemeverseHookProxy.s.sol`。测试：`test/referral/ReferralRegistry*.t.sol`、`test/referral/ReferralHookReferral.t.sol`、`test/referral/ReferralSwapSettlement.t.sol`、`test/referral/ReferralSwapDifferential.t.sol`、`test/referral/ReferralSwapInvariant.t.sol`、`test/referral/ReferralLensQuote.t.sol`、`test/referral/ReferralEndToEnd.t.sol`、`test/referral/fork/ReferralSwapFork.t.sol`、`test/swap/libraries/OrdinarySwapMath.t.sol`、`test/script/DeployReferralRegistry.t.sol`、`test/script/DeployMemeverseHookProxy.t.sol`。swap 四路径不变量套件（§22.2 第 5、6、10、11 条）已落地并通过：`ReferralSwapInvariantTest` 与 `ReferralSwapWordEdgeTest`（同在 `test/referral/ReferralSwapInvariant.t.sol`），2026-12-14 实测 11 passed（13 条不变量，256 轮 / 128,000 次调用）。报价、可执行性与路径 2 回放的 v4 等构多段步进方案已获批准并采纳（§21.3、§23.3），原跨刻度位图字边界与恰好填满交易者内部价格限制的偏差已消除。§22 是验收标准；当前状态（fork 套件已运行通过，2026-12-19；评审状态见 §22.5）。既有代码（swap 四路径结算、协议费币腿解析、account session）的行为以代码与测试证据为准。四路径的协议费币腿选择、容量与价格限制规则不变；结算数学已增加折扣项（§9.3）。`[未知]` 表示仓库内无部署级最终值（§21）。
 - **全新部署**：新建 Registry 与 hook 的 referral 路径，整体替换旧 referral 字段、事件与入口（代码中已删除，清单见 §20）；不保留旧字段、旧 API、旧事件、旧存储布局或迁移逻辑。
 - **覆盖范围**：绑定状态机、按笔归因与绑定、外部 registrar、活跃/档位/epoch、分账/折扣/期限、四路径结算资金流、返佣账本/custody/领取、Lens 预览、接口/事件/错误、权限、不变量、升级与期限延长、部署配置与验收。
 - **不做**：
@@ -33,7 +33,6 @@
 | `referee` | 被推荐人（account session 的 principal） |
 | `referrer` | 推荐人（链接地址）；「这一笔的推荐人」见 §5.1 |
 | `firstTradeAt` | 该链首次公开 swap 的时间戳，两个期限的共同起点；伪代码里的 `firstTradeAt[x]` 即 `binding[x].firstTradeAt`（§18.1） |
-| `标准池状态` | 在不跨刻度位图字边界、且没有恰好填满交易者价格限制的池状态；该状态下的逐 wei 相等成立，其余状态的已知差额见 §21.3 |
 
 ## 2. 组件、角色与信任边界
 
@@ -354,7 +353,7 @@ bindReferral(referee, referrer):            // onlyRegistrar
 
 ### 9.1 资金流
 
-- swap 时：hook 算出 `P`，向 Registry 取推荐返佣金额和折扣金额（`onReferredSwap`）；LP fee 与同一请求无折扣时逐 wei 相等（四条路径都是；在标准池状态下成立，其余状态的已知差额见 §21.3）；交易者承担的协议费少折扣金额——下单时指定的一侧数量不变，另一侧改善（§9.2）；`P − 推荐返佣金额 − 折扣金额` 进国库；推荐返佣金额留在 hook custody（`rebateCustody[currency] += 推荐返佣金额`）；Registry 记 `pendingRebate[referrer][currency] += 推荐返佣金额`。
+- swap 时：hook 算出 `P`，向 Registry 取推荐返佣金额和折扣金额（`onReferredSwap`）；LP fee 与同一请求无折扣时逐 wei 相等（四条路径都是，含跨刻度位图字边界与恰好填满交易者内部价格限制，见 §21.3）；交易者承担的协议费少折扣金额——下单时指定的一侧数量不变，另一侧改善（§9.2）；`P − 推荐返佣金额 − 折扣金额` 进国库；推荐返佣金额留在 hook custody（`rebateCustody[currency] += 推荐返佣金额`）；Registry 记 `pendingRebate[referrer][currency] += 推荐返佣金额`。
 - 领取时：推荐人调 Registry `claimRebate(currency, recipient)`；Registry 先清零 pending，再调 hook `payRebate`；hook 从 custody 转账（§10）。
 - registrar 绑定不产生资金流。
 
@@ -365,14 +364,14 @@ bindReferral(referee, referrer):            // onlyRegistrar
 | # | 请求 | 协议费币腿 | `P` 何时可知 | `onReferredSwap` 调用回调 | 折扣落点 | 交易者侧效果 |
 | --- | --- | --- | --- | --- | --- | --- |
 | 1 | exact-in | 输入侧 | beforeSwap | beforeSwap | 核心输入目标增加折扣额；LP fee 仍按未打折计划计算 | 支付的原始输入不变；折扣额留在核心输入内成交 |
-| 2 | exact-out | 输出侧 | beforeSwap | beforeSwap | 核心输出目标 = 未打折目标 − 折扣金额；hook 在输出侧只预留 `P − 折扣金额`；LP fee 按未打折核心输入由标准公式计算，与无折扣时逐 wei 相等；本行的逐 wei 相等（LP fee、少付的量）在标准池状态下成立，其余状态的已知差额见 §21.3 | 取得的输出 = 请求净输出（与无折扣时相同）；少付输入币（少付的量 = 未打折目标的核心输入 − 折后目标的核心输入，各按 v4 曲线取整） |
+| 2 | exact-out | 输出侧 | beforeSwap | beforeSwap | 核心输出目标 = 未打折目标 − 折扣金额；hook 在输出侧只预留 `P − 折扣金额`；LP fee 按未打折核心输入由标准公式计算，与无折扣时逐 wei 相等（含跨刻度位图字边界与恰好填满交易者内部价格限制，见 §21.3） | 取得的输出 = 请求净输出（与无折扣时相同）；少付输入币（少付的量 = 未打折目标的核心输入 − 折后目标的核心输入，各按 v4 曲线取整） |
 | 3 | exact-in | 输出侧 | afterSwap | afterSwap | 用户净输出增加折扣金额 | 实际核心毛输出扣除的协议费为 `P − 折扣金额` |
 | 4 | exact-out | 输入侧 | afterSwap | afterSwap | 用户输入减少折扣金额 | 输入侧收取的协议费为 `P − 折扣金额` |
 
-要点：折扣只做一件事——hook 收取的协议费从 `P` 降为 `P − 折扣金额`。交易者下单时指定的那一侧数量严格不变，另一侧随之改善：exact-in 实付输入不变、得到更多输出（路径 1、3）；exact-out 取得的输出不变、少付输入（路径 2、4）。路径 1、2 在极小折扣下可能因取整而逐 wei 相同（§22.2 第 3 条）。核心交换：路径 3、4 与同一请求无折扣时完全相同；路径 1 的核心输入目标 = 未打折目标 + 折扣金额；路径 2 的核心输出目标 = 未打折目标 − 折扣金额。LP fee 四条路径都与同一请求无折扣时逐 wei 相等：路径 3、4 的核心交换不变；路径 1、2 的核心交换变了，LP fee 仍按未打折的那笔交换计算，折扣不碰 LP 的份额。该逐 wei 相等在标准池状态下成立；其余状态的已知差额见 §21.3。路径 1 的容量检查（`OrdinarySwapMath.sol::revertIfFinalTargetIsNotExecutable`）与 int128 可表示性检查基于折后的核心输入目标：贴容量边界的请求在有折扣时可能 revert（无折扣时可执行）。路径 1 的 `OrdinarySwapMath.sol::deriveFinalSettlement` 返回的 `userInput` 仍是原始输入金额，折扣体现为更多的输出；Lens 的 `estimatedUserInputAmount` / `estimatedUserOutputAmount`（§13.3）按此解读。
+要点：折扣只做一件事——hook 收取的协议费从 `P` 降为 `P − 折扣金额`。交易者下单时指定的那一侧数量严格不变，另一侧随之改善：exact-in 实付输入不变、得到更多输出（路径 1、3）；exact-out 取得的输出不变、少付输入（路径 2、4）。路径 1、2 在极小折扣下可能因取整而逐 wei 相同（§22.2 第 3 条）。核心交换：路径 3、4 与同一请求无折扣时完全相同；路径 1 的核心输入目标 = 未打折目标 + 折扣金额；路径 2 的核心输出目标 = 未打折目标 − 折扣金额。LP fee 四条路径都与同一请求无折扣时逐 wei 相等：路径 3、4 的核心交换不变；路径 1、2 的核心交换变了，LP fee 仍按未打折的那笔交换计算，折扣不碰 LP 的份额；跨刻度位图字边界与恰好填满交易者内部价格限制时同样逐 wei 相等（见 §21.3）。路径 1 的容量检查（`OrdinarySwapMath.sol::revertIfFinalTargetIsNotExecutable`）与 int128 可表示性检查基于折后的核心输入目标：贴容量边界的请求在有折扣时可能 revert（无折扣时可执行）。路径 1 的 `OrdinarySwapMath.sol::deriveFinalSettlement` 返回的 `userInput` 仍是原始输入金额，折扣体现为更多的输出；Lens 的 `estimatedUserInputAmount` / `estimatedUserOutputAmount`（§13.3）按此解读。
 
 - 路径 1、2 的 `P` 在 beforeSwap 内可知，必须在 beforeSwap 内取折扣：路径 1 改变核心输入目标，路径 2 改变核心输出目标与 hook 在输出侧的预留额。
-- 路径 2 的派生规则：`P` 以未打折计划为准（= 未打折核心输出目标 − 请求净输出，§8.2），在 beforeSwap 内得出，不随折扣变化；折后核心输出目标 = 请求净输出 + (`P − 折扣金额`)，即未打折目标 − 折扣金额，hook 在输出侧的预留额 = `P − 折扣金额`。LP fee 取同一请求无折扣时的金额：对未打折核心输出目标做一次曲线计算得到未打折核心输入，再按输入侧 LP fee 的标准公式计算；这次曲线计算只发生在带折扣的路径 2 swap 上，在成交后执行，目标价格固定取池子全区间端点，并校验算出的核心输出恰等于未打折目标，否则以 `FinalTargetNotExecutable` 回滚（绝不给出偏低的 LP fee）。交易者实付输入 = 实际核心输入 + 该 LP fee。检查按发生时机分成三组。成交前、以未打折的数为准：容量检查（`OrdinarySwapMath.sol::revertIfFinalTargetIsNotExecutable`，含全区间端点的价格检查），以及未打折核心输出目标的 int128 可表示性检查。成交后、以折后目标为准：swap context 里的目标一致性，以及完整成交检查（实际核心输出小于折后核心输出目标时回滚 `ExactOutputPartialFill()`）。同样在成交后、但用的是未打折的数：上面那次曲线计算（算出的核心输出不等于未打折目标时回滚），以及未打折用户输入的 int128 可表示性检查（`AmountNotRepresentable`）；这两处在成交后回滚同样让整笔 swap 作废，对交易者的效果与成交前回滚相同。`OrdinarySwapMath.sol::deriveFinalSettlement` 对路径 2 返回的 `protocolFee` 仍是折扣前的 `P`；交易者净输出 = 实际核心毛输出 − (`P − 折扣金额`)，相对折后目标的 overfill 全部归用户、不再收协议费。Lens 用同样的规则报价。本条里 LP fee 与无折扣时逐 wei 相等、Lens 报价与成交逐 wei 相等，在标准池状态下成立；其余状态的已知差额见 §21.3。可执行性：无折扣时被成交前检查拦下的请求，带折扣时同样被拦下；成交后的完整成交检查比较的是更小的折后目标，不带折扣时可执行的请求带折扣时必可执行；反方向不总成立——不带折扣时因完整成交检查回滚的个别请求，带折扣时可以成交，见 §21.3 第 5 条。
+- 路径 2 的派生规则：`P` 以未打折计划为准（= 未打折核心输出目标 − 请求净输出，§8.2），在 beforeSwap 内得出，不随折扣变化；折后核心输出目标 = 请求净输出 + (`P − 折扣金额`)，即未打折目标 − 折扣金额，hook 在输出侧的预留额 = `P − 折扣金额`。LP fee 取同一请求无折扣时的金额：对未打折核心输出目标做一次曲线计算得到未打折核心输入，再按输入侧 LP fee 的标准公式计算；这次曲线计算只发生在带折扣的路径 2 swap 上，在成交后执行，按裁入全范围后的交易者有效停止价沿刻度位图字边界分段计算（与 Uniswap v4 核心成交等构），并校验算出的核心输出恰等于未打折目标，否则以 `FinalTargetNotExecutable` 回滚（绝不给出偏低的 LP fee）。交易者实付输入 = 实际核心输入 + 该 LP fee。检查按发生时机分成三组。成交前、以未打折的数为准：容量与可执行性检查（`OrdinarySwapMath.sol::revertIfFinalTargetIsNotExecutable`，按有效停止价沿字边界分段判断并含全范围端点的价格检查），以及未打折核心输出目标的 int128 可表示性检查。成交后、以折后目标为准：swap context 里的目标一致性，以及完整成交检查（实际核心输出小于折后核心输出目标时回滚 `ExactOutputPartialFill()`）。同样在成交后、但用的是未打折的数：上面那次曲线计算（算出的核心输出不等于未打折目标时回滚），以及未打折用户输入的 int128 可表示性检查（`AmountNotRepresentable`）；这两处在成交后回滚同样让整笔 swap 作废，对交易者的效果与成交前回滚相同。`OrdinarySwapMath.sol::deriveFinalSettlement` 对路径 2 返回的 `protocolFee` 仍是折扣前的 `P`；交易者净输出 = 实际核心毛输出 − (`P − 折扣金额`)，相对折后目标的 overfill 全部归用户、不再收协议费。Lens 用同样的规则报价。本条里 LP fee 与无折扣时逐 wei 相等、Lens 报价与成交逐 wei 相等，在跨刻度位图字边界及恰好填满交易者内部价格限制时同样成立（见 §21.3）。可执行性：`OrdinarySwapMath.sol::revertIfFinalTargetIsNotExecutable` 按交易者有效停止价沿刻度位图字边界分段判断，不可完整成交的未打折目标在成交前即回滚 `FinalTargetNotExecutable`，因此带折扣与不带折扣的可执行性判定及 Lens 与执行的可执行性判定处处一致（见 §21.3）。
 - 路径 3、4 的 `P` 只有成交后才知道，在 afterSwap 内调用。
 - beforeSwap 取得的结果必须经 transient swap context 带到 afterSwap：`SwapContext` 追加 `rebate`、`discount` 两个 transient 字段（`MemeverseTransientState.sol`，列入改动清单 §9.3、§20；字段布局属实现细节，本文只要求追加这两个字段、不改变既有字段的含义；实际布局记入 [ARCHITECTURE.md §4](../../ARCHITECTURE.md)）；afterSwap 不得重新向 Registry 取值。
 - 现行协议费收取点不变：路径 1 在 beforeSwap 收取；路径 2–4 在 afterSwap 经 `SwapFacet.sol::_collectProtocolFee` 收取。
@@ -392,7 +391,7 @@ bindReferral(referee, referrer):            // onlyRegistrar
   - 计价口径：LP fee 以输入币计，协议费以协议费币种计；两者同币种时相加后恰少折扣金额，不同币种时（协议费币腿在输出侧的路径 2、3）是「LP fee 不变 + 协议费少折扣金额」，不跨币种相加；
   - preview == execution（§12）；
   - 任一步失败原子回滚。
-- 适用范围：上面「LP fee 与同一请求无折扣时逐 wei 相等」与「preview == execution」两条在标准池状态下成立；其余状态的已知差额见 §21.3。
+- 适用范围：上面「LP fee 与同一请求无折扣时逐 wei 相等」与「preview == execution」两条在跨刻度位图字边界及恰好填满交易者内部价格限制时同样成立（见 §21.3；与曲线步进无关的报价例外见 §12 与 [uniswap-v4.md §3.2–§3.3](../swap/uniswap-v4.md)）。
 - 守恒（同币种）：`国库 + 推荐返佣金额 + 折扣金额 = P`；`推荐返佣金额 + 折扣金额 <= P`。hook 侧守恒防御检查：`返佣 + 折扣 > P` 时 revert `ReferralAmountExceedsProtocolFee()`。
 - 协议费币腿与币种沿用现行 `MemeverseSwapFeeBase.sol::_resolveSwapFeeContext`（`protocolFeeOnInput = 输入已注册 || !输出已注册`；注册表 `supportedProtocolFeeCurrencies`，由 `MemeverseUniswapHookUpgradeable.sol::setProtocolFeeCurrency` 维护）；规则本体见 [uniswap-v4.md §3.3](../swap/uniswap-v4.md)。返佣和折扣都用该币种。
 - 合格币种需同时满足两个条件：该币种在 hook 注册为协议费币种（`supportedProtocolFeeCurrencies`，由 `MemeverseUniswapHookUpgradeable.sol::setProtocolFeeCurrency` 维护）；Registry 的 `A[currency] > 0`。`A = 0` 不合格：绑定与首笔时钟照常，但不产生推荐返佣、折扣和活跃，国库拿完整协议费。PT/POL 两侧都不是 uAsset，不设 `A`，经济效果为零。
@@ -477,7 +476,7 @@ bindReferral(referee, referrer):            // onlyRegistrar
 - `eligible` = 该笔是否产生推荐经济效果：这一笔的推荐人非无且币种为合格币种（§9.3：hook 已注册为协议费币种 且 `A[currency] > 0`）且在返佣窗口内。Registry 预览只按 `A` 判定、不读 hook 的币种注册；配置期互检（§9.3）使 `A > 0` 且未注册的状态不能由 setter 产生，仅升级前遗留的 `(supported=false, A>0)` 状态下，预览返回 `eligible = true` 与非零金额而执行在返回金额非零时被 hook 以 `ReferralCurrencyNotSupported` 回滚（返回 0 的 dust 不触发回滚，见 §21.2）；该遗留状态由部署断言（仅覆盖环境变量中配置了地址的币种，其阈值由脚本常量按 `decimals()` 换算）、运维人工检查与链上 fail-closed 守卫处理。此时 Lens 不复现 `ReferralCurrencyNotSupported`：它对这笔将被 hook 拒绝的 swap 照常给出报价（`test/referral/ReferralLensQuote.t.sol::test_UnderTheExcludedMisconfiguration_QuotePreviewsWhatTheSwapRefuses`）。
 - `previewReferral` 在 `firstTradeAt == 0` 时返回全 0；`previewFirstSwap` 在 `firstTradeAt != 0` 时返回全 0。
 - 两个 preview 与两个入口（`onFirstSwap`、`onReferredSwap`）共用同一条「这一笔的推荐人」规则（`swapReferrer`，§5.1）与同一个纯计算部分，不写状态。`previewFirstSwap` 模拟 `onFirstSwap` 的绑定规则，按 `firstTradeAt = now` 计算完整的 730 / 365 天窗口。
-- preview == execution：报价的四条路径与执行共用 `OrdinarySwapMath` 的 discount 字段，不能复制费率公式；同一状态下报价与执行的推荐返佣、折扣一致。Lens 对预览结果做与 hook 相同的守卫：`返佣 + 折扣 > P` 时报价 revert `ReferralAmountExceedsProtocolFee()`，与执行一致。路径 2 的报价：`estimatedUserOutputAmount` = 请求净输出，`estimatedUserInputAmount` = 折后核心输出目标的曲线反推出的核心输入 + 未打折的 LP fee。报价与成交的逐 wei 相等在标准池状态下成立；其余状态的已知差额见 §21.3。
+- preview == execution：报价的四条路径与执行共用 `OrdinarySwapMath` 的 discount 字段，不能复制费率公式；同一状态下报价与执行的推荐返佣、折扣一致。Lens 对预览结果做与 hook 相同的守卫：`返佣 + 折扣 > P` 时报价 revert `ReferralAmountExceedsProtocolFee()`，与执行一致。路径 2 的报价：`estimatedUserOutputAmount` = 请求净输出，`estimatedUserInputAmount` = 折后核心输出目标的曲线反推出的核心输入 + 未打折的 LP fee。报价与成交的逐 wei 相等在跨刻度位图字边界及恰好填满交易者内部价格限制时同样成立（见 §21.3）。
 - 绑定校验：Lens 在非零 trader、非零 `params.amountSpecified` 且 `hook.referralRegistry()` 非零的报价中，调用 preview 前校验 `registry.hook() == address(hook)`；不相等（Registry 尚未 `setHook` 或已绑定其它 hook）时以与执行相同的 `NotHook` 回滚，不返回报价（与 §19.2 的 fail-closed 要求同向）。零金额报价、`trader == address(0)` 与 `hook.referralRegistry() == address(0)` 不触发该检查（与既有预览路径一致）。`Registry.hook() == hook` 是正常部署不变量（`setHook` 一次性；cache resolved 前必有该 hook 的 `onFirstSwap` 成功调用），该 fail-closed 只在该不变量被破坏的部署态生效，不改写常态 preview == execution 口径（§17 第 9 条、[invariants.md](../invariants.md) INV-20）。测试 `test/referral/ReferralLensQuote.t.sol::test_RegistryHookUnbound_QuoteRevertsNotHook`、`::test_RegistryBoundToAnotherHook_QuoteRevertsNotHook`。
 - 成立前提：报价入口传入的 `referrerHint` 与实际执行时 `hookData` 前 20 字节一致，且其余状态相同；对全部用户状态成立（首笔、已交易未绑定、已绑定）。不带地址的报价（Lens / Router `quoteSwap`，等价 `referrerHint = address(0)`）就是「不传地址的那笔交易」的报价，只对不带地址的执行成立。
 - 不带地址的报价对「带地址的执行」不是保守报价（§23.1 的 D2、D7）：执行按所传地址的档位与折扣设置结算，该地址的有效折扣更低时，报价承诺的金额优于成交——用户实付的协议费比报价多。传了地址的集成方必须用 `quoteSwapWithReferrer` 报同一个地址，不论用户处于哪种状态；是否带地址由各集成方自行决定，本规范不规定任何前端（含官方前端）是否带地址。
@@ -597,7 +596,7 @@ struct SwapQuote {
 - `trader == address(0)`：不触发任何 preview，`referralRebateAmount` 与 `referralDiscountAmount` 为 0（`test/referral/ReferralLensQuote.t.sol::test_RoutesThePreviewByTheRegistryTradeClock`）。
 - 口径：
   - `estimatedUserInputAmount` / `estimatedUserOutputAmount` = 折后交易者金额。
-  - `estimatedLpFeeAmount` 不因折扣调整：四条路径都与同一请求无折扣时的报价逐 wei 相等（路径 2 同样按未打折核心输入计算）。该相等与交易者金额（`estimatedUserInputAmount` / `estimatedUserOutputAmount`）同成交的逐 wei 相等，在标准池状态下成立；其余状态的已知差额见 §21.3。
+  - `estimatedLpFeeAmount` 不因折扣调整：四条路径都与同一请求无折扣时的报价逐 wei 相等（路径 2 同样按未打折核心输入分段回放计算），且该相等与交易者金额（`estimatedUserInputAmount` / `estimatedUserOutputAmount`）同成交的逐 wei 相等在跨刻度位图字边界及恰好填满交易者内部价格限制时同样成立（见 §21.3）。
   - `estimatedProtocolFeeAmount` = 交易者实际承担的协议费 = `P − 折扣金额`。
 - 恒等式：
   - 协议费币腿在输入侧（协议费与 LP fee 同币种）时，`estimatedLpFeeAmount + estimatedProtocolFeeAmount = 交易者实付总费`；输出侧协议费与 LP fee 不同币种，不得相加。
@@ -707,7 +706,7 @@ event EpochStarted(uint64 epochStart);
 
 本节是推荐服务不变量的对应清单；自包含权威条目写在 [invariants.md](../invariants.md) INV-20「推荐返佣偿付能力、protocol fee 拆分守恒与关系不变量」。
 
-1. LP 份额恒定：LP 不因推荐折扣少收——四条路径的 LP fee 都与同一请求无折扣时逐 wei 相等；路径 2 的核心交换虽然变小，LP fee 仍按未打折的那笔交换计算（§9.2）。LP 份额名义上为毛费 `F` 的 65%：输入侧 protocol share 向下取整、余数归 LP；输出侧币腿上协议费是 grossed-up 金额（§8.2）。逐 wei 相等在标准池状态下成立；其余状态的已知差额（带折扣那笔按回放算出的 LP fee 少 0–1 wei，从不多收）见 §21.3。
+1. LP 份额恒定：LP 不因推荐折扣少收——四条路径的 LP fee 都与同一请求无折扣时逐 wei 相等（含跨刻度位图字边界与恰好填满交易者内部价格限制，见 §21.3）；路径 2 的核心交换虽然变小，LP fee 仍按未打折的那笔交换沿字边界分段回放计算（§9.2）。LP 份额名义上为毛费 `F` 的 65%：输入侧 protocol share 向下取整、余数归 LP；输出侧币腿上协议费是 grossed-up 金额（§8.2）。
 2. 拆分守恒：同币种 `国库 + 推荐返佣金额 + 折扣金额 = P`；`推荐返佣金额 + 折扣金额 <= P`；舍入差进国库。一笔 swap 的返佣 + 折扣按这一笔的推荐人（§5.1）计算，且 `推荐返佣比例 + 有效折扣比例 <= 1500 bps`（占 `F`）。
 3. custody 偿付：`rebateCustody[currency] == Σ pendingRebate[*][currency]`（按币种）；hook 在币种 `c` 的代币余额 `>= rebateCustody[c]`（custody 计数有真实代币背书）；LP fee 与返佣 custody 分账，claim 不能动 LP fee。
 4. 绑定不可改：任何已有绑定不被任何路径替换；写入路径两条——外部 registrar、hook 首笔，两者都只写空槽（§4.2）；首笔交易之后任何路径都不再写入绑定（`TRADED_UNBOUND` 为终态），传地址不产生绑定。
@@ -715,7 +714,7 @@ event EpochStarted(uint64 epochStart);
 6. 活跃每 epoch 每 referee 至多一次，记给这一笔的推荐人——每个 referee 每 epoch 至多让一个推荐人的 `activeCount` 加 1；档位 = `max(activeCount[e], activeCount[e − 1])`（`e == 0` 时上一 epoch 取 0）；无逐关系循环、无批量任务。
 7. 期限独立：返佣 730 天、折扣 365 天，起点都是 `firstTradeAt`；折扣到期后折扣金额归国库，推荐返佣继续到 730 天；730 天后两者都停，pending 仍可领。
 8. 资格排除与配置期互检：PT/POL 与 `A = 0` 的币种不产生推荐返佣、折扣和活跃（正常 swap 成功、国库拿完整协议费）；配置期互检保证 `A > 0` 的币种必已注册为协议费币种（`setActivityThreshold` / `setProtocolFeeCurrency`，§9.3）。升级前遗留的 `(supported=false, A>0)` 状态：Registry 返回非零返佣或折扣时 hook 以 `ReferralCurrencyNotSupported(currency)` 回滚；返回 0 的 dust 不触发回滚、Registry 仍可能写活跃账本（残余风险，§21.2）。
-9. preview == execution（成立前提见 §12：报价入口的 `referrerHint` 与执行 `hookData` 前 20 字节一致且其余状态相同，对全部用户状态成立；不带地址的报价只对不带地址的执行成立）：在标准池状态下成立，其余见 §21.3。
+9. preview == execution（成立前提见 §12：报价入口的 `referrerHint` 与执行 `hookData` 前 20 字节一致且其余状态相同，对全部用户状态成立；不带地址的报价只对不带地址的执行成立；跨刻度位图字边界及恰好填满交易者内部价格限制时同样逐 wei 相等，见 §21.3）。
 10. cache 不变：`referralCache[principal].resolved` 为 true 当且仅当 hook 最近一次从 Registry 得到的 `firstTradeAt != 0`（Registry 如实返回时即 `firstTradeAt[principal] != 0`，§5.2）。
 11. 期限延长只向前；空档不补 pending、活跃、档位；已过期但新期限覆盖当前时间的关系才恢复（§18.4；「只向前」是治理承诺，不做链上强制）。
 12. 升级保留：Registry 升级不丢关系；hook 升级不丢 cache 和 Registry 地址。
@@ -884,21 +883,13 @@ address referralRegistry;      // initialize 一次性写入；存 storage，不
 - 归因规则在不可升级的 Lens 里：归因规则的一部分写在不可升级的 Lens 里，规则再改需要重新部署 Lens 与 Router。
 - 链下统计口径：链下统计不能再用绑定关系判断一笔返佣归谁，要读事件里的 `referrer`。
 
-### 21.3 已知的报价与舍入偏差（已决定：本次不处理）
+### 21.3 报价、可执行性与路径 2 回放的 v4 等构多段步进（已解决）
 
-下面所列偏差只发生在 §1.1 定义的「标准池状态」以外的状态；以下偏差已由源码与测试双重证实。用户 2026-12-13 决定：本次推荐返佣任务不处理这组偏差，先把推荐服务完成；修复留到之后另行安排（§23.3）。在另行安排之前不改现有报价代码。
-
-- 成因：v4 核心成交（`Pool.sol` 的 swap 循环）每到一个刻度位图字边界——256 × tickSpacing 的整数倍——就分一段、各取整一次，即使流动性不变；而现有报价数学（`OrdinarySwapMath.sol::calculateOriginalRequestCurve`、`OrdinarySwapMath.sol::calculateFinalQuoteCurve`）与路径 2 的未打折核心输入回放（`OrdinarySwapMath.sol::calculateUndiscountedExactOutCoreInput`）都只回放一段曲线。这部分报价数学在推荐服务改动之前就是如此，本次没有改它。
-- 偏差清单（数字都是实测）：
-  1. 报价输出：exact-in 的价格路径跨字边界时，报价比成交多报输出。向下跨边界：不带折扣多报 2 wei（969,069,076,428,050,603 对 969,069,076,428,050,601）。向上跨边界：带折扣、费在输入侧、从 tick −200 下方向上穿过的一例多报 1 wei（993,753,107,960,311,032 对 993,753,107,960,311,031；`test/referral/ReferralEndToEnd.t.sol::test_WordEdge_QuotePromisesMoreOutputThanTheSwapDelivers` 的第二个用例）。向上跨边界实测 142 次无偏差只对路径 2（exact-out、费在输出侧）的核心输入成立（核心输入与其单段回放相比零偏差），不适用于 exact-in 的报价输出。
-  2. 路径 2 带折扣：跨字边界时报价的输入比实付少 2 wei，其余金额精确。
-  3. LP fee：向下跨字边界时，带折扣那笔按回放算出的 LP fee 比不带折扣那笔实际付给 LP 的少 0–1 wei（147 次采样中 12 次少 1 wei），从不多收；每一次采样里 `国库 + 返佣托管 + 折扣 = P` 与 hook 的 delta 入账 = take 合计都精确成立。
-  4. 恰好填满交易者设置的价格限制：路径 4 的报价输入比实付少 15 wei（带不带折扣相同）；路径 2 不带折扣的 swap 实收 LP fee 比它自己的报价多 1 wei，带折扣的 swap 精确结算其报价。
-  5. 容量角落：价格限制被跨字边界到达、请求量恰等于一步容量时，不带折扣回滚 `ExactOutputPartialFill()`，带折扣成交；此时报价与 Lens 对不带折扣的那个请求判为可执行。
-- 恒成立的性质：不带折扣时可执行的路径 2 请求，带折扣时必可执行（折后目标更小，价格路径是前缀）。第 5 条只是这句话的反方向在 1 wei 上不成立。
-- 影响：把报价直接当作 `amountOutMinimum` / `amountInMaximum` 的调用方在这些状态下会差几个 wei 而回滚；集成方必须带滑点。
-- 处理方式：本次不处理（见本节开头）。下列三个选项保留为将来的候选，未选定：(a) 记为已知偏差，推荐服务交付后另开一轮，让报价数学与路径 2 的回放像 v4 核心一样分段计算；(b) 推荐服务交付后立即另开一轮修复；(c) 接受。
-- 钉住这些行为的测试：`test/referral/ReferralEndToEnd.t.sol::test_WordEdge_QuotePromisesMoreOutputThanTheSwapDelivers`；`test/referral/ReferralSwapDifferential.t.sol` 的 `ReferralSwapWordEdgeTest` 与 `test/referral/ReferralSwapDifferential.t.sol::test_PriceLimitReachedAcrossAWordEdge_CapacityIsOneWeiAboveTheCoreFill`；`test/referral/ReferralLensQuote.t.sol::test_WordEdge_AtTheOneStepCapacity_TheLensCallsTheRequestExecutableWhileTheUndiscountedSwapReverts` 与 `test/referral/ReferralLensQuote.t.sol::test_ExactOutWithFeeOnInput_ExactlyFillingAPriceLimit_PinsTheQuotedInputBelowTheSettledInput`。
+- 共享多段步进模型（唯一 canonical 见 [uniswap-v4.md §3.2](../swap/uniswap-v4.md)，已批准并采纳见 §23.3）：普通动态 swap 在链上单一全范围仓位（`[-887200, 887200]`、`tickSpacing = 200`）下的 v4 等构位图字分段步进、O(1) 有效停止价解析与目标有界可执行性步进（`OrdinarySwapMath.sol::revertIfFinalTargetIsNotExecutable`，在目标填满或抵达有效停止价时即停止，替代热路径前置的全范围容量求和），以及精确报价曲线、显式容量求和与单段 PIF 估算的职责分层，均以 [uniswap-v4.md §3.2](../swap/uniswap-v4.md) 为准。
+- 推荐域落地与原单段偏差消除：
+  - 路径 2（exact-out、协议费在输出侧）未打折核心输入回放（`OrdinarySwapMath.sol::calculateUndiscountedExactOutCoreInput`）采纳同一按交易者裁切后有效停止价的目标有界位图字分段步进，带折扣时的 LP fee 在跨刻度位图字边界与恰好填满交易者内部价格限制时均与无折扣时逐 wei 相等。
+  - 报价（`MemeverseUniswapHookLens.sol::quoteSwap` / `::quoteSwapWithReferrer`、`MemeverseSwapRouter.sol::quoteSwap`，以及无折扣时的 `MemeverseUniswapHookUpgradeable.sol::quoteSwapFeeWithContext`）在跨刻度位图字边界与恰好填满交易者内部价格限制时与实际成交逐 wei 相等（与曲线步进无关的既有文档例外保持不变：`referrerHint` 与 `hookData` 不一致、PoolManager unlock 中途原始余额不足导致输入侧费用 take 回滚、升级前遗留的 `(supported=false, A>0)` 币种、`Registry.hook()` 失配及零金额兼容预览）。
+  - Lens 可执行性与 `beforeSwap` 可执行性（`FinalTargetNotExecutable`）及路径 2 折前/折后可执行性判定均与 v4 核心可成交性处处一致。
 
 ## 22. 验收
 
@@ -907,13 +898,13 @@ address referralRegistry;      // initialize 一次性写入；存 storage，不
 - 绑定：registrar 未绑定 / 已 `LOCAL` / 交易后 / 自绑 / 零地址 / 未授权；首笔无推荐人地址 / 有推荐人地址 / 自推荐人地址 / 已 `LOCAL`（带不同的有效地址也不改绑定、不发绑定事件）/ 零费 / PT/POL；`onFirstSwap` 在时钟已存在时幂等（不写、不发事件）；首笔之后按 §5.4 的行为表逐行断言——带有效地址只归因这一笔、不写绑定，不带地址按绑定；preorder 不写；每链独立；`onFirstSwap` 返回 `firstTradeAt = 0` 时不写 cache、该笔 swap 国库拿完整 `P` 且不调 `onReferredSwap`、下一笔再次调 `onFirstSwap` 并在拿到非零时钟后写 cache，返回自身地址时按未绑定写 cache（防御处理与守恒守卫各项用 stub Registry 构造异常返回值）；两种异常同时出现（返回 `(principal, 0)`）时不写 cache、下一笔再次询问。
 - hook 调用条件：四条路径都把这一笔的地址传给 `onReferredSwap`；cache 未解析时不调；cache 已解析但未绑定且地址无效时不调，地址有效时调一次且调用后 cache 的 `referrer` 仍为 0；cache 已绑定时 `referrerHint` 为 0 也调；cache 只由 `onFirstSwap` 写入，每次 swap 之后 cache 的 `referrer` 等于 Registry 绑定。
 - 档位：`A` 按币种；UUSD / UETH / UBNB；任一币种达标一次；跨币种不求和；epoch 重置；`lastActiveEpoch` 防重复；T1 / T2 / T3 边界 14 / 15 / 49 / 50；`max(current, previous)`；降档；每链独立；730 天后不计活跃；365–730 天推荐返佣仍计；epoch 0 首次达标计 1、同一 epoch 第二次不重复、`e = 1` 再次计 1；活跃记给这一笔的推荐人，同一 referee 同一 epoch 先经 B 达标后，不带地址的 swap 不再给 A 加 1。
-- 分账：折扣比例 clamp；推荐返佣比例 = 总让利 − 折扣；默认折扣 = 下限；T1 0 / 5；T2 2.5 / 7.5；T3 5 / 10；改档后 clamp；改折扣只影响之后；舍入；折扣到期归国库；推荐返佣到期停止；路径 2：交易者取得请求净输出（与无折扣时相同）、少付输入币（少付的量 = 未打折目标的核心输入 − 折后目标的核心输入，各按 v4 曲线取整），hook 输出侧预留 = `P − 折扣金额`，国库 = `P − 返佣 − 折扣`，LP fee 与无折扣时逐 wei 相等（在标准池状态下成立，其余见 §21.3）；带折扣时多一次曲线计算（未打折核心输入），算不完整即回滚。
+- 分账：折扣比例 clamp；推荐返佣比例 = 总让利 − 折扣；默认折扣 = 下限；T1 0 / 5；T2 2.5 / 7.5；T3 5 / 10；改档后 clamp；改折扣只影响之后；舍入；折扣到期归国库；推荐返佣到期停止；路径 2：交易者取得请求净输出（与无折扣时相同）、少付输入币（少付的量 = 未打折目标的核心输入 − 折后目标的核心输入，各按 v4 曲线取整），hook 输出侧预留 = `P − 折扣金额`，国库 = `P − 返佣 − 折扣`，LP fee 与无折扣时逐 wei 相等（含跨刻度位图字边界与恰好填满交易者内部价格限制，见 §21.3）；带折扣时多一次曲线计算（未打折核心输入），算不完整即回滚。
 - 期限：`firstTradeAt` 起算；730 / 365 边界；pending 到期可领；升级期限只向前，空档不补；已过期但新期限覆盖当前时间的恢复；仍有效的延长；`referrerExpiresAt` / `discountExpiresAt` 首笔前返回 0、首笔后返回 `firstTradeAt + 期限常量`。
 - 领取：pending 清零；hook 转账；零 pending；recipient 为零；`rebateCustody` 不足 revert `InsufficientRebateCustody`；不能动 LP fee；重入。
 - 权限：registrar / hook / owner；`setHook` 一次性；`setReferrerDiscountBps` 本人；`transferOwnership` 仅 owner、零地址拒绝、发 `OwnershipTransferred`；合约上没有 `renounceOwnership`。
-- 预览：Lens 四条路径 == 执行（在标准池状态下成立，其余见 §21.3）；§12 表的每一种用户状态都覆盖，相等断言经 `quoteSwapWithReferrer` 且地址与执行的 hookData 一致；`TRADED_UNBOUND` 加有效地址：报价与执行都按该地址计算；不带地址的 `quoteSwap` 只与不带地址的执行相等；折扣 / 档位；PT/POL；Lens 对预览结果的守恒守卫：Registry 预览返回 `返佣 + 折扣 > P` 时 `quoteSwap` / `quoteSwapWithReferrer` revert `ReferralAmountExceedsProtocolFee`。
+- 预览：Lens 四条路径 == 执行（含跨刻度位图字边界与恰好填满交易者内部价格限制，见 §21.3）；§12 表的每一种用户状态都覆盖，相等断言经 `quoteSwapWithReferrer` 且地址与执行的 hookData 一致；`TRADED_UNBOUND` 加有效地址：报价与执行都按该地址计算；不带地址的 `quoteSwap` 只与不带地址的执行相等；折扣 / 档位；PT/POL；Lens 对预览结果的守恒守卫：Registry 预览返回 `返佣 + 折扣 > P` 时 `quoteSwap` / `quoteSwapWithReferrer` revert `ReferralAmountExceedsProtocolFee`。
 - 路径 1 容量边界：折后核心输入目标恰等于容量与超出容量的边界例（§9.2）。
-- 路径 2 可执行性：成交前的容量检查与未打折核心输出目标的 int128 可表示性检查按未打折的数做，所以这些检查回滚的请求带折扣时同样回滚；成交后另有按未打折的数做的两处检查——未打折目标的曲线回放（算不完整回滚 `FinalTargetNotExecutable`）与未打折用户输入的 int128 可表示性检查（`AmountNotRepresentable`）——它们回滚同样让整笔 swap 作废；成交后的完整成交检查比较折后目标，不带折扣时可执行的请求带折扣时必可执行；可执行的请求带折扣时取得请求净输出；Lens 对同一请求给出同样的可执行性判断与回滚结果（路径 1 同理：折后核心输入目标更大而回滚时，Lens 与执行一致）。例外见 §21.3 第 5 条。
+- 路径 2 可执行性：成交前的容量与可执行性检查和未打折核心输出目标的 int128 可表示性检查按未打折的数做，所以这些检查回滚的请求带折扣时同样回滚；成交后另有按未打折的数做的两处检查——未打折目标的曲线回放（算不完整回滚 `FinalTargetNotExecutable`）与未打折用户输入的 int128 可表示性检查（`AmountNotRepresentable`）——它们回滚同样让整笔 swap 作废；成交后的完整成交检查比较折后目标，不带折扣时可执行的请求带折扣时必可执行；可执行的请求带折扣时取得请求净输出；Lens 对同一请求给出同样的可执行性判断与回滚结果（路径 1 同理：折后核心输入目标更大而回滚时，Lens 与执行一致）。因 `OrdinarySwapMath.sol::revertIfFinalTargetIsNotExecutable` 按交易者有效停止价沿刻度位图字边界分段判断，不可完整成交的 exact-out 目标在 `beforeSwap` 即回滚 `FinalTargetNotExecutable`，跨字边界与恰好填满内部价格限制时同样一致（见 §21.3）。
 - 路径 2 边界：折扣金额 = `P`（hook 预留为 0、核心输出目标等于请求净输出；诚实 Registry 下不可达，用 stub Registry 或数学层单测覆盖）；最小请求（`P = 1 wei`）——路径 2 上 `P = 0` 不可能出现（池费率至少 100 bps、目标向上取整，`P` 至少 1 wei），`P = 0`（仍调 `onReferredSwap`，各项为 0）由协议费在输入侧那条路径（路径 1）的既有测试覆盖（`test/referral/ReferralSwapSettlement.t.sol::test_ZeroProtocolFeeIsStillReportedForABoundPrincipal`）；折扣已过期而返佣未到期（折扣 0、返佣 > 0）；首笔 swap 同时绑定并取折扣（`onFirstSwap` 之后同一笔调 `onReferredSwap`，四条路径）。
 - 升级：Registry `_authorizeUpgrade` 不设自定义 code 校验（无代码目标在 UUPS 升级路径内 fail closed——`proxiableUUID()` 探针的空返回使 ABI-decode 失败并以空数据 revert，不产生命名错误），没有 endpoint 守卫；Registry 存储保留；hook cache 与 Registry 地址保留（`referralRegistry` 从 hook storage 读取，升级后不变）；期限升级只向前；hook 部署脚本对 Registry 的探测（`hook()` 调用失败（revert、无返回数据、无法解码）或已绑定其它 hook 时以命名错误 revert 且不消耗 salt；同 nonce 重跑且已绑定到本 hook 时通过）；升级前预检：`hook.referralRegistry()` 返回 Registry proxy 地址。
 - 配置期互检与部署批次顺序：`setActivityThreshold` 的 `amount = 0` 停用且不设跨合约互检条件，`amount > 0` 未 `setHook` 时 revert `HookNotBound()`、币种未注册时 revert `ActivityThresholdCurrencyUnsupported(hook, currency)`；`setProtocolFeeCurrency` 的 `supported = true` 不设跨合约互检条件，`supported = false` 在 `activityThreshold(currency) != 0` 时 revert `ActivityThresholdSet(currency, threshold)`；完整 setter 条件、既有 `onlyOwner` 与地址校验及配置期不变量详见 §9.3。`setHook` 不遍历阈值。脚本 `referral` 批次只部署并配置 registrar（不写阈值），`referralwire` 在 `setHook` 后写阈值；广播者 != owner 的上报顺序为 registrars → `setHook` → `setActivityThreshold`；`checkReferralDeployment` 校验 registrars 与 thresholds 均已生效。
@@ -935,22 +926,22 @@ address referralRegistry;      // initialize 一次性写入；存 storage，不
 
 ### 22.2 不变量 / 模糊测试
 
-- LP fee 不因折扣变化（四条路径都与同一请求无折扣时逐 wei 相等——在标准池状态下成立，其余状态的已知差额见 §21.3）；同一请求在有折扣与无折扣两态下：路径 1 的核心输入目标 = 未打折目标 + 折扣金额；路径 2 的核心输出目标 = 未打折目标 − 折扣金额；`国库 + 推荐返佣金额 + 折扣金额 = P`；`推荐返佣金额 + 折扣金额 <= P`；交易者侧的差额见下方第 3、4 条。
+- LP fee 不因折扣变化（四条路径都与同一请求无折扣时逐 wei 相等，含跨刻度位图字边界与恰好填满交易者内部价格限制，见 §21.3）；同一请求在有折扣与无折扣两态下：路径 1 的核心输入目标 = 未打折目标 + 折扣金额；路径 2 的核心输出目标 = 未打折目标 − 折扣金额；`国库 + 推荐返佣金额 + 折扣金额 = P`；`推荐返佣金额 + 折扣金额 <= P`；交易者侧的差额见下方第 3、4 条。
 - 任何已有绑定不被任何路径替换；`referrer != referee`。
 - 活跃每 epoch 每人一次，每个 referee 每 epoch 至多让一个推荐人的 `activeCount` 加 1；档位按 `max`；无循环 / 批量。
 - PT/POL 与 `A = 0` 无经济效果。
 - 期限延长只向前；空档不补 pending / 活跃 / 档位；已过期但新期限覆盖当前时间才恢复。
 - `rebateCustody[currency] == Σ pendingRebate[*][currency]`（按币种），claim 不能动 LP fee；每笔 swap 与每次 claim 后 hook 在币种 `c` 的代币余额 `>= rebateCustody[c]`。
-- preview == 执行，覆盖 §12 表的全部用户状态（首笔前已绑定 / 未绑定、已交易未绑定、已绑定，各带或不带有效地址）；在标准池状态下成立，其余见 §21.3。相等断言经 Lens `quoteSwapWithReferrer` 且地址与执行 hookData 一致；不带地址的 Lens / Router `quoteSwap` 只对不带地址的执行断言相等。
+- preview == 执行，覆盖 §12 表的全部用户状态（首笔前已绑定 / 未绑定、已交易未绑定、已绑定，各带或不带有效地址），含跨刻度位图字边界与恰好填满交易者内部价格限制（见 §21.3）。相等断言经 Lens `quoteSwapWithReferrer` 且地址与执行 hookData 一致；不带地址的 Lens / Router `quoteSwap` 只对不带地址的执行断言相等。
 - swap 四路径不变量与属性测试（必须成套，缺一不算完成）。手法：同一笔请求、同一个池子状态跑两遍——先按没有推荐关系成交一遍，回滚到成交前的状态，再按有推荐关系成交，逐 wei 对比（下称「两遍对比」）；全程使用真实 v4 PoolManager；并对请求量、费率、池子状态、档位、折扣设置与时间（跨 365 / 730 天窗口）做随机模糊测试。必须成立：
-  1. LP fee 不因折扣变化：四条路径的 LP fee 两遍逐 wei 相等——在标准池状态下成立；其余状态的已知差额见 §21.3。
+  1. LP fee 不因折扣变化：四条路径的 LP fee 两遍逐 wei 相等（含跨刻度位图字边界与恰好填满交易者内部价格限制，见 §21.3）。
   2. 协议费守恒：`P` 独立取得——取同一请求在无推荐关系那一遍的协议费（即那一遍的国库实收），不取自事件；有推荐关系那一遍的国库实收 + 返佣托管增量 + 折扣金额 = `P`，国库实收 ≥ 0，并与 `ProtocolFeeCollected`、`ReferralRebateAccrued`、`RefereeDiscountApplied` 三个事件逐 wei 一致。
-  3. 指定侧不变、另一侧不劣：exact-in 两遍输入相同、有折扣时输出不少；exact-out 两遍输出相同、有折扣时输入不多。其中路径 3 的输出恰多折扣金额，路径 4 的输入恰少折扣金额；路径 1、2 的差额等于第 4 条独立算出的值（v4 对成交后价格取整，极小的折扣可能让两遍的金额逐 wei 相同）。其中的逐 wei 相等在标准池状态下成立；其余状态的已知差额见 §21.3。
-  4. 路径 2 少付的输入 = 未打折核心输出目标的核心输入 − 折后核心输出目标的核心输入；路径 1 多得到的输出同理按两个核心输入目标各自算出（都按 v4 曲线与取整独立计算）。该等式在标准池状态下成立；其余状态的已知差额见 §21.3。
+  3. 指定侧不变、另一侧不劣：exact-in 两遍输入相同、有折扣时输出不少；exact-out 两遍输出相同、有折扣时输入不多。其中路径 3 的输出恰多折扣金额，路径 4 的输入恰少折扣金额；路径 1、2 的差额等于第 4 条独立算出的值（v4 对成交后价格取整，极小的折扣可能让两遍的金额逐 wei 相同）；跨刻度位图字边界与恰好填满交易者内部价格限制时同样逐 wei 相等（见 §21.3）。
+  4. 路径 2 少付的输入 = 未打折核心输出目标的核心输入 − 折后核心输出目标的核心输入；路径 1 多得到的输出同理按两个核心输入目标各自算出（都按 v4 曲线与取整独立计算）。该等式在跨刻度位图字边界与恰好填满交易者内部价格限制时同样成立（见 §21.3）。
   5. 余额守恒：每一步 swap 前后，每种代币在交易者、LP、国库、返佣托管、池子与 hook 之间的余额总和不变（没有人多拿或少拿）；领取步骤单独核对「托管减少量 = 领取人收到量」。
   6. 记账平衡：hook 的 delta 入账（beforeSwap 返回的 specified delta 与 afterSwap 返回的 unspecified delta，各落在自己所在的币腿上）逐币种等于它的 take 合计（LP fee + 国库 + 返佣托管）；swap 正常结算不回滚。
-  7. preview == execution：每笔 swap 前的 Lens 报价与成交逐 wei 相等（四条路径）——在标准池状态下成立；其余状态的已知差额见 §21.3。
-  8. 可执行性：路径 2 带折扣与不带折扣的可执行性判定相同——在标准池状态下成立，其余状态的已知差额见 §21.3；路径 3、4 两遍相同；路径 1 只可能因折后核心输入目标更大而由可执行变为回滚，不会相反。
+  7. preview == execution：每笔 swap 前的 Lens 报价与成交逐 wei 相等（四条路径，含跨刻度位图字边界与恰好填满交易者内部价格限制，见 §21.3）。
+  8. 可执行性：路径 2 带折扣与不带折扣的可执行性判定相同（含跨刻度位图字边界与恰好填满交易者内部价格限制，见 §21.3）；路径 3、4 两遍相同；路径 1 只可能因折后核心输入目标更大而由可执行变为回滚，不会相反。
   9. 折扣 = 0 时（含折扣已过期而返佣仍在的情形），交易者的输入与输出、核心交换、LP fee 都与没有推荐关系的同一请求逐 wei 相同；此时返佣可以大于 0，国库实收相应减少。
   10. 托管偿付：hook 在币种 `c` 的余额 ≥ `rebateCustody[c]`，且 `rebateCustody[c] == Σ pendingRebate[*][c]`。
   11. 状态机：随机动作序列（registrar 绑定、四条路径的 swap、带或不带推荐人地址的首笔、首笔之后带或不带地址的 swap、改折扣设置、时间跨 epoch 边界与 365 / 730 天到期、领取）每一步对照独立记录的影子账本，绑定、`firstTradeAt`、档位、到期、pending 全部一致。
@@ -968,12 +959,12 @@ address referralRegistry;      // initialize 一次性写入；存 storage，不
 - 量级预估（以实测校准，不作阈值）：首笔 `onFirstSwap` +40–70k；被推荐 swap `onReferredSwap` +30–50k（含外部调用 / 活跃写）；未推荐 +2–4k（cache 读）；claim +50–80k。
 - `forge build --sizes`：Registry、hook、SwapFacet、Lens、Router 全部 <= 23,500 B。基线以改动前实测为准。若 hook 或 Router 超限：把 Registry 调用 / cache 拆到 `ReferralFacet`，或减少视图 / custom error；若 SwapFacet 超限：拆 facet，但先测 delegatecall 热路径成本。
 - 实测记录（测量条件随数字标明；不是阈值，也不替代上面的 snapshot 前后对比）：
-  - 体积（运行时字节码，上限 23,500 B，2026-12-19 复测）：Registry 8,841 B；hook 19,381 B；SwapFacet 15,451 B；`MemeverseSwapRouter` 17,998 B；Lens 13,769 B。
-  - 路径 2 的 swap gas（暖状态，`gasleft()` 夹住公开 swap，2026-12-19 复测）：无推荐 244,498；只带返佣 311,675；返佣加折扣 336,335（折扣本身约 +24,660）；带地址但不分账 264,497（比不带地址多 19,999，来源是解码 `hookData` 与多传一个参数的成本）。
+  - 体积（运行时字节码，上限 23,500 B，2026-12-24 复测）：Registry 8,936 B；hook 19,432 B；SwapFacet 16,185 B；DynamicFeeFacet 14,218 B；`MemeverseSwapRouter` 17,998 B；Lens 13,608 B。
+  - 路径 2 的 swap gas（暖状态，`gasleft()` 夹住公开 swap，2026-12-24 复测）：无推荐 241,670；只带返佣 308,859；返佣加折扣 336,493（折扣本身约 +27,634）；带地址但不分账 261,669（比不带地址多 19,999，来源是解码 `hookData` 与多传一个参数的成本）。
 
 ### 22.5 完成标准
 
-当前状态（事实陈述，不是完成声明）：Registry、hook、Lens 与部署脚本已实现并有测试覆盖（§1），按笔归因与跨链同步删除的改动同样已实现并有测试覆盖。swap 四路径不变量套件（§22.2 第 5、6、10、11 条）已落地并通过（`test/referral/ReferralSwapInvariant.t.sol`）。fork 套件已运行通过：2026-12-19 以环境变量 `ETHEREUM_MAINNET_RPC` 与 `ETH_MAINNET_RPC` 同时指向公开归档端点（`foundry.toml` 的 `eth_mainnet` 读前者，`test/swap/fork/MemeverseSwapForkBase.sol::_setUpBase` 的跳过门读后者）运行 `test/referral/fork/ReferralSwapFork.t.sol`，9 passed / 0 failed。评审发现与修复状态以评审台账为准（未在本规范内改写）；2026-12-17 的多角度评审记录仍为待修复项。与下列标准的写法有出入的两处：LP fee 逐 wei 相等与 preview == 执行在跨刻度位图字边界等状态下有几个 wei 的已知偏差（§21.3、§23.3）；部署断言只覆盖环境变量中配置了地址的币种（`UUSD` / `UETH` / `UBNB`，其阈值由脚本常量按 `decimals()` 换算），其余币种靠运维手册的人工检查与 setter 配置期互检（§9.3、§19.1 第 6 步），本节与 §22.3 的「凡 `activityThreshold[c] > 0` 的币种」不变量由配置期互检在写入时保证、升级前遗留状态按 §21.2 处置。下面各条是完成标准。
+当前状态（事实陈述，不是完成声明）：Registry、hook、Lens 与部署脚本已实现并有测试覆盖（§1），按笔归因与跨链同步删除的改动同样已实现并有测试覆盖。swap 四路径不变量套件（§22.2 第 5、6、10、11 条）已落地并通过（`test/referral/ReferralSwapInvariant.t.sol`）。fork 套件已运行通过：2026-12-19 以环境变量 `ETHEREUM_MAINNET_RPC` 与 `ETH_MAINNET_RPC` 同时指向公开归档端点（`foundry.toml` 的 `eth_mainnet` 读前者，`test/swap/fork/MemeverseSwapForkBase.sol::_setUpBase` 的跳过门读后者）运行 `test/referral/fork/ReferralSwapFork.t.sol`，9 passed / 0 failed。评审发现与修复状态以评审台账为准（未在本规范内改写）；2026-12-17 的多角度评审记录仍为待修复项。原跨刻度位图字边界与恰好填满交易者内部价格限制的偏差已由 v4 等构多段步进消除（§21.3、§23.3）。与下列标准的写法有出入的一处：部署断言只覆盖环境变量中配置了地址的币种（`UUSD` / `UETH` / `UBNB`，其阈值由脚本常量按 `decimals()` 换算），其余币种靠运维手册的人工检查与 setter 配置期互检（§9.3、§19.1 第 6 步），本节与 §22.3 的「凡 `activityThreshold[c] > 0` 的币种」不变量由配置期互检在写入时保证、升级前遗留状态按 §21.2 处置。下面各条是完成标准。
 
 - 按 policy 的 full gate 通过；`forge test` 全绿；新增测试覆盖 §22.1–§22.3。
 - 四路径 preview == 执行（相等断言经 Lens `quoteSwapWithReferrer` 且地址与执行 hookData 一致，覆盖 §12 表的全部状态；不带地址的 Router `quoteSwap` 只对不带地址的执行断言相等，见 §12）；LP fee 不因折扣变化（四条路径逐 wei 相等）；守恒等式成立。
@@ -987,7 +978,7 @@ address referralRegistry;      // initialize 一次性写入；存 storage，不
 
 ## 23. 已批准项
 
-本章记录实现时需要用户拍板的七项取值（§23.1）：D1–D6 已于 2026-12-12、D7 已于 2026-12-13 获用户批准；正文规则即按下列取值定稿。§23.3 的报价与舍入偏差用户已于 2026-12-13 决定本次不处理；除此之外没有其它未决情形。
+本章记录实现时需要用户拍板的七项取值（§23.1）：D1–D6 已于 2026-12-12、D7 已于 2026-12-13 获用户批准；正文规则即按下列取值定稿。§23.3 的报价与路径 2 回放多段等构改造已获用户批准并采纳；除此之外没有其它未决情形。
 
 已定事项：Registry 所有权沿用仓库 UUPS 系基座（删除跨链基座时的连带处理）：保持原有权限行为——`transferOwnership` 可用、不可放弃（没有 `renounceOwnership` 入口）、升级门为 `onlyOwner`（不设自定义 code 校验；无代码目标在 UUPS 升级路径内 fail closed——`proxiableUUID()` 探针的空返回使 ABI-decode 失败并以空数据 revert，不产生命名错误）；这不是产品语义变更。
 
@@ -1009,6 +1000,6 @@ address referralRegistry;      // initialize 一次性写入；存 storage，不
 
 - 2026-12-12 用户决定：hook 的 `_authorizeUpgrade` 不新增 `referralRegistry` 专用守卫，保持现状；既有 `UpgradePoolManagerMismatch` 守卫保留。原方案「`referralRegistry` 未设置时拒绝升级」不能实现——UUPS 升级时执行的是 proxy 当前实现里的 `_authorizeUpgrade`，新实现里的守卫拦不住旧 proxy 升到带推荐结算的实现，却会在那次误升级之后挡住全部补救升级。保留的措施是 §18.3 的部署规则（旧布局的 hook proxy 不得升级到带推荐结算的实现）与运维手册的升级前预检，二者都不需要链上代码。
 
-### 23.3 报价与路径 2 回放的单段前提（已决定暂不处理，2026-12-13）
+### 23.3 报价与路径 2 回放的多段等构改造（已批准并采纳）
 
-报价数学与路径 2 的未打折核心输入回放只回放一段曲线，在跨刻度位图字边界或恰好填满交易者价格限制的池状态下，与 v4 核心成交相差几个 wei；实测差额、恒成立的性质与钉住它们的测试见 §21.3。用户 2026-12-13 决定暂不处理：本次推荐返佣任务不处理这组偏差，先把推荐服务完成，修复留到之后另行安排。下列三个选项保留为将来的候选，未选定：(a) 记为已知偏差，推荐服务交付后另开一轮，让报价数学与路径 2 的回放像 v4 核心一样分段计算；(b) 推荐服务交付后立即另开一轮修复；(c) 接受。在另行安排之前不改现有报价代码，已知偏差如实记录。
+原单段曲线计算（报价数学与路径 2 未打折核心输入回放）在跨刻度位图字边界或恰好填满交易者内部价格限制时与 v4 核心成交存在若干 wei 偏差，曾于 2026-12-13 暂缓处理。后续用户已批准在 `OrdinarySwapMath.sol` 采纳与 Uniswap v4 `Pool.swap` 等构的全范围多段位图字步进方案（依托链上强制的单一全范围仓位 `[-887200, 887200]`、`tickSpacing = 200`，并按裁入全范围后的交易者有效停止价分段推进），消除全部跨字边界与恰好填满内部价格限制的报价、可执行性及路径 2 LP fee 偏差（详见 §21.3）。

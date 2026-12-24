@@ -3251,9 +3251,11 @@ contract ReferralSwapSettlementTest is ReferralSwapTestBase {
         OrdinarySwapMath.revertIfFinalTargetIsNotExecutable(
             liquidity,
             preSqrtPriceX96,
+            TickMath.getTickAtSqrtPrice(preSqrtPriceX96),
+            true,
             params.amountSpecified,
             plan,
-            OrdinarySwapMath.calculateCapacity(liquidity, preSqrtPriceX96, true, limitX96)
+            OrdinarySwapMath.resolvePriceStop(liquidity, preSqrtPriceX96, true, limitX96)
         );
         return (quote.estimatedProtocolFeeAmount, plan.coreInputTarget);
     }

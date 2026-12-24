@@ -158,18 +158,77 @@ abstract contract ReferralSwapTestBase is Test, HookStorageHelper {
         callbackSelector = callback;
     }
 
-    /// @dev Core input the pool needs to deliver `coreOutputTarget`, replayed with v4's own swap step toward
-    ///      the full-range endpoint. Independent of the settlement math under test.
+    /// @dev Core input the pool needs to deliver `coreOutputTarget`, replayed word-by-word with v4's own
+    ///      swap step toward the full-range endpoint. Independent of the settlement math under test.
     function _coreInputForExactOut(
         uint128 liquidity,
         uint160 preSqrtPriceX96,
         bool zeroForOne,
         uint256 coreOutputTarget
-    ) internal view returns (uint256 coreInput) {
+    ) internal pure returns (uint256 coreInput) {
+        uint160 rawLimitX96 = zeroForOne ? TickMath.MIN_SQRT_PRICE + 1 : TickMath.MAX_SQRT_PRICE - 1;
+        return _coreInputForExactOut(liquidity, preSqrtPriceX96, zeroForOne, rawLimitX96, coreOutputTarget);
+    }
+
+    /// @dev Core input the pool needs to deliver `coreOutputTarget`, replayed word-by-word with v4's own
+    ///      swap step up to `rawLimitX96` (clamped into the full-range endpoints). Independent of the
+    ///      settlement math under test.
+    function _coreInputForExactOut(
+        uint128 liquidity,
+        uint160 preSqrtPriceX96,
+        bool zeroForOne,
+        uint160 rawLimitX96,
+        uint256 coreOutputTarget
+    ) internal pure returns (uint256 coreInput) {
         uint160 endpoint = TickMath.getSqrtPriceAtTick(
             zeroForOne ? MemeversePoolKeyLib.FULL_RANGE_LOWER_TICK : MemeversePoolKeyLib.FULL_RANGE_UPPER_TICK
         );
-        (, coreInput,,) = SwapMath.computeSwapStep(preSqrtPriceX96, endpoint, liquidity, int256(coreOutputTarget), 0);
+        uint160 stopX96 = zeroForOne
+            ? (rawLimitX96 > endpoint ? rawLimitX96 : endpoint)
+            : (rawLimitX96 < endpoint ? rawLimitX96 : endpoint);
+        uint160 sqrtPriceX96 = preSqrtPriceX96;
+        int24 tick = TickMath.getTickAtSqrtPrice(preSqrtPriceX96);
+        uint256 remaining = coreOutputTarget;
+
+        while (remaining != 0 && sqrtPriceX96 != stopX96) {
+            int24 compressed = TickBitmap.compress(tick, MemeversePoolKeyLib.DEFAULT_TICK_SPACING);
+            int24 tickNext;
+            if (zeroForOne) {
+                (, uint8 bitPos) = TickBitmap.position(compressed);
+                tickNext = (compressed - int24(uint24(bitPos))) * MemeversePoolKeyLib.DEFAULT_TICK_SPACING;
+                if (tickNext < MemeversePoolKeyLib.FULL_RANGE_LOWER_TICK) {
+                    tickNext = MemeversePoolKeyLib.FULL_RANGE_LOWER_TICK;
+                }
+            } else {
+                unchecked {
+                    ++compressed;
+                }
+                (, uint8 bitPos) = TickBitmap.position(compressed);
+                tickNext =
+                    (compressed + int24(uint24(type(uint8).max - bitPos))) * MemeversePoolKeyLib.DEFAULT_TICK_SPACING;
+                if (tickNext > MemeversePoolKeyLib.FULL_RANGE_UPPER_TICK) {
+                    tickNext = MemeversePoolKeyLib.FULL_RANGE_UPPER_TICK;
+                }
+            }
+            uint160 sqrtPriceNextX96 = TickMath.getSqrtPriceAtTick(tickNext);
+            if (sqrtPriceX96 == sqrtPriceNextX96) {
+                unchecked {
+                    tick = zeroForOne ? tickNext - 1 : tickNext;
+                }
+                continue;
+            }
+            uint160 stepTargetX96 = SwapMath.getSqrtPriceTarget(zeroForOne, sqrtPriceNextX96, stopX96);
+            uint256 stepIn;
+            uint256 stepOut;
+            (sqrtPriceX96, stepIn, stepOut,) =
+                SwapMath.computeSwapStep(sqrtPriceX96, stepTargetX96, liquidity, int256(remaining), 0);
+            coreInput += stepIn;
+            remaining -= stepOut;
+            if (remaining == 0 || sqrtPriceX96 == stopX96) break;
+            unchecked {
+                tick = zeroForOne ? tickNext - 1 : tickNext;
+            }
+        }
     }
 
     /// @dev Input-side LP fee by its standard formula, written out here.

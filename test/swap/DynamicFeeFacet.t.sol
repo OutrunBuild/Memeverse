@@ -431,11 +431,8 @@ contract DynamicFeeFacetTest is Test {
         pure
         returns (OrdinarySwapMath.CurveResult memory)
     {
-        OrdinarySwapMath.CapacityResult memory capacity = OrdinarySwapMath.calculateCapacity(
+        OrdinarySwapMath.PriceStop memory priceStop = OrdinarySwapMath.resolvePriceStop(
             params.liquidity, params.preSqrtPriceX96, params.zeroForOne, params.sqrtPriceLimitX96
-        );
-        OrdinarySwapMath.CurveResult memory originalCurve = OrdinarySwapMath.calculateOriginalRequestCurve(
-            params.liquidity, params.preSqrtPriceX96, params.zeroForOne, params.amountSpecified
         );
         OrdinarySwapMath.SettlementPlan memory settlementPlan = OrdinarySwapMath.deriveSettlementPlan(
             params.amountSpecified, params.protocolFeeOnInput, OrdinarySwapMath.deriveFeeSplit(feeBps)
@@ -447,8 +444,7 @@ contract DynamicFeeFacetTest is Test {
             params.amountSpecified,
             params.protocolFeeOnInput,
             settlementPlan,
-            originalCurve,
-            capacity
+            priceStop
         );
     }
 

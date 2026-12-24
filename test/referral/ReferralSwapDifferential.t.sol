@@ -331,17 +331,59 @@ abstract contract ReferralSwapDifferentialFixture is ReferralSwapTestBase {
     // Curve replays and the single-step guard
     // -----------------------------------------------------------------
 
-    /// @dev Core output the pool pays for `coreInput`, replayed with v4's own swap step toward the full-range
-    ///      endpoint.
+    /// @dev Core output the pool pays for `coreInput`, replayed word-by-word with v4's own swap step toward
+    ///      the full-range endpoint. Independent of the settlement math under test.
     function _curveOutputForExactIn(uint128 liquidity, uint160 preSqrtPriceX96, bool zeroForOne, uint256 coreInput)
         internal
-        view
+        pure
         returns (uint256 coreGrossOutput)
     {
-        uint160 endpoint = TickMath.getSqrtPriceAtTick(
+        uint160 stopX96 = TickMath.getSqrtPriceAtTick(
             zeroForOne ? MemeversePoolKeyLib.FULL_RANGE_LOWER_TICK : MemeversePoolKeyLib.FULL_RANGE_UPPER_TICK
         );
-        (,, coreGrossOutput,) = SwapMath.computeSwapStep(preSqrtPriceX96, endpoint, liquidity, -int256(coreInput), 0);
+        uint160 sqrtPriceX96 = preSqrtPriceX96;
+        int24 tick = TickMath.getTickAtSqrtPrice(preSqrtPriceX96);
+        uint256 remaining = coreInput;
+
+        while (remaining != 0 && sqrtPriceX96 != stopX96) {
+            int24 compressed = TickBitmap.compress(tick, MemeversePoolKeyLib.DEFAULT_TICK_SPACING);
+            int24 tickNext;
+            if (zeroForOne) {
+                (, uint8 bitPos) = TickBitmap.position(compressed);
+                tickNext = (compressed - int24(uint24(bitPos))) * MemeversePoolKeyLib.DEFAULT_TICK_SPACING;
+                if (tickNext < MemeversePoolKeyLib.FULL_RANGE_LOWER_TICK) {
+                    tickNext = MemeversePoolKeyLib.FULL_RANGE_LOWER_TICK;
+                }
+            } else {
+                unchecked {
+                    ++compressed;
+                }
+                (, uint8 bitPos) = TickBitmap.position(compressed);
+                tickNext =
+                    (compressed + int24(uint24(type(uint8).max - bitPos))) * MemeversePoolKeyLib.DEFAULT_TICK_SPACING;
+                if (tickNext > MemeversePoolKeyLib.FULL_RANGE_UPPER_TICK) {
+                    tickNext = MemeversePoolKeyLib.FULL_RANGE_UPPER_TICK;
+                }
+            }
+            uint160 sqrtPriceNextX96 = TickMath.getSqrtPriceAtTick(tickNext);
+            if (sqrtPriceX96 == sqrtPriceNextX96) {
+                unchecked {
+                    tick = zeroForOne ? tickNext - 1 : tickNext;
+                }
+                continue;
+            }
+            uint160 stepTargetX96 = SwapMath.getSqrtPriceTarget(zeroForOne, sqrtPriceNextX96, stopX96);
+            uint256 stepIn;
+            uint256 stepOut;
+            (sqrtPriceX96, stepIn, stepOut,) =
+                SwapMath.computeSwapStep(sqrtPriceX96, stepTargetX96, liquidity, -int256(remaining), 0);
+            coreGrossOutput += stepOut;
+            remaining -= stepIn;
+            if (remaining == 0 || sqrtPriceX96 == stopX96) break;
+            unchecked {
+                tick = zeroForOne ? tickNext - 1 : tickNext;
+            }
+        }
     }
 
     /// @notice Loud guard in front of every wei-for-wei comparison. The pool core runs one curve step per
@@ -396,14 +438,10 @@ abstract contract ReferralSwapDifferentialFixture is ReferralSwapTestBase {
         }
         if (s.atCapacityBoundary) {
             uint256 boundary = _largestExecutableAmount(s.path, s.zeroForOne, trader, params.sqrtPriceLimitX96);
-            // An exact-in / fee-on-input swap really moves its core input target plus the discount, so the
-            // request compared at the capacity is the one that keeps room for it.
-            // A request that exactly fills the price limit makes the pool core take the price-based input,
-            // which a one-step replay from the output amount can miss by rounding dust, and one wei less can
-            // round to the same core input target. Such requests are left to the verdict test: exact-in is
-            // compared at half the boundary, which also keeps room for a discount that rides the core input,
-            // and exact-out at the largest request strictly inside the limit.
-            s.amount = exactIn ? boundary / 2 : boundary - 1;
+            // Exact-in / fee-on-input moves its core input target plus the discount, so comparing at half the
+            // boundary leaves room for the discount to settle inside the price limit; exact-out requests can
+            // settle right on the exact internal price-limit boundary with full quote and LP-fee parity.
+            s.amount = exactIn ? boundary / 2 : boundary;
             params.amountSpecified = exactIn ? -int256(s.amount) : int256(s.amount);
         }
         s.feeBps = _feeBpsOf(trader, params);
@@ -452,16 +490,6 @@ abstract contract ReferralSwapDifferentialFixture is ReferralSwapTestBase {
         _assertSingleWordPath(plain, _label(s, "no referral"));
         _assertSingleWordPath(referred, _label(s, "referred"));
         assertEq(plain.preSqrtPriceX96, referred.preSqrtPriceX96, _label(s, "both runs start from one pool state"));
-        if (s.limitDistanceTicks != 0) {
-            assertTrue(
-                plain.postSqrtPriceX96 != s.limitX96,
-                _label(s, "no-referral run ended on its price limit: not a state for a wei-for-wei replay")
-            );
-            assertTrue(
-                referred.postSqrtPriceX96 != s.limitX96,
-                _label(s, "referred run ended on its price limit: not a state for a wei-for-wei replay")
-            );
-        }
 
         // P is what the swap of the no-referral run cost the trader in the fee currency: the whole protocol
         // fee reached the treasury there.
@@ -699,8 +727,11 @@ abstract contract ReferralSwapDifferentialFixture is ReferralSwapTestBase {
             uint256 undiscountedTarget = FullMath.mulDivRoundingUp(
                 s.amount, FeeMath.BPS_BASE - feeSplit.lpFeeBps, FeeMath.BPS_BASE - feeSplit.totalFeeBps
             );
+            uint160 rawLimitX96 = s.limitX96 != 0
+                ? s.limitX96
+                : (s.zeroForOne ? TickMath.MIN_SQRT_PRICE + 1 : TickMath.MAX_SQRT_PRICE - 1);
             uint256 undiscountedCoreInput =
-                _coreInputForExactOut(liquidity, plain.preSqrtPriceX96, s.zeroForOne, undiscountedTarget);
+                _coreInputForExactOut(liquidity, plain.preSqrtPriceX96, s.zeroForOne, rawLimitX96, undiscountedTarget);
             uint256 undiscountedLpFee = _inputLpFee(undiscountedCoreInput, feeSplit.lpFeeBps);
             assertEq(
                 plain.grossOutput,
@@ -722,7 +753,9 @@ abstract contract ReferralSwapDifferentialFixture is ReferralSwapTestBase {
             );
             assertEq(
                 referred.coreInput,
-                _coreInputForExactOut(liquidity, plain.preSqrtPriceX96, s.zeroForOne, referred.grossOutput),
+                _coreInputForExactOut(
+                    liquidity, plain.preSqrtPriceX96, s.zeroForOne, rawLimitX96, referred.grossOutput
+                ),
                 _label(s, "landing: exact-out / fee on output: reduced core input off the curve")
             );
             assertEq(
@@ -799,9 +832,11 @@ abstract contract ReferralSwapDifferentialFixture is ReferralSwapTestBase {
         OrdinarySwapMath.revertIfFinalTargetIsNotExecutable(
             liquidity,
             preSqrtPriceX96,
+            TickMath.getTickAtSqrtPrice(preSqrtPriceX96),
+            zeroForOne,
             params.amountSpecified,
             plan,
-            OrdinarySwapMath.calculateCapacity(liquidity, preSqrtPriceX96, zeroForOne, limitX96)
+            OrdinarySwapMath.resolvePriceStop(liquidity, preSqrtPriceX96, zeroForOne, limitX96)
         );
     }
 
@@ -838,7 +873,7 @@ abstract contract ReferralSwapDifferentialFixture is ReferralSwapTestBase {
     }
 
     /// @notice True when the swap reverted in `beforeSwap` because its target does not fit the capacity.
-    function _revertedWithFinalTargetNotExecutable(Outcome memory o) private pure returns (bool) {
+    function _revertedWithFinalTargetNotExecutable(Outcome memory o) internal pure returns (bool) {
         return o.reverted && o.callbackSelector == IHooks.beforeSwap.selector
             && bytes4(o.revertReason) == OrdinarySwapMath.FinalTargetNotExecutable.selector;
     }
@@ -1109,16 +1144,11 @@ contract ReferralSwapDifferentialTest is ReferralSwapDifferentialFixture {
         _assertExecutabilityAtTheCapacityBoundaryAndFullComparison(3);
     }
 
-    /// @notice An exact-output request whose undiscounted target equals the capacity of an internal price
-    ///         limit that its price path reaches across a tick-bitmap word edge. The capacity is replayed in
-    ///         one step, which is one wei more than the pool core delivers in its two steps, one up to the word
-    ///         edge and one from it: the beforeSwap gate and the read-only quote call the request executable,
-    ///         the core stops on the limit one wei short, and the swap fails closed after the core swap. With
-    ///         a discount the pool is asked for less, and the same request settles.
-    /// @dev Pinned known one-wei deviation of a single-step capacity replay. It predates the referral discount,
-    ///      the undiscounted request fails the same way without any referral economics, and nothing is lost:
-    ///      the revert undoes the whole swap. A request one wei smaller settles both ways.
-    function test_PriceLimitReachedAcrossAWordEdge_CapacityIsOneWeiAboveTheCoreFill() public {
+    /// @notice An exact-output request whose undiscounted target equals the one-step capacity of an internal price
+    ///         limit across a tick-bitmap word edge (one wei above the two-step core capacity) is rejected in
+    ///         `beforeSwap` and by the Lens quote with `FinalTargetNotExecutable` both with and without a discount.
+    ///         A request one wei smaller fits the two-step capacity and settles cleanly both ways.
+    function test_PriceLimitReachedAcrossAWordEdge_OneStepCapacityRevertsInBeforeSwapAndLens() public {
         _configureFeeLegForDirection(false, true);
         _setFlatLaunchFee(1_000);
         registry.setSplitBps(0, 0);
@@ -1133,28 +1163,19 @@ contract ReferralSwapDifferentialTest is ReferralSwapDifferentialFixture {
         uint160 limitX96 = TickMath.getSqrtPriceAtTick(limitTick);
         uint160 wordEdgeX96 = TickMath.getSqrtPriceAtTick(-51_200);
 
-        // The largest request whose undiscounted target fits the one-step capacity up to the limit.
-        uint256 request = _largestExecutableAmount(3, true, address(this), limitX96);
+        // Pinned request whose undiscounted target equals the one-step capacity (one wei above two-step capacity).
+        uint256 request = 21_130_111_003_246_093_378;
         SwapParams memory params = _params(false, true, request, limitX96);
-        OrdinarySwapMath.FeeSplit memory feeSplit = OrdinarySwapMath.deriveFeeSplit(_feeBpsOf(address(this), params));
+        SwapParams memory smaller = _params(false, true, request - 1, limitX96);
+        OrdinarySwapMath.FeeSplit memory feeSplit = OrdinarySwapMath.deriveFeeSplit(_feeBpsOf(address(this), smaller));
         uint256 target = FullMath.mulDivRoundingUp(
             request, FeeMath.BPS_BASE - feeSplit.lpFeeBps, FeeMath.BPS_BASE - feeSplit.totalFeeBps
         );
-        assertEq(request, 21_130_111_003_246_093_378, "pinned request");
         assertEq(target, 21_951_837_542_261_219_232, "pinned undiscounted target");
         assertEq(
             SqrtPriceMath.getAmount1Delta(preSqrtPriceX96, limitX96, liquidity, false),
             target,
             "the one-step capacity equals the undiscounted target"
-        );
-        assertTrue(
-            this.undiscountedRequestExecutable(3, true, request, limitX96, address(this)),
-            "the pre-fill gate calls the request executable"
-        );
-        assertEq(
-            lens.quoteSwap(hook, key, params, address(this)).estimatedUserOutputAmount,
-            request,
-            "the read-only quote calls the request executable"
         );
         uint256 toTheWordEdge = SqrtPriceMath.getAmount1Delta(preSqrtPriceX96, wordEdgeX96, liquidity, false);
         uint256 fromTheWordEdge = SqrtPriceMath.getAmount1Delta(wordEdgeX96, limitX96, liquidity, false);
@@ -1165,24 +1186,26 @@ contract ReferralSwapDifferentialTest is ReferralSwapDifferentialFixture {
         );
 
         uint256 snapshot = vm.snapshotState();
+        vm.expectRevert(OrdinarySwapMath.FinalTargetNotExecutable.selector);
+        lens.quoteSwap(hook, key, params, address(this));
         Outcome memory plain = _run(address(this), params, "");
-        assertTrue(plain.reverted, "without a discount the request fails closed");
-        assertEq(plain.callbackSelector, IHooks.afterSwap.selector, "raised after the core swap");
-        assertEq(
-            bytes4(plain.revertReason),
-            IMemeverseUniswapHook.ExactOutputPartialFill.selector,
-            "the core stopped one wei short of the target"
+        assertTrue(
+            _revertedWithFinalTargetNotExecutable(plain),
+            "without a discount: reverts in beforeSwap with FinalTargetNotExecutable"
         );
 
         vm.revertToState(snapshot);
         registry.setSplitBps(0, FeeMath.PROTOCOL_FEE_SHARE_BPS);
+        vm.expectRevert(OrdinarySwapMath.FinalTargetNotExecutable.selector);
+        lens.quoteSwap(hook, key, params, address(this));
         Outcome memory referred = _run(address(this), params, "");
-        assertFalse(referred.reverted, "with the discount the request settles");
-        assertEq(referred.traderOutputReceived, request, "and delivers the request");
+        assertTrue(
+            _revertedWithFinalTargetNotExecutable(referred),
+            "with a discount: reverts in beforeSwap with FinalTargetNotExecutable"
+        );
         vm.revertToState(snapshot);
 
-        // One wei less settles both ways.
-        SwapParams memory smaller = _params(false, true, request - 1, limitX96);
+        // One wei less fits the two-step capacity and settles both ways.
         Outcome memory plainSmaller = _run(address(this), smaller, "");
         assertFalse(plainSmaller.reverted, "without a discount: one wei less settles");
         assertEq(plainSmaller.traderOutputReceived, request - 1, "without a discount: it delivers its request");
@@ -1190,7 +1213,7 @@ contract ReferralSwapDifferentialTest is ReferralSwapDifferentialFixture {
         vm.revertToState(snapshot);
         registry.setSplitBps(0, FeeMath.PROTOCOL_FEE_SHARE_BPS);
         Outcome memory referredSmaller = _run(address(this), smaller, "");
-        assertFalse(referredSmaller.reverted, "with the discount: one wei less settles");
+        assertFalse(referredSmaller.reverted, "with a discount: one wei less settles");
         assertEq(referredSmaller.traderOutputReceived, request - 1, "with the discount: it delivers its request");
         vm.revertToState(snapshot);
     }
@@ -1213,13 +1236,9 @@ contract ReferralSwapDifferentialTest is ReferralSwapDifferentialFixture {
 
 /// @title ReferralSwapWordEdgeTest
 /// @notice An exact-output swap whose fee is on the output, with and without a discount, when its price path
-///         crosses an edge of the pool's tick-bitmap words: the pool core then runs two curve steps, one up to
-///         the edge and one from it. Conservation and the hook's delta accounting are asserted exactly. The
-///         rounding deviation from a one-step replay is pinned at what the core does: crossing the edge upward
-///         it takes the same input as the replay, downward one or two wei more, and the LP fee of the
-///         undiscounted swap follows that input while the discounted swap keeps the replayed one.
-/// @dev Outside these pins nothing is asserted wei for wei about the difference between the two runs: away
-///      from word edges the two agree exactly, which the other contract of this file asserts.
+///         crosses an edge of the pool's tick-bitmap words: the pool core runs two curve steps, one up to the edge
+///         and one from it. Verifies exact conservation, delta accounting, LP fee parity between discounted and
+///         undiscounted runs, trader input-saving identity, and wei-for-wei quote parity.
 contract ReferralSwapWordEdgeTest is ReferralSwapDifferentialFixture {
     using StateLibrary for IPoolManager;
 
@@ -1231,20 +1250,7 @@ contract ReferralSwapWordEdgeTest is ReferralSwapDifferentialFixture {
         ///         the edge and binds the principal on the way.
         uint256 positioningInput;
         uint256 requestedNetOutput;
-        /// @notice Core input of the two-step undiscounted swap minus the one-step replay of its target.
-        int256 coreInputDeviation;
-        /// @notice LP fee the hook charged the undiscounted swap minus the replayed LP fee of the discounted one.
-        int256 lpFeeDeviation;
-        /// @notice Input the trader saved, minus what the one-step replay puts between the two targets.
-        int256 savingDeviation;
     }
-
-    /// @dev Downward crossing, measured: the core takes one wei more input than the replay for the
-    ///      undiscounted target, which lifts the LP fee of the undiscounted swap by one wei over the replayed
-    ///      one, and with it the input the trader saves.
-    int256 internal constant DOWNWARD_CORE_INPUT_DEVIATION = 1;
-    int256 internal constant DOWNWARD_LP_FEE_DEVIATION = 1;
-    int256 internal constant DOWNWARD_SAVING_DEVIATION = 1;
 
     function _startTick() internal pure override returns (int24) {
         return 0;
@@ -1256,26 +1262,14 @@ contract ReferralSwapWordEdgeTest is ReferralSwapDifferentialFixture {
     }
 
     /// @notice Both crossings of the tick-0 word edge: upward and downward. Each delivers the request in both
-    ///         runs, keeps every exact property, and pins the measured rounding deviations.
-    function test_WordEdge_ExactOutFeeOnOutput_PinsTheRoundingDeviationAndKeepsTheExactProperties() public {
+    ///         runs, preserves exact LP fee parity and trader saving identity, and matches Lens quotes wei for wei.
+    function test_WordEdge_ExactOutFeeOnOutput_MatchesUndiscountedLpFeeAndQuoteWeiForWei() public {
         EdgeCase[2] memory cases;
         // Upward: from a vanishing fraction of a tick below tick 0 into word 0.
-        cases[0] = EdgeCase({
-            zeroForOne: false,
-            positioningInput: 1_000_000,
-            requestedNetOutput: 0.5 ether,
-            coreInputDeviation: 0,
-            lpFeeDeviation: 0,
-            savingDeviation: 0
-        });
+        cases[0] = EdgeCase({zeroForOne: false, positioningInput: 1_000_000, requestedNetOutput: 0.5 ether});
         // Downward: from 17 ticks above tick 0 into word -1.
         cases[1] = EdgeCase({
-            zeroForOne: true,
-            positioningInput: 99_649_807_002_208_586,
-            requestedNetOutput: 154_372_303_354_905_384,
-            coreInputDeviation: DOWNWARD_CORE_INPUT_DEVIATION,
-            lpFeeDeviation: DOWNWARD_LP_FEE_DEVIATION,
-            savingDeviation: DOWNWARD_SAVING_DEVIATION
+            zeroForOne: true, positioningInput: 99_649_807_002_208_586, requestedNetOutput: 154_372_303_354_905_384
         });
         for (uint256 i; i < cases.length; i++) {
             _assertWordEdgeCase(cases[i]);
@@ -1293,21 +1287,18 @@ contract ReferralSwapWordEdgeTest is ReferralSwapDifferentialFixture {
         vm.warp(block.timestamp + DynamicFeeMath.ADDRESS_BATCH_WINDOW_SEC + 1);
 
         SwapParams memory params = _params(false, c.zeroForOne, c.requestedNetOutput, 0);
-        (uint128 liquidity, uint160 preSqrtPriceX96) = _poolState();
         OrdinarySwapMath.FeeSplit memory feeSplit = OrdinarySwapMath.deriveFeeSplit(_feeBpsOf(address(this), params));
         uint256 undiscountedTarget = FullMath.mulDivRoundingUp(
             c.requestedNetOutput, FeeMath.BPS_BASE - feeSplit.lpFeeBps, FeeMath.BPS_BASE - feeSplit.totalFeeBps
         );
-        uint256 replayedCoreInput = _coreInputForExactOut(liquidity, preSqrtPriceX96, c.zeroForOne, undiscountedTarget);
-        uint256 replayedLpFee = _inputLpFee(replayedCoreInput, feeSplit.lpFeeBps);
-        uint256 replayedDiscountedCoreInput =
-            _coreInputForExactOut(liquidity, preSqrtPriceX96, c.zeroForOne, c.requestedNetOutput);
 
         uint256 snapshot = vm.snapshotState();
+        IMemeverseUniswapHook.SwapQuote memory plainQuote = lens.quoteSwap(hook, key, params, address(this));
         Outcome memory plain = _run(address(this), params, "");
         vm.revertToState(snapshot);
         // The whole protocol fee is the discount, so the pool is asked for the request itself.
         registry.setSplitBps(0, FeeMath.PROTOCOL_FEE_SHARE_BPS);
+        IMemeverseUniswapHook.SwapQuote memory referredQuote = lens.quoteSwap(hook, key, params, address(this));
         Outcome memory referred = _run(address(this), params, "");
         // Read before the revert: it restores the Registry's call log to the state right after the binding.
         ReferralRegistryMock.ReferredSwapCall memory reported = registry.lastReferredSwapCall();
@@ -1351,7 +1342,8 @@ contract ReferralSwapWordEdgeTest is ReferralSwapDifferentialFixture {
             string(abi.encodePacked(what, ": no discount, input = core input + LP fee"))
         );
 
-        // The discounted run: the pool is asked for the request itself and the trader keeps the whole P.
+        // The discounted run: the pool is asked for the request itself, the trader keeps the whole P, and LP fee
+        // matches the undiscounted run to the wei.
         assertEq(
             referred.grossOutput,
             c.requestedNetOutput,
@@ -1364,13 +1356,18 @@ contract ReferralSwapWordEdgeTest is ReferralSwapDifferentialFixture {
         );
         assertEq(
             _lpFeeHeld(referred),
-            replayedLpFee,
-            string(abi.encodePacked(what, ": discounted, LP fee is the one-step replay's, to the wei"))
+            undiscountedLpFee,
+            string(abi.encodePacked(what, ": discounted LP fee matches undiscounted LP fee"))
         );
         assertEq(
             referred.traderInputPaid,
-            referred.coreInput + replayedLpFee,
-            string(abi.encodePacked(what, ": discounted, input = core input + replayed LP fee"))
+            referred.coreInput + undiscountedLpFee,
+            string(abi.encodePacked(what, ": discounted, input = core input + undiscounted LP fee"))
+        );
+        assertEq(
+            plain.traderInputPaid - referred.traderInputPaid,
+            plain.coreInput - referred.coreInput,
+            string(abi.encodePacked(what, ": input saved equals core input reduction"))
         );
         assertEq(
             referred.referredCalls,
@@ -1389,24 +1386,38 @@ contract ReferralSwapWordEdgeTest is ReferralSwapDifferentialFixture {
         _assertHookDeltasMatchTakes(
             plain, undiscountedLpFee, grossProtocolFee, string(abi.encodePacked(what, ": no discount"))
         );
-        _assertHookDeltasMatchTakes(referred, replayedLpFee, 0, string(abi.encodePacked(what, ": discounted")));
+        _assertHookDeltasMatchTakes(referred, undiscountedLpFee, 0, string(abi.encodePacked(what, ": discounted")));
 
-        // The rounding deviations of the two-step core against the one-step replay.
+        // Both Lens quotes match settled input, output, and LP fee wei for wei.
         assertEq(
-            int256(plain.coreInput) - int256(replayedCoreInput),
-            c.coreInputDeviation,
-            string(abi.encodePacked(what, ": core input of the two-step swap minus the one-step replay"))
+            plainQuote.estimatedUserInputAmount,
+            plain.traderInputPaid,
+            string(abi.encodePacked(what, ": undiscounted quoted input matches paid input"))
         );
         assertEq(
-            int256(undiscountedLpFee) - int256(replayedLpFee),
-            c.lpFeeDeviation,
-            string(abi.encodePacked(what, ": LP fee of the undiscounted swap minus the LP fee of the discounted swap"))
+            plainQuote.estimatedUserOutputAmount,
+            plain.traderOutputReceived,
+            string(abi.encodePacked(what, ": undiscounted quoted output matches received output"))
         );
         assertEq(
-            (int256(plain.traderInputPaid) - int256(referred.traderInputPaid))
-                - (int256(replayedCoreInput) - int256(replayedDiscountedCoreInput)),
-            c.savingDeviation,
-            string(abi.encodePacked(what, ": input saved minus the one-step replay's difference of the two targets"))
+            plainQuote.estimatedLpFeeAmount,
+            undiscountedLpFee,
+            string(abi.encodePacked(what, ": undiscounted quoted LP fee matches collected LP fee"))
+        );
+        assertEq(
+            referredQuote.estimatedUserInputAmount,
+            referred.traderInputPaid,
+            string(abi.encodePacked(what, ": discounted quoted input matches paid input"))
+        );
+        assertEq(
+            referredQuote.estimatedUserOutputAmount,
+            referred.traderOutputReceived,
+            string(abi.encodePacked(what, ": discounted quoted output matches received output"))
+        );
+        assertEq(
+            referredQuote.estimatedLpFeeAmount,
+            _lpFeeHeld(referred),
+            string(abi.encodePacked(what, ": discounted quoted LP fee matches collected LP fee"))
         );
         vm.revertToState(base);
     }

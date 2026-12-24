@@ -127,10 +127,10 @@ contract SwapFacet layout at erc7201("outrun.storage.MemeverseUniswapHook")
             _resolveFirstSwap(principal, hookData, feeKnownInBeforeSwap);
         uint128 liquidity = poolManager.getLiquidity(poolId);
         uint256 effectiveSupply = _activeLpSupplyForSwap(poolId, liquidity);
-        (uint160 preSqrtPriceX96,,,) = poolManager.getSlot0(poolId);
+        (uint160 preSqrtPriceX96, int24 preTick,,) = poolManager.getSlot0(poolId);
 
-        OrdinarySwapMath.CapacityResult memory capacity =
-            OrdinarySwapMath.calculateCapacity(liquidity, preSqrtPriceX96, params.zeroForOne, params.sqrtPriceLimitX96);
+        OrdinarySwapMath.PriceStop memory priceStop =
+            OrdinarySwapMath.resolvePriceStop(liquidity, preSqrtPriceX96, params.zeroForOne, params.sqrtPriceLimitX96);
 
         // Fee selection uses the original request curve exactly once. The fee leg and price limit are
         // carried for settlement/quote geometry but are not inputs to DynamicFeeMath.selectDynamicFee.
@@ -197,25 +197,17 @@ contract SwapFacet layout at erc7201("outrun.storage.MemeverseUniswapHook")
             }
         }
         // Runs on the discounted core input target of an exact-in swap and on the undiscounted core output
-        // target of an exact-out one. With a discount, an exact-in request close to the capacity limit reverts
-        // here although the same request is executable without one. An exact-out request keeps, at this gate,
-        // the executability it has without a discount: the pool is asked for a smaller target than the one
-        // gated here only when the protocol fee is on the output (an exact-out request with the fee on the
-        // input is asked for the gated target itself), and a gated target that fits is fully fillable in one
-        // core step.
-        // One request with the fee on the output is the exception, and it fails after the core swap: the pool
-        // core takes one step per tick-bitmap word its price path passes through and rounds the price at the
-        // end of every step. Where the price limit is reached across a word edge and the undiscounted target
-        // is exactly the one-step capacity to that limit, the core can stop rounding dust short of the target.
-        // The swap then reverts with `ExactOutputPartialFill` although this gate passed; with a discount the
-        // pool is asked for less, so the same request can settle. A discount can therefore turn an exact-out
-        // request with the fee on the output that reverts without one into one that settles.
-        // Either way the settled swap is still held to the undiscounted numbers: afterSwap checks the
-        // undiscounted user input for representability and, for a discounted exact-out request with the fee on
-        // the output, replays the undiscounted target in one curve step to price the LP fee; a revert in
-        // either rolls the whole swap back, filled core swap included.
+        // target of an exact-out one, stepping word-by-word across the full-range tick bitmap exactly like the
+        // v4 pool core. With a discount, an exact-in request close to the capacity limit reverts here although
+        // the same request is executable without one. An exact-out request keeps, at this gate, the exact
+        // executability it has without a discount: the pool is asked for a smaller target than the one gated
+        // here only when the protocol fee is on the output, and because this gate mirrors the core's word-edge
+        // stepping, any undiscounted target that does not fit is rejected here before the core swap runs.
+        // The settled swap is still held to the undiscounted numbers: afterSwap checks the undiscounted user
+        // input for representability and, for a discounted exact-out request with the fee on the output, replays
+        // the undiscounted target with the same word-stepping math and price limit to price the LP fee.
         OrdinarySwapMath.revertIfFinalTargetIsNotExecutable(
-            liquidity, preSqrtPriceX96, params.amountSpecified, settlementPlan, capacity
+            liquidity, preSqrtPriceX96, preTick, params.zeroForOne, params.amountSpecified, settlementPlan, priceStop
         );
 
         // Representability is decided on the same two numbers, so a discount cannot move an exact-out request
@@ -327,15 +319,17 @@ contract SwapFacet layout at erc7201("outrun.storage.MemeverseUniswapHook")
             // Liquidity is read after the swap, and the pre-swap price comes from the swap context. They
             // describe the curve the swap started on: a pool of this hook holds a single full-range position
             // added by the hook itself, and the swap never reaches its ticks, so the active liquidity is the
-            // same before and after the swap. The undiscounted input is replayed in one step toward the
-            // full-range endpoint and reverts unless that target is fully fillable, so a target the pool
-            // cannot deliver is refused instead of pricing the fee off a capped output. The replay has the
-            // limit of every one-step quote here: if the price path of the undiscounted target crosses a
-            // tick-bitmap word edge, the pool core would run more than one step and its input differs from
-            // the replay by rounding dust, which the LP fee inherits.
+            // same before and after the swap. The undiscounted input is replayed word-by-word up to the
+            // caller's clamped price limit exactly like the v4 pool core, so the LP fee matches the
+            // undiscounted swap wei for wei across word edges and at exact internal price limits.
             uint128 liquidity = poolManager.getLiquidity(poolId);
             uint256 undiscountedCoreInput = OrdinarySwapMath.seedUndiscountedExactOutLpFee(
-                settlementPlan, liquidity, context.preSqrtPriceX96, params.zeroForOne, feeSplit.lpFeeBps
+                settlementPlan,
+                liquidity,
+                context.preSqrtPriceX96,
+                params.zeroForOne,
+                params.sqrtPriceLimitX96,
+                feeSplit.lpFeeBps
             );
             undiscountedUserInput = undiscountedCoreInput + settlementPlan.knownLpInputFee;
         }
@@ -457,6 +451,7 @@ contract SwapFacet layout at erc7201("outrun.storage.MemeverseUniswapHook")
         erc20Pair(key.currency0, key.currency1)
         returns (bytes4 selector)
     {
+        // OrdinarySwapMath's pure tick-bitmap word-stepping relies on this fixed tick-spacing invariant.
         if (key.tickSpacing != MemeversePoolKeyLib.DEFAULT_TICK_SPACING) {
             revert IMemeverseUniswapHook.TickSpacingNotDefault();
         }
@@ -500,6 +495,7 @@ contract SwapFacet layout at erc7201("outrun.storage.MemeverseUniswapHook")
         onlyViaRouter
         returns (bytes4 selector)
     {
+        // OrdinarySwapMath's pure tick-bitmap word-stepping relies on this single full-range position invariant.
         if (sender != address(this)) revert IMemeverseUniswapHook.SenderMustBeHook();
         return IHooks.beforeAddLiquidity.selector;
     }

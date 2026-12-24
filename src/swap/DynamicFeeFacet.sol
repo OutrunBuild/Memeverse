@@ -59,7 +59,7 @@ contract DynamicFeeFacet layout at erc7201("outrun.storage.MemeverseUniswapHook"
         }
         DynamicFeeState storage stored = _memeverseUniswapHookStorage.dynamicFeeState[params.poolId];
         DynamicFeeMath.refreshVolatilityAnchorAndCarry(stored, params.preSqrtPriceX96);
-        (DynamicFeeMath.DynamicFeeQuote memory fee,) = _selectDynamicFee(stored, params);
+        DynamicFeeMath.DynamicFeeQuote memory fee = _selectDynamicFee(stored, params);
         return fee.feeBps;
     }
 
@@ -134,12 +134,21 @@ contract DynamicFeeFacet layout at erc7201("outrun.storage.MemeverseUniswapHook"
         onlyViaRouter
         returns (PreparedSwapFee memory result)
     {
+        if (params.amountSpecified == 0) {
+            result.feeBps = _staticFeeBps(params.poolId);
+            return result;
+        }
+
+        OrdinarySwapMath.PriceStop memory priceStop = OrdinarySwapMath.resolvePriceStop(
+            params.liquidity, params.preSqrtPriceX96, params.zeroForOne, params.sqrtPriceLimitX96
+        );
+
         // Static-mode pools skip the dynamic-fee state copy, the volatility refresh, and dynamic fee
         // selection entirely — only the launch-decay floor feeds the fee word below.
-        bool baseFeeOnly = _memeverseUniswapHookStorage.poolDynamicFeeDisabled[params.poolId];
-        DynamicFeeState memory state;
-        if (!baseFeeOnly) {
-            state = _memeverseUniswapHookStorage.dynamicFeeState[params.poolId];
+        if (_memeverseUniswapHookStorage.poolDynamicFeeDisabled[params.poolId]) {
+            result.feeBps = _staticFeeBps(params.poolId);
+        } else {
+            DynamicFeeState memory state = _memeverseUniswapHookStorage.dynamicFeeState[params.poolId];
             // Refresh volatility anchor/carry via the shared plan so preview matches execution exactly.
             if (state.volAnchorSqrtPriceX96 == 0) state.volAnchorSqrtPriceX96 = params.preSqrtPriceX96;
             (bool shouldRefresh, uint24 refreshedCarry) =
@@ -148,29 +157,10 @@ contract DynamicFeeFacet layout at erc7201("outrun.storage.MemeverseUniswapHook"
                 (state.volAnchorSqrtPriceX96, state.volCarryAccumulator, state.volDeviationAccumulator) =
                     DynamicFeeMath.volatilityRefreshApply(params.preSqrtPriceX96, refreshedCarry);
             }
+            _copySelectedFee(result, _selectDynamicFee(state, params));
         }
 
-        OrdinarySwapMath.CapacityResult memory capacity;
-        if (params.amountSpecified != 0) {
-            capacity = OrdinarySwapMath.calculateCapacity(
-                params.liquidity, params.preSqrtPriceX96, params.zeroForOne, params.sqrtPriceLimitX96
-            );
-        }
-
-        DynamicFeeMath.DynamicFeeQuote memory selectedFee;
-        OrdinarySwapMath.CurveResult memory originalCurve;
-        if (baseFeeOnly) {
-            selectedFee.feeBps = _staticFeeBps(params.poolId);
-            originalCurve = OrdinarySwapMath.calculateOriginalRequestCurve(
-                params.liquidity, params.preSqrtPriceX96, params.zeroForOne, params.amountSpecified
-            );
-        } else {
-            (selectedFee, originalCurve) = _selectDynamicFee(state, params);
-        }
-        _copySelectedFee(result, selectedFee);
-        if (params.amountSpecified == 0) return result;
-
-        OrdinarySwapMath.FeeSplit memory feeSplit = OrdinarySwapMath.deriveFeeSplit(selectedFee.feeBps);
+        OrdinarySwapMath.FeeSplit memory feeSplit = OrdinarySwapMath.deriveFeeSplit(result.feeBps);
         OrdinarySwapMath.SettlementPlan memory settlementPlan =
             OrdinarySwapMath.deriveSettlementPlan(params.amountSpecified, params.protocolFeeOnInput, feeSplit);
         OrdinarySwapMath.CurveResult memory finalCurve = OrdinarySwapMath.calculateFinalQuoteCurve(
@@ -180,8 +170,7 @@ contract DynamicFeeFacet layout at erc7201("outrun.storage.MemeverseUniswapHook"
             params.amountSpecified,
             params.protocolFeeOnInput,
             settlementPlan,
-            originalCurve,
-            capacity
+            priceStop
         );
         OrdinarySwapMath.FinalSettlement memory finalSettlement = OrdinarySwapMath.deriveFinalSettlement(
             params.amountSpecified, params.protocolFeeOnInput, feeSplit, settlementPlan, finalCurve
@@ -208,9 +197,9 @@ contract DynamicFeeFacet layout at erc7201("outrun.storage.MemeverseUniswapHook"
     function _selectDynamicFee(DynamicFeeState memory state, PrepareSwapFeeParams calldata params)
         internal
         view
-        returns (DynamicFeeMath.DynamicFeeQuote memory selectedFee, OrdinarySwapMath.CurveResult memory originalCurve)
+        returns (DynamicFeeMath.DynamicFeeQuote memory selectedFee)
     {
-        originalCurve = OrdinarySwapMath.calculateOriginalRequestCurve(
+        OrdinarySwapMath.CurveResult memory originalCurve = OrdinarySwapMath.calculateOriginalRequestCurve(
             params.liquidity, params.preSqrtPriceX96, params.zeroForOne, params.amountSpecified
         );
         selectedFee = DynamicFeeMath.selectDynamicFee(

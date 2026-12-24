@@ -6,16 +6,21 @@ import {FullMath} from "@uniswap/v4-core/src/libraries/FullMath.sol";
 import {Pool} from "@uniswap/v4-core/src/libraries/Pool.sol";
 import {SqrtPriceMath} from "@uniswap/v4-core/src/libraries/SqrtPriceMath.sol";
 import {SwapMath} from "@uniswap/v4-core/src/libraries/SwapMath.sol";
+import {TickBitmap} from "@uniswap/v4-core/src/libraries/TickBitmap.sol";
 import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
 
 import {FeeMath} from "../../../src/swap/libraries/FeeMath.sol";
+import {LiquidityQuote} from "../../../src/swap/libraries/LiquidityQuote.sol";
 import {MemeversePoolKeyLib} from "../../../src/swap/libraries/MemeversePoolKeyLib.sol";
 import {OrdinarySwapMath} from "../../../src/swap/libraries/OrdinarySwapMath.sol";
 
 /// @notice Focused tests for ordinary dynamic-swap fee algebra, capacity, and quote curves.
 contract OrdinarySwapMathTest is Test {
+    using TickBitmap for mapping(int16 => uint256);
+
     uint128 internal constant ACTIVE_LIQUIDITY = 1e18;
     uint160 internal constant SQRT_PRICE_1_1 = 79228162514264337593543950336;
+    mapping(int16 => uint256) internal syntheticFullRangeBitmap;
 
     /// @dev Both states of one exact-output request whose fee is on the output, plus the curve amounts of
     ///      each, computed with v4's own swap step.
@@ -361,6 +366,8 @@ contract OrdinarySwapMathTest is Test {
         uint160 internalStop = TickMath.getSqrtPriceAtTick(-200);
         OrdinarySwapMath.CapacityResult memory internalCapacity =
             OrdinarySwapMath.calculateCapacity(ACTIVE_LIQUIDITY, SQRT_PRICE_1_1, true, internalStop);
+        OrdinarySwapMath.PriceStop memory internalPriceStop =
+            OrdinarySwapMath.resolvePriceStop(ACTIVE_LIQUIDITY, SQRT_PRICE_1_1, true, internalStop);
         OrdinarySwapMath.SettlementPlan memory exactInputAtInternal = OrdinarySwapMath.SettlementPlan({
             coreInputTarget: internalCapacity.inputCapacity,
             coreOutputTarget: 0,
@@ -371,13 +378,17 @@ contract OrdinarySwapMathTest is Test {
         OrdinarySwapMath.revertIfFinalTargetIsNotExecutable(
             ACTIVE_LIQUIDITY,
             SQRT_PRICE_1_1,
+            TickMath.getTickAtSqrtPrice(SQRT_PRICE_1_1),
+            true,
             -int256(internalCapacity.inputCapacity),
             exactInputAtInternal,
-            internalCapacity
+            internalPriceStop
         );
 
         OrdinarySwapMath.CapacityResult memory endpointCapacity =
             OrdinarySwapMath.calculateCapacity(ACTIVE_LIQUIDITY, SQRT_PRICE_1_1, true, _lowerEndpoint());
+        OrdinarySwapMath.PriceStop memory endpointPriceStop =
+            OrdinarySwapMath.resolvePriceStop(ACTIVE_LIQUIDITY, SQRT_PRICE_1_1, true, _lowerEndpoint());
         OrdinarySwapMath.SettlementPlan memory exactInputAtEndpoint = OrdinarySwapMath.SettlementPlan({
             coreInputTarget: endpointCapacity.inputCapacity,
             coreOutputTarget: 0,
@@ -389,14 +400,19 @@ contract OrdinarySwapMathTest is Test {
         this.exposedRevertIfFinalTargetIsNotExecutable(
             ACTIVE_LIQUIDITY,
             SQRT_PRICE_1_1,
+            TickMath.getTickAtSqrtPrice(SQRT_PRICE_1_1),
+            true,
             -int256(endpointCapacity.inputCapacity),
             exactInputAtEndpoint,
-            endpointCapacity
+            endpointPriceStop
         );
 
-        OrdinarySwapMath.SettlementPlan memory exactOutputAtEndpoint = OrdinarySwapMath.SettlementPlan({
+        // At ACTIVE_LIQUIDITY = 1e18 the words adjacent to lowerEndpoint have zero exact-out capacity
+        // (floor(L * deltaSqrtP / Q96) == 0), so endpointCapacity.outputCapacity settles before reaching
+        // lowerEndpoint, while +1 wei exhausts the full-range position and reverts.
+        OrdinarySwapMath.SettlementPlan memory exactOutputPastEndpoint = OrdinarySwapMath.SettlementPlan({
             coreInputTarget: 0,
-            coreOutputTarget: endpointCapacity.outputCapacity,
+            coreOutputTarget: endpointCapacity.outputCapacity + 1,
             knownLpInputFee: 0,
             knownProtocolInputFee: 0,
             discount: 0
@@ -405,9 +421,36 @@ contract OrdinarySwapMathTest is Test {
         this.exposedRevertIfFinalTargetIsNotExecutable(
             ACTIVE_LIQUIDITY,
             SQRT_PRICE_1_1,
-            int256(endpointCapacity.outputCapacity),
-            exactOutputAtEndpoint,
-            endpointCapacity
+            TickMath.getTickAtSqrtPrice(SQRT_PRICE_1_1),
+            true,
+            int256(endpointCapacity.outputCapacity + 1),
+            exactOutputPastEndpoint,
+            endpointPriceStop
+        );
+
+        // With enough liquidity that the final word ending at lowerEndpoint has non-zero output capacity,
+        // exact equality with endpointCapacity.outputCapacity lands on lowerEndpoint and reverts.
+        uint128 deepLiquidity = 1e24;
+        OrdinarySwapMath.CapacityResult memory deepEndpointCapacity =
+            OrdinarySwapMath.calculateCapacity(deepLiquidity, SQRT_PRICE_1_1, true, _lowerEndpoint());
+        OrdinarySwapMath.PriceStop memory deepEndpointPriceStop =
+            OrdinarySwapMath.resolvePriceStop(deepLiquidity, SQRT_PRICE_1_1, true, _lowerEndpoint());
+        OrdinarySwapMath.SettlementPlan memory exactOutputAtDeepEndpoint = OrdinarySwapMath.SettlementPlan({
+            coreInputTarget: 0,
+            coreOutputTarget: deepEndpointCapacity.outputCapacity,
+            knownLpInputFee: 0,
+            knownProtocolInputFee: 0,
+            discount: 0
+        });
+        vm.expectRevert(OrdinarySwapMath.FinalTargetNotExecutable.selector);
+        this.exposedRevertIfFinalTargetIsNotExecutable(
+            deepLiquidity,
+            SQRT_PRICE_1_1,
+            TickMath.getTickAtSqrtPrice(SQRT_PRICE_1_1),
+            true,
+            int256(deepEndpointCapacity.outputCapacity),
+            exactOutputAtDeepEndpoint,
+            deepEndpointPriceStop
         );
     }
 
@@ -447,24 +490,23 @@ contract OrdinarySwapMathTest is Test {
         }
     }
 
-    function testFinalQuoteReusesStrictlyInternalUnchangedOriginalCurve() external pure {
+    function testFinalQuoteMatchesExactSwapStepForInternalLimit() external pure {
         int256 amountSpecified = -int256(1e12);
         OrdinarySwapMath.FeeSplit memory split = OrdinarySwapMath.deriveFeeSplit(0);
         OrdinarySwapMath.SettlementPlan memory plan =
             OrdinarySwapMath.deriveSettlementPlan(amountSpecified, true, split);
-        OrdinarySwapMath.CurveResult memory original =
-            OrdinarySwapMath.calculateOriginalRequestCurve(ACTIVE_LIQUIDITY, SQRT_PRICE_1_1, true, amountSpecified);
         uint160 rawLimit = TickMath.getSqrtPriceAtTick(-400);
-        OrdinarySwapMath.CapacityResult memory capacity =
-            OrdinarySwapMath.calculateCapacity(ACTIVE_LIQUIDITY, SQRT_PRICE_1_1, true, rawLimit);
-        assertGt(original.postSqrtPriceX96, capacity.effectiveSqrtPriceStopX96, "original is strictly internal");
+        OrdinarySwapMath.PriceStop memory priceStop =
+            OrdinarySwapMath.resolvePriceStop(ACTIVE_LIQUIDITY, SQRT_PRICE_1_1, true, rawLimit);
+        (uint160 expectedPost, uint256 expectedInput, uint256 expectedOutput,) =
+            SwapMath.computeSwapStep(SQRT_PRICE_1_1, rawLimit, ACTIVE_LIQUIDITY, amountSpecified, 0);
 
         OrdinarySwapMath.CurveResult memory finalCurve = OrdinarySwapMath.calculateFinalQuoteCurve(
-            ACTIVE_LIQUIDITY, SQRT_PRICE_1_1, true, amountSpecified, true, plan, original, capacity
+            ACTIVE_LIQUIDITY, SQRT_PRICE_1_1, true, amountSpecified, true, plan, priceStop
         );
-        assertEq(finalCurve.coreInput, original.coreInput, "reused input");
-        assertEq(finalCurve.coreGrossOutput, original.coreGrossOutput, "reused output");
-        assertEq(finalCurve.postSqrtPriceX96, original.postSqrtPriceX96, "reused post price");
+        assertEq(finalCurve.coreInput, expectedInput, "exact swap step input");
+        assertEq(finalCurve.coreGrossOutput, expectedOutput, "exact swap step output");
+        assertEq(finalCurve.postSqrtPriceX96, expectedPost, "exact swap step post price");
     }
 
     function testFinalQuoteUsesV4SwapStepForTransformedTargetAndInternalEquality() external pure {
@@ -472,16 +514,16 @@ contract OrdinarySwapMathTest is Test {
         int256 amountSpecified = -int256(1e12);
         OrdinarySwapMath.SettlementPlan memory plan =
             OrdinarySwapMath.deriveSettlementPlan(amountSpecified, true, split);
-        OrdinarySwapMath.CurveResult memory original =
-            OrdinarySwapMath.calculateOriginalRequestCurve(ACTIVE_LIQUIDITY, SQRT_PRICE_1_1, true, amountSpecified);
         uint160 rawLimit = TickMath.getSqrtPriceAtTick(-400);
         OrdinarySwapMath.CapacityResult memory capacity =
             OrdinarySwapMath.calculateCapacity(ACTIVE_LIQUIDITY, SQRT_PRICE_1_1, true, rawLimit);
+        OrdinarySwapMath.PriceStop memory priceStop =
+            OrdinarySwapMath.resolvePriceStop(ACTIVE_LIQUIDITY, SQRT_PRICE_1_1, true, rawLimit);
         (uint160 expectedPost, uint256 expectedInput, uint256 expectedOutput,) =
             SwapMath.computeSwapStep(SQRT_PRICE_1_1, rawLimit, ACTIVE_LIQUIDITY, -int256(plan.coreInputTarget), 0);
 
         OrdinarySwapMath.CurveResult memory finalCurve = OrdinarySwapMath.calculateFinalQuoteCurve(
-            ACTIVE_LIQUIDITY, SQRT_PRICE_1_1, true, amountSpecified, true, plan, original, capacity
+            ACTIVE_LIQUIDITY, SQRT_PRICE_1_1, true, amountSpecified, true, plan, priceStop
         );
         assertEq(finalCurve.coreInput, expectedInput, "swap step input");
         assertEq(finalCurve.coreGrossOutput, expectedOutput, "swap step output");
@@ -494,18 +536,8 @@ contract OrdinarySwapMathTest is Test {
             knownProtocolInputFee: 0,
             discount: 0
         });
-        OrdinarySwapMath.CurveResult memory equalityOriginal = OrdinarySwapMath.calculateOriginalRequestCurve(
-            ACTIVE_LIQUIDITY, SQRT_PRICE_1_1, true, -int256(capacity.inputCapacity)
-        );
         OrdinarySwapMath.CurveResult memory equalityCurve = OrdinarySwapMath.calculateFinalQuoteCurve(
-            ACTIVE_LIQUIDITY,
-            SQRT_PRICE_1_1,
-            true,
-            -int256(capacity.inputCapacity),
-            true,
-            equalityPlan,
-            equalityOriginal,
-            capacity
+            ACTIVE_LIQUIDITY, SQRT_PRICE_1_1, true, -int256(capacity.inputCapacity), true, equalityPlan, priceStop
         );
         assertEq(equalityCurve.coreInput, capacity.inputCapacity, "internal equality input");
         assertEq(equalityCurve.postSqrtPriceX96, rawLimit, "internal equality reaches limit");
@@ -516,17 +548,16 @@ contract OrdinarySwapMathTest is Test {
         uint160 lowerEndpoint = _lowerEndpoint();
         OrdinarySwapMath.CapacityResult memory capacity =
             OrdinarySwapMath.calculateCapacity(maxLiquidity, SQRT_PRICE_1_1, true, lowerEndpoint);
+        OrdinarySwapMath.PriceStop memory priceStop =
+            OrdinarySwapMath.resolvePriceStop(maxLiquidity, SQRT_PRICE_1_1, true, lowerEndpoint);
         uint256 coreOutputTarget = capacity.outputCapacity - 1;
         OrdinarySwapMath.FeeSplit memory zeroFee = OrdinarySwapMath.deriveFeeSplit(0);
         OrdinarySwapMath.SettlementPlan memory plan =
             OrdinarySwapMath.deriveSettlementPlan(int256(coreOutputTarget), true, zeroFee);
-        OrdinarySwapMath.CurveResult memory original = OrdinarySwapMath.calculateOriginalRequestCurve(
-            maxLiquidity, SQRT_PRICE_1_1, true, int256(coreOutputTarget)
-        );
 
         vm.expectRevert(OrdinarySwapMath.FinalTargetNotExecutable.selector);
         this.exposedCalculateFinalQuoteCurve(
-            maxLiquidity, SQRT_PRICE_1_1, true, int256(coreOutputTarget), true, plan, original, capacity
+            maxLiquidity, SQRT_PRICE_1_1, true, int256(coreOutputTarget), true, plan, priceStop
         );
     }
 
@@ -534,6 +565,8 @@ contract OrdinarySwapMathTest is Test {
         uint160 internalLimit = TickMath.getSqrtPriceAtTick(-200);
         OrdinarySwapMath.CapacityResult memory capacity =
             OrdinarySwapMath.calculateCapacity(ACTIVE_LIQUIDITY, SQRT_PRICE_1_1, true, internalLimit);
+        OrdinarySwapMath.PriceStop memory priceStop =
+            OrdinarySwapMath.resolvePriceStop(ACTIVE_LIQUIDITY, SQRT_PRICE_1_1, true, internalLimit);
         int256 amountSpecified = int256(capacity.outputCapacity - 1);
         OrdinarySwapMath.SettlementPlan memory plan = OrdinarySwapMath.SettlementPlan({
             coreInputTarget: 0,
@@ -542,11 +575,9 @@ contract OrdinarySwapMathTest is Test {
             knownProtocolInputFee: 0,
             discount: 0
         });
-        OrdinarySwapMath.CurveResult memory original =
-            OrdinarySwapMath.calculateOriginalRequestCurve(ACTIVE_LIQUIDITY, SQRT_PRICE_1_1, true, amountSpecified);
 
         OrdinarySwapMath.CurveResult memory finalCurve = OrdinarySwapMath.calculateFinalQuoteCurve(
-            ACTIVE_LIQUIDITY, SQRT_PRICE_1_1, true, amountSpecified, true, plan, original, capacity
+            ACTIVE_LIQUIDITY, SQRT_PRICE_1_1, true, amountSpecified, true, plan, priceStop
         );
         assertEq(finalCurve.coreGrossOutput, capacity.outputCapacity, "internal output capacity equality");
         assertEq(finalCurve.postSqrtPriceX96, internalLimit, "internal equality reaches user limit");
@@ -824,6 +855,9 @@ contract OrdinarySwapMathTest is Test {
         uint160 internalStop = TickMath.getSqrtPriceAtTick(-200);
         OrdinarySwapMath.CapacityResult memory capacity =
             OrdinarySwapMath.calculateCapacity(ACTIVE_LIQUIDITY, SQRT_PRICE_1_1, true, internalStop);
+        OrdinarySwapMath.PriceStop memory priceStop =
+            OrdinarySwapMath.resolvePriceStop(ACTIVE_LIQUIDITY, SQRT_PRICE_1_1, true, internalStop);
+        int24 preTick = TickMath.getTickAtSqrtPrice(SQRT_PRICE_1_1);
         OrdinarySwapMath.FeeSplit memory split = OrdinarySwapMath.deriveFeeSplit(215);
 
         // Smallest gross input whose undiscounted core input target sits one wei below the capacity.
@@ -837,21 +871,21 @@ contract OrdinarySwapMathTest is Test {
         assertEq(plain.coreInputTarget, target, "one wei of headroom");
         assertGt(plain.knownProtocolInputFee, 1, "protocol fee covers the discounts below");
         OrdinarySwapMath.revertIfFinalTargetIsNotExecutable(
-            ACTIVE_LIQUIDITY, SQRT_PRICE_1_1, -int256(grossInput), plain, capacity
+            ACTIVE_LIQUIDITY, SQRT_PRICE_1_1, preTick, true, -int256(grossInput), plain, priceStop
         );
 
         OrdinarySwapMath.SettlementPlan memory atCapacity =
             OrdinarySwapMath.deriveSettlementPlan(-int256(grossInput), true, split, 1);
         assertEq(atCapacity.coreInputTarget, capacity.inputCapacity, "discount lands the target on the capacity");
         OrdinarySwapMath.revertIfFinalTargetIsNotExecutable(
-            ACTIVE_LIQUIDITY, SQRT_PRICE_1_1, -int256(grossInput), atCapacity, capacity
+            ACTIVE_LIQUIDITY, SQRT_PRICE_1_1, preTick, true, -int256(grossInput), atCapacity, priceStop
         );
 
         OrdinarySwapMath.SettlementPlan memory pastCapacity =
             OrdinarySwapMath.deriveSettlementPlan(-int256(grossInput), true, split, 2);
         vm.expectRevert(OrdinarySwapMath.FinalTargetNotExecutable.selector);
         this.exposedRevertIfFinalTargetIsNotExecutable(
-            ACTIVE_LIQUIDITY, SQRT_PRICE_1_1, -int256(grossInput), pastCapacity, capacity
+            ACTIVE_LIQUIDITY, SQRT_PRICE_1_1, preTick, true, -int256(grossInput), pastCapacity, priceStop
         );
     }
 
@@ -859,22 +893,20 @@ contract OrdinarySwapMathTest is Test {
     ///      execution does.
     function testFinalQuoteCurveSwapsTheDiscountedCoreInputTarget() external {
         uint160 internalStop = TickMath.getSqrtPriceAtTick(-200);
-        OrdinarySwapMath.CapacityResult memory capacity =
-            OrdinarySwapMath.calculateCapacity(ACTIVE_LIQUIDITY, SQRT_PRICE_1_1, true, internalStop);
+        OrdinarySwapMath.PriceStop memory priceStop =
+            OrdinarySwapMath.resolvePriceStop(ACTIVE_LIQUIDITY, SQRT_PRICE_1_1, true, internalStop);
         OrdinarySwapMath.FeeSplit memory split = OrdinarySwapMath.deriveFeeSplit(215);
         uint256 grossInput = 5e15;
         OrdinarySwapMath.SettlementPlan memory plain =
             OrdinarySwapMath.deriveSettlementPlan(-int256(grossInput), true, split);
         OrdinarySwapMath.SettlementPlan memory plan =
             OrdinarySwapMath.deriveSettlementPlan(-int256(grossInput), true, split, 7);
-        OrdinarySwapMath.CurveResult memory originalCurve =
-            OrdinarySwapMath.calculateOriginalRequestCurve(ACTIVE_LIQUIDITY, SQRT_PRICE_1_1, true, -int256(grossInput));
 
         OrdinarySwapMath.CurveResult memory plainCurve = OrdinarySwapMath.calculateFinalQuoteCurve(
-            ACTIVE_LIQUIDITY, SQRT_PRICE_1_1, true, -int256(grossInput), true, plain, originalCurve, capacity
+            ACTIVE_LIQUIDITY, SQRT_PRICE_1_1, true, -int256(grossInput), true, plain, priceStop
         );
         OrdinarySwapMath.CurveResult memory curve = OrdinarySwapMath.calculateFinalQuoteCurve(
-            ACTIVE_LIQUIDITY, SQRT_PRICE_1_1, true, -int256(grossInput), true, plan, originalCurve, capacity
+            ACTIVE_LIQUIDITY, SQRT_PRICE_1_1, true, -int256(grossInput), true, plan, priceStop
         );
 
         assertEq(curve.coreInput, plain.coreInputTarget + 7, "core input target grew by the discount");
@@ -1153,8 +1185,8 @@ contract OrdinarySwapMathTest is Test {
     ///      curve keeps the requested output and lands the discount on the trader's input.
     function testFinalQuoteCurveReplaysTheDiscountedExactOutExecutionTarget() external {
         uint160 internalLimit = TickMath.getSqrtPriceAtTick(-200);
-        OrdinarySwapMath.CapacityResult memory capacity =
-            OrdinarySwapMath.calculateCapacity(ACTIVE_LIQUIDITY, SQRT_PRICE_1_1, true, internalLimit);
+        OrdinarySwapMath.PriceStop memory priceStop =
+            OrdinarySwapMath.resolvePriceStop(ACTIVE_LIQUIDITY, SQRT_PRICE_1_1, true, internalLimit);
         OrdinarySwapMath.FeeSplit memory split = OrdinarySwapMath.deriveFeeSplit(215);
         uint256 requestedNetOutput = 7_777;
         int256 amountSpecified = int256(requestedNetOutput);
@@ -1171,15 +1203,15 @@ contract OrdinarySwapMathTest is Test {
             expectedExecutionTarget, plan.coreOutputTarget, "precondition: reduced target below undiscounted target"
         );
 
-        OrdinarySwapMath.CurveResult memory originalCurve =
-            OrdinarySwapMath.calculateOriginalRequestCurve(ACTIVE_LIQUIDITY, SQRT_PRICE_1_1, true, amountSpecified);
         OrdinarySwapMath.CurveResult memory finalCurve = OrdinarySwapMath.calculateFinalQuoteCurve(
-            ACTIVE_LIQUIDITY, SQRT_PRICE_1_1, true, amountSpecified, false, plan, originalCurve, capacity
+            ACTIVE_LIQUIDITY, SQRT_PRICE_1_1, true, amountSpecified, false, plan, priceStop
         );
         assertEq(finalCurve.coreGrossOutput, expectedExecutionTarget, "curve fills the reduced execution target");
         assertLt(finalCurve.coreGrossOutput, plan.coreOutputTarget, "reduced output below the undiscounted target");
 
-        OrdinarySwapMath.seedUndiscountedExactOutLpFee(plan, ACTIVE_LIQUIDITY, SQRT_PRICE_1_1, true, split.lpFeeBps);
+        OrdinarySwapMath.seedUndiscountedExactOutLpFee(
+            plan, ACTIVE_LIQUIDITY, SQRT_PRICE_1_1, true, internalLimit, split.lpFeeBps
+        );
         OrdinarySwapMath.FinalSettlement memory settlement =
             OrdinarySwapMath.deriveFinalSettlement(amountSpecified, false, split, plan, finalCurve);
         assertEq(settlement.userNetOutput, requestedNetOutput, "requested net output is met");
@@ -1193,11 +1225,11 @@ contract OrdinarySwapMathTest is Test {
         OrdinarySwapMath.SettlementPlan memory boundaryPlan =
             OrdinarySwapMath.deriveSettlementPlan(amountSpecified, false, split, grossProtocolFee);
         OrdinarySwapMath.CurveResult memory boundaryCurve = OrdinarySwapMath.calculateFinalQuoteCurve(
-            ACTIVE_LIQUIDITY, SQRT_PRICE_1_1, true, amountSpecified, false, boundaryPlan, originalCurve, capacity
+            ACTIVE_LIQUIDITY, SQRT_PRICE_1_1, true, amountSpecified, false, boundaryPlan, priceStop
         );
         assertEq(boundaryCurve.coreGrossOutput, requestedNetOutput, "boundary fills the requested net output");
         OrdinarySwapMath.seedUndiscountedExactOutLpFee(
-            boundaryPlan, ACTIVE_LIQUIDITY, SQRT_PRICE_1_1, true, split.lpFeeBps
+            boundaryPlan, ACTIVE_LIQUIDITY, SQRT_PRICE_1_1, true, internalLimit, split.lpFeeBps
         );
         OrdinarySwapMath.FinalSettlement memory boundarySettlement =
             OrdinarySwapMath.deriveFinalSettlement(amountSpecified, false, split, boundaryPlan, boundaryCurve);
@@ -1214,7 +1246,7 @@ contract OrdinarySwapMathTest is Test {
         OrdinarySwapMath.SettlementPlan memory inputFeePlan =
             OrdinarySwapMath.deriveSettlementPlan(amountSpecified, true, split, inputFeeDiscount);
         OrdinarySwapMath.CurveResult memory inputFeeCurve = OrdinarySwapMath.calculateFinalQuoteCurve(
-            ACTIVE_LIQUIDITY, SQRT_PRICE_1_1, true, amountSpecified, true, inputFeePlan, originalCurve, capacity
+            ACTIVE_LIQUIDITY, SQRT_PRICE_1_1, true, amountSpecified, true, inputFeePlan, priceStop
         );
         assertEq(inputFeeCurve.coreGrossOutput, requestedNetOutput, "input-fee curve fills the requested output");
         assertGt(
@@ -1233,47 +1265,71 @@ contract OrdinarySwapMathTest is Test {
         );
     }
 
-    /// @dev The undiscounted core input is read toward the full-range endpoint: it equals v4's own step for
-    ///      the undiscounted target, and it is the input the same request really swaps without a discount.
-    function testUndiscountedExactOutCoreInputIsReadTowardTheFullRangeEndpoint() external {
+    /// @dev The undiscounted core input replays word-by-word up to the clamped `rawLimitX96`, matching v4's
+    ///      exact-out step at internal price limits and rejecting full-range endpoint exhaustion.
+    function testUndiscountedExactOutCoreInputRespectsClampedPriceLimitAndRejectsEndpointExhaustion() external {
         for (uint256 direction; direction < 2; ++direction) {
             bool zeroForOne = direction == 0;
-            uint160 endpoint = zeroForOne ? _lowerEndpoint() : _upperEndpoint();
+            uint160 rawFullLimit = zeroForOne ? TickMath.MIN_SQRT_PRICE + 1 : TickMath.MAX_SQRT_PRICE - 1;
+            uint160 internalLimit = TickMath.getSqrtPriceAtTick(zeroForOne ? int24(-200) : int24(200));
             for (uint256 i = 1; i <= 3; i++) {
                 uint256 coreOutputTarget = i * 1e15;
-                (, uint256 expectedCoreInput,,) =
-                    SwapMath.computeSwapStep(SQRT_PRICE_1_1, endpoint, ACTIVE_LIQUIDITY, int256(coreOutputTarget), 0);
+                (, uint256 expectedCoreInput,,) = SwapMath.computeSwapStep(
+                    SQRT_PRICE_1_1, internalLimit, ACTIVE_LIQUIDITY, int256(coreOutputTarget), 0
+                );
                 assertEq(
                     OrdinarySwapMath.calculateUndiscountedExactOutCoreInput(
-                        ACTIVE_LIQUIDITY, SQRT_PRICE_1_1, zeroForOne, coreOutputTarget
+                        ACTIVE_LIQUIDITY, SQRT_PRICE_1_1, zeroForOne, rawFullLimit, coreOutputTarget
                     ),
                     expectedCoreInput,
-                    "v4 step toward the endpoint"
+                    "v4 step inside one word"
                 );
             }
 
-            // A target the position cannot deliver is refused rather than priced off the capped output.
-            uint256 endpointOutputCapacity = zeroForOne
-                ? SqrtPriceMath.getAmount1Delta(endpoint, SQRT_PRICE_1_1, ACTIVE_LIQUIDITY, false)
-                : SqrtPriceMath.getAmount0Delta(SQRT_PRICE_1_1, endpoint, ACTIVE_LIQUIDITY, false);
-            (, uint256 capacityCoreInput,,) =
-                SwapMath.computeSwapStep(SQRT_PRICE_1_1, endpoint, ACTIVE_LIQUIDITY, int256(endpointOutputCapacity), 0);
+            // At an internal price limit, exact output capacity prices off the limit itself, and +1 wei reverts.
+            OrdinarySwapMath.CapacityResult memory internalCapacity =
+                OrdinarySwapMath.calculateCapacity(ACTIVE_LIQUIDITY, SQRT_PRICE_1_1, zeroForOne, internalLimit);
+            (, uint256 limitCoreInput,,) = SwapMath.computeSwapStep(
+                SQRT_PRICE_1_1, internalLimit, ACTIVE_LIQUIDITY, int256(internalCapacity.outputCapacity), 0
+            );
             assertEq(
                 OrdinarySwapMath.calculateUndiscountedExactOutCoreInput(
-                    ACTIVE_LIQUIDITY, SQRT_PRICE_1_1, zeroForOne, endpointOutputCapacity
+                    ACTIVE_LIQUIDITY, SQRT_PRICE_1_1, zeroForOne, internalLimit, internalCapacity.outputCapacity
                 ),
-                capacityCoreInput,
-                "equality with the endpoint capacity is delivered"
+                limitCoreInput,
+                "exact internal limit capacity prices off the limit"
             );
             vm.expectRevert(OrdinarySwapMath.FinalTargetNotExecutable.selector);
             this.exposedCalculateUndiscountedExactOutCoreInput(
-                ACTIVE_LIQUIDITY, SQRT_PRICE_1_1, zeroForOne, endpointOutputCapacity + 1
+                ACTIVE_LIQUIDITY, SQRT_PRICE_1_1, zeroForOne, internalLimit, internalCapacity.outputCapacity + 1
+            );
+
+            // Exceeding full-range capacity is always rejected; when the final word has non-zero output
+            // capacity (deepLiquidity = 1e24), exact equality with endpoint capacity lands on the endpoint
+            // and is rejected too.
+            OrdinarySwapMath.CapacityResult memory endpointCapacity =
+                OrdinarySwapMath.calculateCapacity(ACTIVE_LIQUIDITY, SQRT_PRICE_1_1, zeroForOne, rawFullLimit);
+            vm.expectRevert(OrdinarySwapMath.FinalTargetNotExecutable.selector);
+            this.exposedCalculateUndiscountedExactOutCoreInput(
+                ACTIVE_LIQUIDITY, SQRT_PRICE_1_1, zeroForOne, rawFullLimit, endpointCapacity.outputCapacity + 1
+            );
+
+            uint128 deepLiquidity = 1e24;
+            OrdinarySwapMath.CapacityResult memory deepEndpointCapacity =
+                OrdinarySwapMath.calculateCapacity(deepLiquidity, SQRT_PRICE_1_1, zeroForOne, rawFullLimit);
+            vm.expectRevert(OrdinarySwapMath.FinalTargetNotExecutable.selector);
+            this.exposedCalculateUndiscountedExactOutCoreInput(
+                deepLiquidity, SQRT_PRICE_1_1, zeroForOne, rawFullLimit, deepEndpointCapacity.outputCapacity
+            );
+            vm.expectRevert(OrdinarySwapMath.FinalTargetNotExecutable.selector);
+            this.exposedCalculateUndiscountedExactOutCoreInput(
+                deepLiquidity, SQRT_PRICE_1_1, zeroForOne, rawFullLimit, deepEndpointCapacity.outputCapacity + 1
             );
         }
 
         vm.expectRevert(OrdinarySwapMath.AmountNotRepresentable.selector);
         this.exposedCalculateUndiscountedExactOutCoreInput(
-            ACTIVE_LIQUIDITY, SQRT_PRICE_1_1, true, uint256(type(int256).max) + 1
+            ACTIVE_LIQUIDITY, SQRT_PRICE_1_1, true, TickMath.MIN_SQRT_PRICE + 1, uint256(type(int256).max) + 1
         );
     }
 
@@ -1284,6 +1340,9 @@ contract OrdinarySwapMathTest is Test {
         uint160 internalLimit = TickMath.getSqrtPriceAtTick(-200);
         OrdinarySwapMath.CapacityResult memory capacity =
             OrdinarySwapMath.calculateCapacity(ACTIVE_LIQUIDITY, SQRT_PRICE_1_1, true, internalLimit);
+        OrdinarySwapMath.PriceStop memory priceStop =
+            OrdinarySwapMath.resolvePriceStop(ACTIVE_LIQUIDITY, SQRT_PRICE_1_1, true, internalLimit);
+        int24 preTick = TickMath.getTickAtSqrtPrice(SQRT_PRICE_1_1);
         OrdinarySwapMath.FeeSplit memory split = OrdinarySwapMath.deriveFeeSplit(215);
 
         // The largest request whose undiscounted target fits before the limit, and the first one that does not.
@@ -1295,18 +1354,24 @@ contract OrdinarySwapMathTest is Test {
         assertGt(_plainPlan(tooLarge, false, split).coreOutputTarget, capacity.outputCapacity, "too large undiscounted");
 
         OrdinarySwapMath.revertIfFinalTargetIsNotExecutable(
-            ACTIVE_LIQUIDITY, SQRT_PRICE_1_1, int256(fitting), _plainPlan(fitting, false, split), capacity
+            ACTIVE_LIQUIDITY,
+            SQRT_PRICE_1_1,
+            preTick,
+            true,
+            int256(fitting),
+            _plainPlan(fitting, false, split),
+            priceStop
         );
         OrdinarySwapMath.SettlementPlan memory fittingDiscounted =
             OrdinarySwapMath.deriveSettlementPlan(int256(fitting), false, split, 1);
         OrdinarySwapMath.revertIfFinalTargetIsNotExecutable(
-            ACTIVE_LIQUIDITY, SQRT_PRICE_1_1, int256(fitting), fittingDiscounted, capacity
+            ACTIVE_LIQUIDITY, SQRT_PRICE_1_1, preTick, true, int256(fitting), fittingDiscounted, priceStop
         );
 
         OrdinarySwapMath.SettlementPlan memory tooLargePlain = _plainPlan(tooLarge, false, split);
         vm.expectRevert(OrdinarySwapMath.FinalTargetNotExecutable.selector);
         this.exposedRevertIfFinalTargetIsNotExecutable(
-            ACTIVE_LIQUIDITY, SQRT_PRICE_1_1, int256(tooLarge), tooLargePlain, capacity
+            ACTIVE_LIQUIDITY, SQRT_PRICE_1_1, preTick, true, int256(tooLarge), tooLargePlain, priceStop
         );
         uint256 grossProtocolFee = tooLargePlain.coreOutputTarget - tooLarge;
         OrdinarySwapMath.SettlementPlan memory tooLargeDiscounted =
@@ -1318,21 +1383,12 @@ contract OrdinarySwapMathTest is Test {
         );
         vm.expectRevert(OrdinarySwapMath.FinalTargetNotExecutable.selector);
         this.exposedRevertIfFinalTargetIsNotExecutable(
-            ACTIVE_LIQUIDITY, SQRT_PRICE_1_1, int256(tooLarge), tooLargeDiscounted, capacity
+            ACTIVE_LIQUIDITY, SQRT_PRICE_1_1, preTick, true, int256(tooLarge), tooLargeDiscounted, priceStop
         );
         // The quote curve of a discounted plan is gated the same way.
-        OrdinarySwapMath.CurveResult memory tooLargeOriginal =
-            OrdinarySwapMath.calculateOriginalRequestCurve(ACTIVE_LIQUIDITY, SQRT_PRICE_1_1, true, int256(tooLarge));
         vm.expectRevert(OrdinarySwapMath.FinalTargetNotExecutable.selector);
         this.exposedCalculateFinalQuoteCurve(
-            ACTIVE_LIQUIDITY,
-            SQRT_PRICE_1_1,
-            true,
-            int256(tooLarge),
-            false,
-            tooLargeDiscounted,
-            tooLargeOriginal,
-            capacity
+            ACTIVE_LIQUIDITY, SQRT_PRICE_1_1, true, int256(tooLarge), false, tooLargeDiscounted, priceStop
         );
     }
 
@@ -1344,6 +1400,9 @@ contract OrdinarySwapMathTest is Test {
         uint160 lowerEndpoint = _lowerEndpoint();
         OrdinarySwapMath.CapacityResult memory capacity =
             OrdinarySwapMath.calculateCapacity(maxLiquidity, SQRT_PRICE_1_1, true, lowerEndpoint);
+        OrdinarySwapMath.PriceStop memory priceStop =
+            OrdinarySwapMath.resolvePriceStop(maxLiquidity, SQRT_PRICE_1_1, true, lowerEndpoint);
+        int24 preTick = TickMath.getTickAtSqrtPrice(SQRT_PRICE_1_1);
         uint256 coreOutputTarget = capacity.outputCapacity - 1;
 
         OrdinarySwapMath.SettlementPlan memory discounted = OrdinarySwapMath.SettlementPlan({
@@ -1360,7 +1419,7 @@ contract OrdinarySwapMathTest is Test {
         );
         vm.expectRevert(OrdinarySwapMath.FinalTargetNotExecutable.selector);
         this.exposedRevertIfFinalTargetIsNotExecutable(
-            maxLiquidity, SQRT_PRICE_1_1, int256(coreOutputTarget - 1), discounted, capacity
+            maxLiquidity, SQRT_PRICE_1_1, preTick, true, int256(coreOutputTarget - 1), discounted, priceStop
         );
     }
 
@@ -1454,8 +1513,9 @@ contract OrdinarySwapMathTest is Test {
             c.discountedCurve = _curveFor(endpoint, true, c.discounted.coreInputTarget);
         } else if (!c.exactIn && !c.feeOnInput) {
             // Path 2: the pool moves the reduced target; the LP fee is read off the undiscounted one.
+            uint160 rawLimit = zeroForOne ? TickMath.MIN_SQRT_PRICE + 1 : TickMath.MAX_SQRT_PRICE - 1;
             uint256 undiscountedCoreInput = OrdinarySwapMath.calculateUndiscountedExactOutCoreInput(
-                ACTIVE_LIQUIDITY, SQRT_PRICE_1_1, zeroForOne, c.plain.coreOutputTarget
+                ACTIVE_LIQUIDITY, SQRT_PRICE_1_1, zeroForOne, rawLimit, c.plain.coreOutputTarget
             );
             c.discounted.knownLpInputFee = OrdinarySwapMath.inputLpFee(undiscountedCoreInput, c.feeSplit.lpFeeBps);
             assertEq(undiscountedCoreInput, c.plainCurve.coreInput, "undiscounted core input is the one really swapped");
@@ -1599,7 +1659,11 @@ contract OrdinarySwapMathTest is Test {
         );
         assertEq(
             OrdinarySwapMath.calculateUndiscountedExactOutCoreInput(
-                ACTIVE_LIQUIDITY, SQRT_PRICE_1_1, c.zeroForOne, c.plain.coreOutputTarget
+                ACTIVE_LIQUIDITY,
+                SQRT_PRICE_1_1,
+                c.zeroForOne,
+                c.zeroForOne ? TickMath.MIN_SQRT_PRICE + 1 : TickMath.MAX_SQRT_PRICE - 1,
+                c.plain.coreOutputTarget
             ),
             c.undiscountedCoreInput,
             "undiscounted core input read off the curve"
@@ -1686,14 +1750,433 @@ contract OrdinarySwapMathTest is Test {
         );
     }
 
+    // -----------------------------------------------------------------
+    // Multi-word tick-bitmap stepping and boundary invariants
+    // -----------------------------------------------------------------
+
+    function testFullRangeEndpointConstantsMatchTickMath() external pure {
+        assertEq(
+            LiquidityQuote.MIN_SQRT_PRICE_X96,
+            TickMath.getSqrtPriceAtTick(MemeversePoolKeyLib.FULL_RANGE_LOWER_TICK),
+            "lower full-range endpoint constant"
+        );
+        assertEq(
+            LiquidityQuote.MAX_SQRT_PRICE_X96,
+            TickMath.getSqrtPriceAtTick(MemeversePoolKeyLib.FULL_RANGE_UPPER_TICK),
+            "upper full-range endpoint constant"
+        );
+    }
+
+    function testFuzz_MultiWordSteppingMatchesV4TickBitmapReference(
+        uint256 liquiditySeed,
+        int256 startTickSeed,
+        uint256 wordSpanSeed,
+        uint256 targetFracSeed,
+        bool zeroForOne,
+        bool exactIn
+    ) external {
+        // Initialize synthetic full-range bitmap with only the two full-range endpoints set.
+        if (syntheticFullRangeBitmap[-18] == 0) {
+            syntheticFullRangeBitmap.flipTick(
+                MemeversePoolKeyLib.FULL_RANGE_LOWER_TICK, MemeversePoolKeyLib.DEFAULT_TICK_SPACING
+            );
+            syntheticFullRangeBitmap.flipTick(
+                MemeversePoolKeyLib.FULL_RANGE_UPPER_TICK, MemeversePoolKeyLib.DEFAULT_TICK_SPACING
+            );
+        }
+
+        // Cover both tiny liquidity (where single-step outputs can round to zero) and deep pools.
+        uint128 liquidity = uint128(
+            liquiditySeed % 4 == 0 ? bound(liquiditySeed >> 2, 1, 10_000) : bound(liquiditySeed >> 2, 1e15, 1e24)
+        );
+        // Pick a start tick inside [-300_000, 300_000] and a limit spanning 2 to 5 tick-bitmap words.
+        int24 startTick = int24(bound(startTickSeed, -300_000, 300_000));
+        int24 spanTicks = int24(int256(bound(wordSpanSeed, 110_000, 280_000)));
+        uint160 preSqrtPriceX96 = TickMath.getSqrtPriceAtTick(startTick);
+        int24 limitTick = zeroForOne ? startTick - spanTicks : startTick + spanTicks;
+        uint160 limitX96 = TickMath.getSqrtPriceAtTick(limitTick);
+
+        OrdinarySwapMath.CapacityResult memory capacity =
+            OrdinarySwapMath.calculateCapacity(liquidity, preSqrtPriceX96, zeroForOne, limitX96);
+        uint256 cap = exactIn ? capacity.inputCapacity : capacity.outputCapacity;
+        if (cap == 0) return;
+        uint256 target = bound(targetFracSeed, 1, cap);
+
+        OrdinarySwapMath.PriceStop memory priceStop =
+            OrdinarySwapMath.resolvePriceStop(liquidity, preSqrtPriceX96, zeroForOne, limitX96);
+        OrdinarySwapMath.SettlementPlan memory plan = OrdinarySwapMath.SettlementPlan({
+            coreInputTarget: exactIn ? target : 0,
+            coreOutputTarget: exactIn ? 0 : target,
+            knownLpInputFee: 0,
+            knownProtocolInputFee: 0,
+            discount: 0
+        });
+        int256 amountSpecified = exactIn ? -int256(target) : int256(target);
+        OrdinarySwapMath.CurveResult memory actual = OrdinarySwapMath.calculateFinalQuoteCurve(
+            liquidity, preSqrtPriceX96, zeroForOne, amountSpecified, true, plan, priceStop
+        );
+
+        // Independent v4 TickBitmap reference loop.
+        OrdinarySwapMath.CurveResult memory expected = _referenceV4Swap(
+            liquidity, preSqrtPriceX96, startTick, zeroForOne, exactIn, target, priceStop.effectiveSqrtPriceStopX96
+        );
+        assertEq(actual.coreInput, expected.coreInput, "multi-word core input matches v4 TickBitmap reference");
+        assertEq(
+            actual.coreGrossOutput, expected.coreGrossOutput, "multi-word core output matches v4 TickBitmap reference"
+        );
+        assertEq(
+            actual.postSqrtPriceX96, expected.postSqrtPriceX96, "multi-word post price matches v4 TickBitmap reference"
+        );
+    }
+
+    /// @dev Exercises endpoint words -18 (`FULL_RANGE_LOWER_TICK`) and +17 (`FULL_RANGE_UPPER_TICK`),
+    ///      intra-tick `preSqrtPriceX96` values, starting on `FULL_RANGE_LOWER_TICK` moving upward, and
+    ///      `rawLimitX96` outside `[MIN_SQRT_PRICE_X96, MAX_SQRT_PRICE_X96]` as well as internal limits,
+    ///      checking `revertIfFinalTargetIsNotExecutable` and `calculateFinalQuoteCurve` against
+    ///      `_referenceV4Swap` across `cap - 1`, `cap`, and `cap + 1`.
+    function testFuzz_EndpointWordSteppingMatchesV4TickBitmapReference(
+        uint256 modeSeed,
+        uint256 liquiditySeed,
+        uint256 tickOffsetSeed,
+        uint256 intraTickSeed,
+        bool clampToEndpoint,
+        bool exactIn
+    ) external {
+        if (syntheticFullRangeBitmap[-18] == 0) {
+            syntheticFullRangeBitmap.flipTick(
+                MemeversePoolKeyLib.FULL_RANGE_LOWER_TICK, MemeversePoolKeyLib.DEFAULT_TICK_SPACING
+            );
+            syntheticFullRangeBitmap.flipTick(
+                MemeversePoolKeyLib.FULL_RANGE_UPPER_TICK, MemeversePoolKeyLib.DEFAULT_TICK_SPACING
+            );
+        }
+
+        uint128 liquidity = uint128(
+            liquiditySeed % 4 == 0 ? bound(liquiditySeed >> 2, 1, 10_000) : bound(liquiditySeed >> 2, 1e18, 1e24)
+        );
+
+        // Mode 0: word -18/-17 moving down toward FULL_RANGE_LOWER_TICK (-887_200).
+        // Mode 1: starting on FULL_RANGE_LOWER_TICK moving up across word -18 into -17/-16.
+        // Mode 2: word +16/+17 moving up toward FULL_RANGE_UPPER_TICK (+887_200).
+        // Mode 3: word +17 moving down across +16/+15.
+        uint256 mode = modeSeed % 4;
+        bool zeroForOne = (mode == 0 || mode == 3);
+        int24 startTick;
+        uint160 preSqrtPriceX96;
+        if (mode == 0) {
+            startTick = int24(
+                int256(
+                    bound(
+                        tickOffsetSeed,
+                        uint256(int256(MemeversePoolKeyLib.FULL_RANGE_LOWER_TICK + 1) + 900_000),
+                        uint256(int256(-810_000) + 900_000)
+                    )
+                ) - 900_000
+            );
+            preSqrtPriceX96 = _intraTickSqrtPrice(startTick, intraTickSeed);
+        } else if (mode == 1) {
+            startTick = MemeversePoolKeyLib.FULL_RANGE_LOWER_TICK;
+            preSqrtPriceX96 = LiquidityQuote.MIN_SQRT_PRICE_X96;
+        } else if (mode == 2) {
+            startTick = int24(
+                int256(bound(tickOffsetSeed, 810_000, uint256(int256(MemeversePoolKeyLib.FULL_RANGE_UPPER_TICK - 1))))
+            );
+            preSqrtPriceX96 = _intraTickSqrtPrice(startTick, intraTickSeed);
+        } else {
+            startTick = int24(
+                int256(bound(tickOffsetSeed, 870_400, uint256(int256(MemeversePoolKeyLib.FULL_RANGE_UPPER_TICK - 1))))
+            );
+            preSqrtPriceX96 = _intraTickSqrtPrice(startTick, intraTickSeed);
+        }
+
+        uint160 rawLimitX96;
+        if (clampToEndpoint) {
+            rawLimitX96 = zeroForOne ? TickMath.MIN_SQRT_PRICE + 1 : TickMath.MAX_SQRT_PRICE - 1;
+        } else if (mode == 0) {
+            int24 lowerLimitTick = startTick
+                - int24(
+                    int256(
+                        bound(
+                            intraTickSeed >> 8,
+                            1,
+                            uint256(int256(startTick - MemeversePoolKeyLib.FULL_RANGE_LOWER_TICK))
+                        )
+                    )
+                );
+            rawLimitX96 = TickMath.getSqrtPriceAtTick(lowerLimitTick);
+            if (rawLimitX96 >= preSqrtPriceX96) rawLimitX96 = preSqrtPriceX96 - 1;
+        } else if (mode == 1) {
+            int24 upperLimitTick = startTick + int24(int256(bound(intraTickSeed >> 8, 1_000, 120_000)));
+            rawLimitX96 = TickMath.getSqrtPriceAtTick(upperLimitTick);
+        } else if (mode == 2) {
+            int24 upperLimitTick = startTick
+                + int24(
+                    int256(
+                        bound(
+                            intraTickSeed >> 8,
+                            1,
+                            uint256(int256(MemeversePoolKeyLib.FULL_RANGE_UPPER_TICK - startTick))
+                        )
+                    )
+                );
+            rawLimitX96 = TickMath.getSqrtPriceAtTick(upperLimitTick);
+            if (rawLimitX96 <= preSqrtPriceX96) rawLimitX96 = preSqrtPriceX96 + 1;
+        } else {
+            int24 lowerLimitTick = startTick - int24(int256(bound(intraTickSeed >> 8, 1_000, 120_000)));
+            rawLimitX96 = TickMath.getSqrtPriceAtTick(lowerLimitTick);
+        }
+
+        OrdinarySwapMath.CapacityResult memory capacity =
+            OrdinarySwapMath.calculateCapacity(liquidity, preSqrtPriceX96, zeroForOne, rawLimitX96);
+        OrdinarySwapMath.PriceStop memory priceStop =
+            OrdinarySwapMath.resolvePriceStop(liquidity, preSqrtPriceX96, zeroForOne, rawLimitX96);
+        uint256 cap = exactIn ? capacity.inputCapacity : capacity.outputCapacity;
+        if (cap >= uint256(type(int256).max)) return;
+
+        uint256[3] memory probes = [cap > 1 ? cap - 1 : 1, cap, cap + 1];
+        for (uint256 i; i < probes.length; ++i) {
+            uint256 target = probes[i];
+            if (target == 0) continue;
+            _assertEndpointProbeMatchesReference(
+                liquidity, preSqrtPriceX96, startTick, zeroForOne, exactIn, target, priceStop
+            );
+        }
+    }
+
+    function _intraTickSqrtPrice(int24 tick, uint256 seed) private pure returns (uint160) {
+        uint160 lo = TickMath.getSqrtPriceAtTick(tick);
+        uint160 hi = TickMath.getSqrtPriceAtTick(tick + 1) - 1;
+        if (lo == hi || seed % 3 == 0) return lo;
+        return uint160(bound(seed, lo, hi));
+    }
+
+    function _assertEndpointProbeMatchesReference(
+        uint128 liquidity,
+        uint160 preSqrtPriceX96,
+        int24 preTick,
+        bool zeroForOne,
+        bool exactIn,
+        uint256 target,
+        OrdinarySwapMath.PriceStop memory priceStop
+    ) private {
+        OrdinarySwapMath.CurveResult memory expected = _referenceV4Swap(
+            liquidity, preSqrtPriceX96, preTick, zeroForOne, exactIn, target, priceStop.effectiveSqrtPriceStopX96
+        );
+        bool referenceExecutable = (exactIn ? expected.coreInput == target : expected.coreGrossOutput == target)
+            && !(priceStop.stopsAtFullRangeEndpoint && expected.postSqrtPriceX96 == priceStop.effectiveSqrtPriceStopX96);
+
+        OrdinarySwapMath.SettlementPlan memory plan = OrdinarySwapMath.SettlementPlan({
+            coreInputTarget: exactIn ? target : 0,
+            coreOutputTarget: exactIn ? 0 : target,
+            knownLpInputFee: 0,
+            knownProtocolInputFee: 0,
+            discount: 0
+        });
+        int256 amountSpecified = exactIn ? -int256(target) : int256(target);
+
+        if (referenceExecutable) {
+            OrdinarySwapMath.revertIfFinalTargetIsNotExecutable(
+                liquidity, preSqrtPriceX96, preTick, zeroForOne, amountSpecified, plan, priceStop
+            );
+            OrdinarySwapMath.CurveResult memory actual = OrdinarySwapMath.calculateFinalQuoteCurve(
+                liquidity, preSqrtPriceX96, zeroForOne, amountSpecified, true, plan, priceStop
+            );
+            assertEq(actual.coreInput, expected.coreInput, "endpoint probe core input");
+            assertEq(actual.coreGrossOutput, expected.coreGrossOutput, "endpoint probe core output");
+            assertEq(actual.postSqrtPriceX96, expected.postSqrtPriceX96, "endpoint probe post price");
+        } else {
+            vm.expectRevert(OrdinarySwapMath.FinalTargetNotExecutable.selector);
+            this.exposedRevertIfFinalTargetIsNotExecutable(
+                liquidity, preSqrtPriceX96, preTick, zeroForOne, amountSpecified, plan, priceStop
+            );
+            vm.expectRevert(OrdinarySwapMath.FinalTargetNotExecutable.selector);
+            this.exposedCalculateFinalQuoteCurve(
+                liquidity, preSqrtPriceX96, zeroForOne, amountSpecified, true, plan, priceStop
+            );
+        }
+    }
+
+    function testExactWordBoundaryStartProducesIdenticalResultsForAdjacentTicks() external {
+        int24[5] memory wordBoundaries = [int24(-102_400), int24(-51_200), int24(0), int24(51_200), int24(102_400)];
+        for (uint256 i; i < wordBoundaries.length; ++i) {
+            int24 boundaryTick = wordBoundaries[i];
+            uint160 preSqrtPriceX96 = TickMath.getSqrtPriceAtTick(boundaryTick);
+            for (uint256 dir; dir < 2; ++dir) {
+                bool zeroForOne = dir == 0;
+                uint160 limitX96 =
+                    TickMath.getSqrtPriceAtTick(zeroForOne ? boundaryTick - 60_000 : boundaryTick + 60_000);
+                OrdinarySwapMath.CapacityResult memory capacity =
+                    OrdinarySwapMath.calculateCapacity(ACTIVE_LIQUIDITY, preSqrtPriceX96, zeroForOne, limitX96);
+                OrdinarySwapMath.PriceStop memory priceStop =
+                    OrdinarySwapMath.resolvePriceStop(ACTIVE_LIQUIDITY, preSqrtPriceX96, zeroForOne, limitX96);
+                for (uint256 kind; kind < 2; ++kind) {
+                    bool exactIn = kind == 0;
+                    uint256 cap = exactIn ? capacity.inputCapacity : capacity.outputCapacity;
+                    OrdinarySwapMath.SettlementPlan memory fitting = OrdinarySwapMath.SettlementPlan({
+                        coreInputTarget: exactIn ? cap : 0,
+                        coreOutputTarget: exactIn ? 0 : cap,
+                        knownLpInputFee: 0,
+                        knownProtocolInputFee: 0,
+                        discount: 0
+                    });
+                    int256 fittingSpecified = exactIn ? -int256(cap) : int256(cap);
+                    // Both boundaryTick and boundaryTick - 1 accept the exact multi-word capacity.
+                    OrdinarySwapMath.revertIfFinalTargetIsNotExecutable(
+                        ACTIVE_LIQUIDITY,
+                        preSqrtPriceX96,
+                        boundaryTick,
+                        zeroForOne,
+                        fittingSpecified,
+                        fitting,
+                        priceStop
+                    );
+                    OrdinarySwapMath.revertIfFinalTargetIsNotExecutable(
+                        ACTIVE_LIQUIDITY,
+                        preSqrtPriceX96,
+                        boundaryTick - 1,
+                        zeroForOne,
+                        fittingSpecified,
+                        fitting,
+                        priceStop
+                    );
+
+                    // Both boundaryTick and boundaryTick - 1 reject capacity + 1.
+                    OrdinarySwapMath.SettlementPlan memory exceeding = OrdinarySwapMath.SettlementPlan({
+                        coreInputTarget: exactIn ? cap + 1 : 0,
+                        coreOutputTarget: exactIn ? 0 : cap + 1,
+                        knownLpInputFee: 0,
+                        knownProtocolInputFee: 0,
+                        discount: 0
+                    });
+                    int256 exceedingSpecified = exactIn ? -int256(cap + 1) : int256(cap + 1);
+                    vm.expectRevert(OrdinarySwapMath.FinalTargetNotExecutable.selector);
+                    this.exposedRevertIfFinalTargetIsNotExecutable(
+                        ACTIVE_LIQUIDITY,
+                        preSqrtPriceX96,
+                        boundaryTick,
+                        zeroForOne,
+                        exceedingSpecified,
+                        exceeding,
+                        priceStop
+                    );
+                    vm.expectRevert(OrdinarySwapMath.FinalTargetNotExecutable.selector);
+                    this.exposedRevertIfFinalTargetIsNotExecutable(
+                        ACTIVE_LIQUIDITY,
+                        preSqrtPriceX96,
+                        boundaryTick - 1,
+                        zeroForOne,
+                        exceedingSpecified,
+                        exceeding,
+                        priceStop
+                    );
+                }
+            }
+        }
+    }
+
+    function testMultiWordCalculateCapacityMatchesRevertBoundary() external {
+        int24 startTick = 17;
+        uint160 preSqrtPriceX96 = TickMath.getSqrtPriceAtTick(startTick);
+        for (uint256 dir; dir < 2; ++dir) {
+            bool zeroForOne = dir == 0;
+            uint160 limitX96 = TickMath.getSqrtPriceAtTick(zeroForOne ? int24(-120_000) : int24(120_000));
+            OrdinarySwapMath.CapacityResult memory capacity =
+                OrdinarySwapMath.calculateCapacity(ACTIVE_LIQUIDITY, preSqrtPriceX96, zeroForOne, limitX96);
+            OrdinarySwapMath.PriceStop memory priceStop =
+                OrdinarySwapMath.resolvePriceStop(ACTIVE_LIQUIDITY, preSqrtPriceX96, zeroForOne, limitX96);
+
+            for (uint256 kind; kind < 2; ++kind) {
+                bool exactIn = kind == 0;
+                uint256 cap = exactIn ? capacity.inputCapacity : capacity.outputCapacity;
+                OrdinarySwapMath.SettlementPlan memory atCap = OrdinarySwapMath.SettlementPlan({
+                    coreInputTarget: exactIn ? cap : 0,
+                    coreOutputTarget: exactIn ? 0 : cap,
+                    knownLpInputFee: 0,
+                    knownProtocolInputFee: 0,
+                    discount: 0
+                });
+                OrdinarySwapMath.revertIfFinalTargetIsNotExecutable(
+                    ACTIVE_LIQUIDITY,
+                    preSqrtPriceX96,
+                    startTick,
+                    zeroForOne,
+                    exactIn ? -int256(cap) : int256(cap),
+                    atCap,
+                    priceStop
+                );
+
+                OrdinarySwapMath.SettlementPlan memory overCap = OrdinarySwapMath.SettlementPlan({
+                    coreInputTarget: exactIn ? cap + 1 : 0,
+                    coreOutputTarget: exactIn ? 0 : cap + 1,
+                    knownLpInputFee: 0,
+                    knownProtocolInputFee: 0,
+                    discount: 0
+                });
+                vm.expectRevert(OrdinarySwapMath.FinalTargetNotExecutable.selector);
+                this.exposedRevertIfFinalTargetIsNotExecutable(
+                    ACTIVE_LIQUIDITY,
+                    preSqrtPriceX96,
+                    startTick,
+                    zeroForOne,
+                    exactIn ? -int256(cap + 1) : int256(cap + 1),
+                    overCap,
+                    priceStop
+                );
+            }
+        }
+    }
+
+    function _referenceV4Swap(
+        uint128 liquidity,
+        uint160 preSqrtPriceX96,
+        int24 preTick,
+        bool zeroForOne,
+        bool exactIn,
+        uint256 targetAmount,
+        uint160 stopX96
+    ) private view returns (OrdinarySwapMath.CurveResult memory expected) {
+        uint160 sqrtPriceX96 = preSqrtPriceX96;
+        int24 tick = preTick;
+        int256 amountRemaining = exactIn ? -int256(targetAmount) : int256(targetAmount);
+
+        while (amountRemaining != 0 && sqrtPriceX96 != stopX96) {
+            (int24 tickNext,) = syntheticFullRangeBitmap.nextInitializedTickWithinOneWord(
+                tick, MemeversePoolKeyLib.DEFAULT_TICK_SPACING, zeroForOne
+            );
+            if (tickNext < TickMath.MIN_TICK) tickNext = TickMath.MIN_TICK;
+            if (tickNext > TickMath.MAX_TICK) tickNext = TickMath.MAX_TICK;
+            uint160 sqrtPriceNextX96 = TickMath.getSqrtPriceAtTick(tickNext);
+            uint160 stepTargetX96 = SwapMath.getSqrtPriceTarget(zeroForOne, sqrtPriceNextX96, stopX96);
+            uint160 startPrice = sqrtPriceX96;
+            uint256 stepIn;
+            uint256 stepOut;
+            (sqrtPriceX96, stepIn, stepOut,) =
+                SwapMath.computeSwapStep(sqrtPriceX96, stepTargetX96, liquidity, amountRemaining, 0);
+            expected.coreInput += stepIn;
+            expected.coreGrossOutput += stepOut;
+            if (exactIn) {
+                amountRemaining += int256(stepIn);
+            } else {
+                amountRemaining -= int256(stepOut);
+            }
+            if (sqrtPriceX96 == sqrtPriceNextX96) {
+                tick = zeroForOne ? tickNext - 1 : tickNext;
+            } else if (sqrtPriceX96 != startPrice) {
+                tick = TickMath.getTickAtSqrtPrice(sqrtPriceX96);
+            }
+        }
+        expected.postSqrtPriceX96 = sqrtPriceX96;
+    }
+
     function exposedCalculateUndiscountedExactOutCoreInput(
         uint128 activeLiquidity,
         uint160 preSqrtPriceX96,
         bool zeroForOne,
+        uint160 rawLimitX96,
         uint256 undiscountedCoreOutputTarget
     ) external pure returns (uint256) {
         return OrdinarySwapMath.calculateUndiscountedExactOutCoreInput(
-            activeLiquidity, preSqrtPriceX96, zeroForOne, undiscountedCoreOutputTarget
+            activeLiquidity, preSqrtPriceX96, zeroForOne, rawLimitX96, undiscountedCoreOutputTarget
         );
     }
 
@@ -1709,12 +2192,14 @@ contract OrdinarySwapMathTest is Test {
     function exposedRevertIfFinalTargetIsNotExecutable(
         uint128 activeLiquidity,
         uint160 preSqrtPriceX96,
+        int24 preTick,
+        bool zeroForOne,
         int256 amountSpecified,
         OrdinarySwapMath.SettlementPlan memory settlementPlan,
-        OrdinarySwapMath.CapacityResult memory capacityResult
+        OrdinarySwapMath.PriceStop memory priceStop
     ) external pure {
         OrdinarySwapMath.revertIfFinalTargetIsNotExecutable(
-            activeLiquidity, preSqrtPriceX96, amountSpecified, settlementPlan, capacityResult
+            activeLiquidity, preSqrtPriceX96, preTick, zeroForOne, amountSpecified, settlementPlan, priceStop
         );
     }
 
@@ -1725,18 +2210,10 @@ contract OrdinarySwapMathTest is Test {
         int256 amountSpecified,
         bool protocolFeeOnInput,
         OrdinarySwapMath.SettlementPlan memory settlementPlan,
-        OrdinarySwapMath.CurveResult memory originalCurve,
-        OrdinarySwapMath.CapacityResult memory capacityResult
+        OrdinarySwapMath.PriceStop memory priceStop
     ) external pure returns (OrdinarySwapMath.CurveResult memory) {
         return OrdinarySwapMath.calculateFinalQuoteCurve(
-            activeLiquidity,
-            preSqrtPriceX96,
-            zeroForOne,
-            amountSpecified,
-            protocolFeeOnInput,
-            settlementPlan,
-            originalCurve,
-            capacityResult
+            activeLiquidity, preSqrtPriceX96, zeroForOne, amountSpecified, protocolFeeOnInput, settlementPlan, priceStop
         );
     }
 

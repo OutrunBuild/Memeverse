@@ -81,7 +81,7 @@ GenesisCredit 是 per-uAsset ERC20+OFT 凭证（`leveragedGenesisWithCredit` 用
 
 ### 4.4 普通 Swap 动态费与 v4 费用边界
 
-已批准规则本体见 [docs/spec/swap/uniswap-v4.md §3.1–§3.2](spec/swap/uniswap-v4.md)（唯一 canonical）与 [INV-22](spec/invariants.md)。审阅判定边界：一次选费只以原始用户请求为输入；必须区分实际核心 delta 与最终用户 delta；跨币种金额不得相加；返佣不得超过本笔实际 protocol fee；四条请求/协议费币腿路径属产品规则；原始价格限制仅决定可执行性、不影响已选 `feeBps`；全范围端点 equality 必须拒绝。审阅不得把 fee-on-fee、自递归、多轮估算或部分成交作为安全修复重新引入；固定费路径与动态路径不能互相替代。v4 LP fee 的源码结构事实（新池初始化为零、当前无 `updateDynamicLPFee`、普通 `beforeSwap` 不返回 fee override）与 PoolManager protocol fee 的外部 controller 边界，不得被“补 runtime / 治理检查”类建议改写。
+已批准规则本体见 [docs/spec/swap/uniswap-v4.md §3.1–§3.2](spec/swap/uniswap-v4.md)（唯一 canonical）与 [INV-22](spec/invariants.md)。审阅判定边界：一次选费只以原始用户请求为输入；必须区分实际核心 delta 与最终用户 delta；跨币种金额不得相加；返佣不得超过本笔实际 protocol fee；四条请求/协议费币腿路径属产品规则；原始价格限制仅决定可执行性、不影响已选 `feeBps`；抵达或耗尽全范围端点（`postSqrtPriceX96 == endpoint`）必须拒绝。审阅不得把 fee-on-fee、自递归、多轮估算或部分成交作为安全修复重新引入；固定费路径与动态路径不能互相替代。v4 LP fee 的源码结构事实（新池初始化为零、当前无 `updateDynamicLPFee`、普通 `beforeSwap` 不返回 fee override）与 PoolManager protocol fee 的外部 controller 边界，不得被“补 runtime / 治理检查”类建议改写。
 
 ### 4.5 Smart EOA transient session 审阅边界
 
@@ -107,7 +107,7 @@ GenesisCredit 是 per-uAsset ERC20+OFT 凭证（`leveragedGenesisWithCredit` 用
 - **权限**：权限矩阵（含外部 registrar 白名单）见 [docs/spec/referral/README.md §16](spec/referral/README.md)；改写权限归属或 registrar 白名单语义，不得作为安全修复重新提出。
 - **升级与期限延长**：规则见 [docs/spec/referral/README.md §18](spec/referral/README.md)；让期限窗口可缩短、可重置或可补空档，或绕开 UUPS 升级改常量，不得作为安全修复重新提出。
 - **必须升级为决策点的改动（§3）**：分账常量（总让利 / 折扣下限 / 推荐返佣下限 / T2 / T3）、A 的初始值、期限常量、权限与 registrar 白名单、`setHook` 一次性语义、升级与期限延长、外部输入（外部 registrar）、返佣 custody 与 claim 资金流，以及改动 D1、D2、D4–D7 的已批准取值（见 [docs/spec/referral/README.md §23.1](spec/referral/README.md)）：hook `initialize` 签名与部署前置条件（D1）、Router 报价入口不带推荐人地址的报价语义（D2；不带地址的报价对带地址的执行不是保守报价，传了地址必须用 `quoteSwapWithReferrer` 报同一个地址，见 [docs/spec/referral/README.md §12](spec/referral/README.md)）、事件 indexed（D4）、Lens 报价入口与 `SwapQuote` 字段及 `estimatedProtocolFeeAmount` 口径（D5）、四路径折扣落点与 `onReferredSwap` 调用时机（D6）、按笔归因与「绑定只在首笔交易时写一次、之后任何路径不改」（D7）。以上任一项的改动在确认前，reviewer 只能写成风险描述 / 原因 / 后果 / 可选方案 / 待确认决策点。
-- **报价数学的已知偏差（决策点，用户已决定暂不处理）**：报价数学与路径 2 的未打折核心输入回放只回放一段曲线，在跨刻度位图字边界或恰好填满交易者价格限制的池状态下与 v4 核心成交相差几个 wei，见 [docs/spec/referral/README.md §21.3](spec/referral/README.md) 与 §23.3。用户已决定本次推荐返佣任务暂不处理、修复留到之后另行安排；改报价数学不是普通修复，不得作为安全修复直接落地，何时处理、选哪种方式须先由用户另行安排并确认。
+- **报价数学与路径 2 回放的多段等构改造（已批准并采纳）**：在 Hook 链上强制的单一全范围仓位（`[-887200, 887200]`、`tickSpacing = 200`）前提下，用户已批准并采纳 `OrdinarySwapMath.sol` 的 v4 等构多段位图字步进方案（按裁切后的交易者有效停止价分段推进报价曲线、容量、可执行性与路径 2 未打折核心输入回放），原跨刻度位图字边界与恰好填满交易者内部价格限制的偏差已消除，见 [docs/spec/referral/README.md §21.3](spec/referral/README.md) 与 §23.3；审阅不得重新引入单段近似，亦不得将价格限制无关的动态费 PIF 估算（`calculateOriginalRequestCurve`）改为依赖价格限制。
 
 ## 5. 审阅输出格式建议
 

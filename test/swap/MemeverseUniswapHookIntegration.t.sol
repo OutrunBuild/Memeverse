@@ -311,13 +311,18 @@ contract MemeverseUniswapHookIntegrationTest is RealisticSwapIntegrationBase {
     }
 
     /// @notice Lens, direct bridge quote, and execution agree across all eight ordinary-swap paths.
+    /// @dev `RealisticSwapManagerHarness` models a single curve step per swap, so each direction starts from
+    ///      tick 0 and stays inside a single tick-bitmap word while still exercising sequential dynamic-fee state.
     function testLensBridgeAndExecutionAgreeAcrossAllDirectionsRequestKindsAndFeeLegs() external {
         _matureLaunchWindow();
+        uint256 atStart = vm.snapshotState();
 
         _assertLensBridgeAndExecutionAgree(true, -int256(1 ether), true);
         _assertLensBridgeAndExecutionAgree(true, -int256(1 ether), false);
         _assertLensBridgeAndExecutionAgree(true, int256(1 ether), true);
         _assertLensBridgeAndExecutionAgree(true, int256(1 ether), false);
+
+        vm.revertToState(atStart);
         _assertLensBridgeAndExecutionAgree(false, -int256(1 ether), true);
         _assertLensBridgeAndExecutionAgree(false, -int256(1 ether), false);
         _assertLensBridgeAndExecutionAgree(false, int256(1 ether), true);
@@ -731,11 +736,8 @@ contract MemeverseUniswapHookIntegrationTest is RealisticSwapIntegrationBase {
         uint256 feeBps,
         bool protocolFeeOnInput
     ) internal pure returns (ExpectedOrdinarySwap memory expected) {
-        OrdinarySwapMath.CapacityResult memory capacity = OrdinarySwapMath.calculateCapacity(
+        OrdinarySwapMath.PriceStop memory priceStop = OrdinarySwapMath.resolvePriceStop(
             liquidity, preSqrtPriceX96, params.zeroForOne, params.sqrtPriceLimitX96
-        );
-        OrdinarySwapMath.CurveResult memory originalCurve = OrdinarySwapMath.calculateOriginalRequestCurve(
-            liquidity, preSqrtPriceX96, params.zeroForOne, params.amountSpecified
         );
         OrdinarySwapMath.FeeSplit memory feeSplit = OrdinarySwapMath.deriveFeeSplit(feeBps);
         OrdinarySwapMath.SettlementPlan memory settlementPlan =
@@ -747,8 +749,7 @@ contract MemeverseUniswapHookIntegrationTest is RealisticSwapIntegrationBase {
             params.amountSpecified,
             protocolFeeOnInput,
             settlementPlan,
-            originalCurve,
-            capacity
+            priceStop
         );
         expected.finalSettlement = OrdinarySwapMath.deriveFinalSettlement(
             params.amountSpecified, protocolFeeOnInput, feeSplit, settlementPlan, expected.finalCurve

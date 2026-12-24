@@ -25,13 +25,9 @@ import {IMemeverseReferralRegistry} from "../referral/interfaces/IMemeverseRefer
 /// @dev This contract assumes the queried hook and this lens are bound to the same PoolManager.
 ///      A quote also previews the referral economics of the swap by reading the hook's referral Registry.
 ///      The hook's fee bridge only knows the swap without its referral discount, so the discount is landed
-///      here through the same settlement math the hook executes with. A quote is wei-identical to the swap
-///      it previews only under two conditions: the price path of the swap stays inside one tick-bitmap word,
-///      and the request does not exactly fill the trader's price limit. Outside them the two differ by a few
-///      wei of rounding: a quote replays the curve in one step, while the pool core takes one step per word
-///      edge it crosses and rounds the price at the end of each. At a word edge a wei short of the one-step
-///      capacity a quote even calls a request executable whose swap reverts without a discount, so a caller
-///      must send a slippage limit instead of the quoted amount.
+///      here through the same word-stepping settlement math the hook executes with. Quotes match settled
+///      execution wei for wei across tick-bitmap word boundaries and at exact internal price limits,
+///      provided pool state does not change between the quote and execution.
 contract MemeverseUniswapHookLens is IMemeverseUniswapHookLens {
     using StateLibrary for IPoolManager;
 
@@ -127,6 +123,7 @@ contract MemeverseUniswapHookLens is IMemeverseUniswapHookLens {
             finalSettlement.userInput != feeQuote.estimatedInputAmount
                 || finalSettlement.userNetOutput != feeQuote.estimatedOutputAmount
         ) revert OrdinarySwapMath.FinalTargetNotMet();
+        uint256 undiscountedLpFee = finalSettlement.lpFee;
 
         // Referral leg. `protocolFee` is P, the gross protocol fee, because nothing was discounted above; it
         // is the same amount the hook reports to the Registry when it settles this swap.
@@ -155,12 +152,10 @@ contract MemeverseUniswapHookLens is IMemeverseUniswapHookLens {
                 finalCurve =
                     _discountedFinalQuoteCurve(liquidity, preSqrtPriceX96, params, protocolFeeOnInput, settlementPlan);
                 if (params.amountSpecified > 0) {
-                    // The LP fee is still the undiscounted one. It is defined on the core input of the undiscounted
-                    // target, which the same request pays without a discount, never on the smaller input just quoted;
-                    // the shared helper seeds it on the plan off that target.
-                    OrdinarySwapMath.seedUndiscountedExactOutLpFee(
-                        settlementPlan, liquidity, preSqrtPriceX96, params.zeroForOne, feeSplit.lpFeeBps
-                    );
+                    // Reuse `undiscountedLpFee` from the cross-checked undiscounted quote above: it was
+                    // already derived from the identical multi-word curve and `inputLpFee` formula, avoiding
+                    // a redundant multi-word traversal.
+                    settlementPlan.knownLpInputFee = undiscountedLpFee;
                 }
                 finalSettlement = OrdinarySwapMath.deriveFinalSettlement(
                     params.amountSpecified, protocolFeeOnInput, feeSplit, settlementPlan, finalCurve
@@ -310,8 +305,8 @@ contract MemeverseUniswapHookLens is IMemeverseUniswapHookLens {
         }
     }
 
-    /// @dev Final curve of a discounted swap as the shared quote math sees it, replayed from the original request
-    ///      curve and against the direction-specific capacity stop.
+    /// @dev Final curve of a discounted swap as the shared quote math sees it, replayed word-by-word against the
+    ///      direction-specific clamped price stop.
     ///      `settlementPlan` is the discount-carrying plan: the shared quote curve derives the execution target
     ///      through `poolExecutionTarget`, which is the plan's core input target on an exact-in swap with the fee
     ///      on the input (it grew by the discount because the discount rides the trader's input), the undiscounted
@@ -319,9 +314,8 @@ contract MemeverseUniswapHookLens is IMemeverseUniswapHookLens {
     ///      plan target on the other two paths. The executability gate uses the plan's stored core target:
     ///      `coreInputTarget` on exact-in (which already grew by the discount on exact-in / fee-on-input) and
     ///      `coreOutputTarget` on exact-out (the undiscounted target, not the reduced pool execution target).
-    ///      The bridge curve describes neither.
-    ///      The replay runs the same capacity and price-limit gate as execution on the target it is given: an
-    ///      exact-in request that fits only without the discount reverts here too.
+    ///      The replay runs the same word-stepping capacity and price-limit gate as execution on the target it is
+    ///      given: an exact-in request that fits only without the discount reverts here too.
     function _discountedFinalQuoteCurve(
         uint128 liquidity,
         uint160 preSqrtPriceX96,
@@ -329,11 +323,8 @@ contract MemeverseUniswapHookLens is IMemeverseUniswapHookLens {
         bool protocolFeeOnInput,
         OrdinarySwapMath.SettlementPlan memory settlementPlan
     ) private pure returns (OrdinarySwapMath.CurveResult memory finalCurve) {
-        OrdinarySwapMath.CurveResult memory originalCurve = OrdinarySwapMath.calculateOriginalRequestCurve(
-            liquidity, preSqrtPriceX96, params.zeroForOne, params.amountSpecified
-        );
-        OrdinarySwapMath.CapacityResult memory capacity =
-            OrdinarySwapMath.calculateCapacity(liquidity, preSqrtPriceX96, params.zeroForOne, params.sqrtPriceLimitX96);
+        OrdinarySwapMath.PriceStop memory priceStop =
+            OrdinarySwapMath.resolvePriceStop(liquidity, preSqrtPriceX96, params.zeroForOne, params.sqrtPriceLimitX96);
         return OrdinarySwapMath.calculateFinalQuoteCurve(
             liquidity,
             preSqrtPriceX96,
@@ -341,8 +332,7 @@ contract MemeverseUniswapHookLens is IMemeverseUniswapHookLens {
             params.amountSpecified,
             protocolFeeOnInput,
             settlementPlan,
-            originalCurve,
-            capacity
+            priceStop
         );
     }
 }

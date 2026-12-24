@@ -1740,22 +1740,16 @@ contract ReferralEndToEndTest is ReferralEndToEndFixture {
     }
 
     // -----------------------------------------------------------------
-    // A known deviation of the quote at a tick-bitmap word edge
+    // Quote and execution parity across a tick-bitmap word edge
     // -----------------------------------------------------------------
 
-    /// @notice PINS a known deviation of the shared quote math. The fee bridge, and with it the Lens, replays a
-    ///         swap as ONE curve step. When the PoolManager splits the swap at a tick-bitmap word edge it takes
-    ///         TWO, and the two round differently: on the exact-in swaps pinned here the quote promises more
-    ///         output than the swap delivers, on the exact-out one it promises less input than the swap takes.
-    ///         The deviation is pre-existing in the shared quote math and pending a decision on whether the quote
-    ///         should step like the core. Apart from one corner pinned in the Lens quote tests, no other test
-    ///         trades on a word edge.
+    /// @notice Verifies that the shared quote math and hook settlement match wei for wei when the PoolManager splits
+    ///         a swap across a tick-bitmap word edge into two curve steps: exact-in downward without a discount,
+    ///         exact-in upward with a discount, and exact-out with the fee on the output downward with a discount.
     /// @dev The word-edge pool starts at par, which is tick 0: a word edge at its tick spacing. Going down from
-    ///      inside tick 0, the core steps down to tick 0 first and on with the rest. Going up from below
-    ///      tick -200, the top of the word below, it steps up to -200 first. Every amount but the trader's
-    ///      output is quoted exactly on both exact-in swaps, and every amount but the trader's input on the
-    ///      exact-out one.
-    function test_WordEdge_QuotePromisesMoreOutputThanTheSwapDelivers() public {
+    ///      inside tick 0, the core steps down to tick 0 first and continues with the rest. Going up from below
+    ///      tick -200, the top of the word below, it steps up to -200 first.
+    function test_WordEdge_QuoteMatchesExecutionWeiForWei() public {
         _setDiscount(REFERRER, REFERRER_DISCOUNT_BPS);
         ChainContext memory pool = wordEdgePool;
         SwapParams memory down = _params(true, true, SWAP_AMOUNT);
@@ -1775,12 +1769,16 @@ contract ReferralEndToEndTest is ReferralEndToEndFixture {
         assertEq(_coreStepCount(pool, down, _coreAmount(down, firstPlain, 0)), 2, "the core splits the swap at tick 0");
         Outcome memory first = _swapAndMeasure(pool, trader, down, abi.encodePacked(THIRD_REFERRER), THIRD_REFERRER);
 
-        assertEq(firstQuote.estimatedUserOutputAmount, 969_069_076_428_050_603, "quoted output");
-        assertEq(first.traderOutputReceived, 969_069_076_428_050_601, "received output");
         assertEq(
-            firstQuote.estimatedUserOutputAmount - first.traderOutputReceived, 2, "the quote promises two wei more"
+            firstQuote.estimatedUserOutputAmount, first.traderOutputReceived, "quoted output matches received output"
         );
         assertEq(firstQuote.estimatedUserInputAmount, first.traderInputPaid, "the input is as quoted");
+        assertEq(firstQuote.estimatedLpFeeAmount, first.lpFeeCollected, "the LP fee is as quoted");
+        assertEq(
+            first.treasuryDelta,
+            firstQuote.estimatedProtocolFeeAmount - firstQuote.referralRebateAmount,
+            "treasury receipt = estimated protocol fee - rebate"
+        );
         assertEq(firstQuote.referralRebateAmount, first.rebate, "the rebate is as quoted");
         assertEq(first.poolInputReceived, firstPlain.coreInput, "the core input is the quoted one");
 
@@ -1804,12 +1802,11 @@ contract ReferralEndToEndTest is ReferralEndToEndFixture {
         );
         Outcome memory later = _swapAndMeasure(pool, bound, up, "", REFERRER);
 
-        assertEq(laterQuote.estimatedUserOutputAmount, 993_753_107_960_311_032, "quoted output");
-        assertEq(later.traderOutputReceived, 993_753_107_960_311_031, "received output");
         assertEq(
-            laterQuote.estimatedUserOutputAmount - later.traderOutputReceived, 1, "the quote promises one wei more"
+            laterQuote.estimatedUserOutputAmount, later.traderOutputReceived, "quoted output matches received output"
         );
         assertEq(laterQuote.estimatedUserInputAmount, later.traderInputPaid, "the input is as quoted");
+        assertEq(laterQuote.estimatedLpFeeAmount, later.lpFeeCollected, "the LP fee is as quoted");
         assertEq(laterQuote.referralRebateAmount, later.rebate, "the rebate is as quoted");
         assertEq(laterQuote.referralDiscountAmount, later.discount, "the discount is as quoted");
 
@@ -1834,8 +1831,6 @@ contract ReferralEndToEndTest is ReferralEndToEndFixture {
         );
         Outcome memory discountedSwap = _swapAndMeasure(pool, discounted, exactOut, "", REFERRER);
 
-        // Everything but the trader's input is quoted exactly: the output it asked for, the rebate and the
-        // discount by the Registry's terms, the undiscounted LP fee, and the protocol fee net of the discount.
         assertGt(discount, 0, "a discounted swap");
         assertEq(discountedQuote.estimatedUserOutputAmount, EXACT_OUT_AMOUNT, "quoted output");
         assertEq(discountedSwap.traderOutputReceived, EXACT_OUT_AMOUNT, "received output");
@@ -1862,24 +1857,8 @@ contract ReferralEndToEndTest is ReferralEndToEndFixture {
             discountedSwap.traderInputPaid,
             "paid = pool input + LP fee"
         );
-
-        // The trader's input is where the two step counts differ: the quote prices the reduced target in one
-        // curve step, the core crosses tick 0 in two and takes two wei more.
-        assertEq(discountedQuote.estimatedUserInputAmount, 507_468_570_318_294_830, "quoted input");
-        assertEq(discountedSwap.traderInputPaid, 507_468_570_318_294_832, "paid input");
         assertEq(
-            discountedSwap.traderInputPaid - discountedQuote.estimatedUserInputAmount,
-            2,
-            "the quote promises two wei less input"
-        );
-        assertEq(discountedSwap.poolInputReceived, 504_169_361_442_642_891, "core input taken in two steps");
-        assertEq(
-            discountedSwap.poolInputReceived
-                - _coreInputForExactOut(
-                    discountedPlain.liquidity, discountedPlain.preSqrtPriceX96, true, discountedTarget
-                ),
-            2,
-            "two wei more than one curve step prices for the reduced target"
+            discountedQuote.estimatedUserInputAmount, discountedSwap.traderInputPaid, "quoted input matches paid input"
         );
     }
 

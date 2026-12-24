@@ -445,7 +445,7 @@ YTFlashSwapYTForPOL(
 1. 两条用户路径在正常 PT/POL 池状态下都完成一次且仅一次普通 swap。
 2. Router 链上测试：无 session 或 active principal 不等于 `msg.sender` 时，必须在任何资金动作前回滚。
 3. Solidity contract-level Lens/Router integration：正确 fixture 中 Lens trader 等于建立 session 的执行 account；错误 Lens trader 只进入 Lens quote，不进入 Router，Router 不读取或识别历史 Lens trader。
-4. Solidity contract-level 同一 snapshot、未改变状态下，Lens quote 与实际 settlement 一致——在不跨刻度位图字边界、且没有恰好填满交易者价格限制的池状态下成立，其余状态的已知差额见 [referral/README.md §21.3](../referral/README.md)；Router 不接收 quote，也不以该相等性作为链上条件。真实 EIP-1898 `blockHash` RPC transport 属于后续 SDK 范围，不是本 Solidity plan 的测试承诺。
+4. Solidity contract-level 同一 snapshot、未改变状态下，Lens quote 与实际 settlement 逐 wei 一致（含跨刻度位图字边界与恰好填满交易者内部价格限制，见 [uniswap-v4.md §3.2](uniswap-v4.md)）；Router 不接收 quote，也不以该相等性作为链上条件。真实 EIP-1898 `blockHash` RPC transport 属于后续 SDK 范围，不是本 Solidity plan 的测试承诺。
 5. 报价后状态改善时，买入只拉取更少的实际 POL；卖出状态改善时多付 POL。状态恶化时，买入在 `maxPOLIn`、capacity 或 price limit 处成功或完整回滚；卖出若 `polOut < minPOLOut`，必须在 take、pull、merge 前回滚。
 6. 买入的 `R_actual` 等于 \(y\) 与 `R_actual` 大于 \(y\) 都 fail closed；卖出的 `Q_actual` 为零与 `Q_actual` 大于等于 \(y\) 都回滚。
 7. 所有 v4/int128 边界、零 exact amount、零或 Router recipient、过期 deadline 都被覆盖。

@@ -985,7 +985,7 @@ contract ReferralSwapInvariantHandler is Test {
             // The capacity is the twin's: it has no discount. A discounted trader on path 1 then finds
             // that the discount does not fit next to a request close to the capacity.
             r.capacityRequest = _largestExecutableRequest(s.poolIndex, r.zeroForOne, s.exactIn, limitX96, twin);
-            r.amount = _requestOf(r.amountBucket, s.amountSeed, r.path, r.capacityRequest);
+            r.amount = _requestOf(r.amountBucket, s.amountSeed, r.capacityRequest);
         }
         if (s.stated && s.share != 0) {
             // A stated share of the capacity follows the price and the fee wherever they are.
@@ -1029,7 +1029,7 @@ contract ReferralSwapInvariantHandler is Test {
             lpBooked[r.tokenIn] += r.real.lpFeeEvent;
             r.expectedOutcome = OUTCOME_SETTLES;
             if (r.path == ReferralRules.PATH_EXACT_OUT_FEE_ON_OUTPUT && r.shadow.discount != 0) {
-                r.replayedCoreInput = _replayedCoreInput(r);
+                r.replayedCoreInput = _replayedCoreInput(r, limitX96);
             }
             lastSwapAt[s.traderIndex][s.poolIndex] = block.timestamp;
         }
@@ -1281,22 +1281,10 @@ contract ReferralSwapInvariantHandler is Test {
 
     /// @dev The request of a bucket, as a share of the request that fills the capacity up to the price
     ///      limit, so the sizes follow the pool wherever its price is. Dust is drawn elsewhere.
-    function _requestOf(uint256 bucket, uint256 seed, uint8 path, uint256 capacityRequest)
-        private
-        pure
-        returns (uint256 amount)
-    {
-        // An exact-out request that fills the price limit exactly makes the pool core take a price-based
-        // amount instead of its target. On path 2 the LP fee of the discounted swap is priced against the
-        // one-step replay of that target, so such a request stays one wei inside the limit; on path 4 it
-        // is kept off the limit as well, because what the core fills there is not checked against anything.
-        uint256 closest = path == ReferralRules.PATH_EXACT_IN_FEE_ON_INPUT
-            || path == ReferralRules.PATH_EXACT_IN_FEE_ON_OUTPUT
-            ? 0
-            : 1;
+    function _requestOf(uint256 bucket, uint256 seed, uint256 capacityRequest) private pure returns (uint256 amount) {
+        // All four paths support exact internal price-limit fills, so requests may reach `capacityRequest`.
         uint256 roll = seed >> 4;
         uint256 back = roll % 64;
-        if (back < closest) back = closest;
         if (bucket == BUCKET_NEAR_CAPACITY) {
             if (back >= capacityRequest) return capacityRequest == 0 ? 0 : 1;
             return capacityRequest - back;
@@ -1306,8 +1294,7 @@ contract ReferralSwapInvariantHandler is Test {
         uint256 numerator = 1 + roll % 10_000;
         uint256 divisor = 10_000 * 10 ** uint256((roll / 10_000) % 6);
         amount = capacityRequest * numerator / divisor;
-        uint256 headroom = capacityRequest > closest ? capacityRequest - closest : 0;
-        if (amount > headroom) amount = headroom;
+        if (amount > capacityRequest) amount = capacityRequest;
         if (amount == 0) amount = 1;
     }
 
@@ -1528,20 +1515,60 @@ contract ReferralSwapInvariantHandler is Test {
         return uint64(timestamp - shadowEpochStart) / ReferralRules.EPOCH_DURATION;
     }
 
-    /// @notice Core input of one curve-step replay of the undiscounted output target, with the core's own
-    ///          step math toward the end of the position.
-    function _replayedCoreInput(SwapRecord memory r) private view returns (uint256 coreInput) {
+    /// @notice Core input of a multi-word curve replay of the undiscounted output target, with the core's own
+    ///         step math up to the clamped `limitX96`.
+    function _replayedCoreInput(SwapRecord memory r, uint160 limitX96) private view returns (uint256 coreInput) {
         uint160 rangeEndPrice = TickMath.getSqrtPriceAtTick(
             r.zeroForOne ? MemeversePoolKeyLib.FULL_RANGE_LOWER_TICK : MemeversePoolKeyLib.FULL_RANGE_UPPER_TICK
         );
+        uint160 stopX96 = r.zeroForOne
+            ? (limitX96 > rangeEndPrice ? limitX96 : rangeEndPrice)
+            : (limitX96 < rangeEndPrice ? limitX96 : rangeEndPrice);
         // The pool holds one full-range position, so its liquidity is the same before and after a swap.
-        (, coreInput,,) = SwapMath.computeSwapStep(
-            r.plain.prePrice,
-            rangeEndPrice,
-            manager.getLiquidity(pools[r.poolIndex].poolId),
-            int256(r.plain.grossOutput),
-            0
-        );
+        uint128 liquidity = manager.getLiquidity(pools[r.poolIndex].poolId);
+        uint160 sqrtPriceX96 = r.plain.prePrice;
+        int24 tick = TickMath.getTickAtSqrtPrice(sqrtPriceX96);
+        uint256 remaining = r.plain.grossOutput;
+
+        while (remaining != 0 && sqrtPriceX96 != stopX96) {
+            int24 compressed = TickBitmap.compress(tick, MemeversePoolKeyLib.DEFAULT_TICK_SPACING);
+            int24 tickNext;
+            if (r.zeroForOne) {
+                (, uint8 bitPos) = TickBitmap.position(compressed);
+                tickNext = (compressed - int24(uint24(bitPos))) * MemeversePoolKeyLib.DEFAULT_TICK_SPACING;
+                if (tickNext < MemeversePoolKeyLib.FULL_RANGE_LOWER_TICK) {
+                    tickNext = MemeversePoolKeyLib.FULL_RANGE_LOWER_TICK;
+                }
+            } else {
+                unchecked {
+                    ++compressed;
+                }
+                (, uint8 bitPos) = TickBitmap.position(compressed);
+                tickNext =
+                    (compressed + int24(uint24(type(uint8).max - bitPos))) * MemeversePoolKeyLib.DEFAULT_TICK_SPACING;
+                if (tickNext > MemeversePoolKeyLib.FULL_RANGE_UPPER_TICK) {
+                    tickNext = MemeversePoolKeyLib.FULL_RANGE_UPPER_TICK;
+                }
+            }
+            uint160 sqrtPriceNextX96 = TickMath.getSqrtPriceAtTick(tickNext);
+            if (sqrtPriceX96 == sqrtPriceNextX96) {
+                unchecked {
+                    tick = r.zeroForOne ? tickNext - 1 : tickNext;
+                }
+                continue;
+            }
+            uint160 stepTargetX96 = SwapMath.getSqrtPriceTarget(r.zeroForOne, sqrtPriceNextX96, stopX96);
+            uint256 stepIn;
+            uint256 stepOut;
+            (sqrtPriceX96, stepIn, stepOut,) =
+                SwapMath.computeSwapStep(sqrtPriceX96, stepTargetX96, liquidity, int256(remaining), 0);
+            coreInput += stepIn;
+            remaining -= stepOut;
+            if (remaining == 0 || sqrtPriceX96 == stopX96) break;
+            unchecked {
+                tick = r.zeroForOne ? tickNext - 1 : tickNext;
+            }
+        }
     }
 
     // -----------------------------------------------------------------
@@ -2310,27 +2337,6 @@ contract ReferralSwapInvariantHandler is Test {
                 ")"
             );
         }
-        if (r.toRangeEnd && r.path == ReferralRules.PATH_EXACT_OUT_FEE_ON_OUTPUT && r.shadow.discount != 0) {
-            // Across a word edge the two LP fees may differ. The no-referral run is priced on the input
-            // the core really took; the discounted swap on the one-step replay of the undiscounted target.
-            // Each is pinned to its own input with the standard input-side formula.
-            (uint256 expectedPlain, uint256 expectedSwap) = _replayLpFees(r);
-            if (plainLpFee != int256(expectedPlain) || swapLpFee != int256(expectedSwap)) {
-                return string.concat(
-                    context,
-                    ": across the word edge the LP fee of the no-referral run (",
-                    vm.toString(plainLpFee),
-                    ") must be the input-side fee of the core input the run took (",
-                    vm.toString(expectedPlain),
-                    "), and the LP fee of the swap (",
-                    vm.toString(swapLpFee),
-                    ") the input-side fee of the one-step replay (",
-                    vm.toString(expectedSwap),
-                    ")"
-                );
-            }
-            return "";
-        }
         if (swapLpFee != plainLpFee) {
             return string.concat(
                 context,
@@ -2342,22 +2348,6 @@ contract ReferralSwapInvariantHandler is Test {
             );
         }
         return "";
-    }
-
-    /// @dev The two LP fees of a path 2 swap with a discount when the price path leaves one curve step:
-    ///      the fee on the core input the no-referral run took, and the fee on the one-step replay of the
-    ///      undiscounted output target.
-    function _replayLpFees(SwapRecord memory r) private pure returns (uint256 plainLpFee, uint256 swapLpFee) {
-        // The LP share of the fee is what is left of the total fee once the protocol share is rounded down.
-        uint256 lpFeeBps =
-            r.feeQuotedTrader - FullMath.mulDiv(r.feeQuotedTrader, ReferralRules.PROTOCOL_SHARE_BPS, 10_000);
-        plainLpFee = _inputSideLpFee(r.plain.coreInput, lpFeeBps);
-        swapLpFee = _inputSideLpFee(r.replayedCoreInput, lpFeeBps);
-    }
-
-    /// @dev Fee-inclusive input of `coreInput` minus the input: the standard input-side LP fee, rounded up.
-    function _inputSideLpFee(uint256 coreInput, uint256 lpFeeBps) private pure returns (uint256) {
-        return FullMath.mulDivRoundingUp(coreInput, lpFeeBps, 10_000 - lpFeeBps);
     }
 
     // ----- the gross protocol fee and where the discount lands -----
@@ -2561,27 +2551,22 @@ contract ReferralSwapInvariantHandler is Test {
                 " bps): the trader's own swap history still counts"
             );
         }
-        // Only a request aimed at the end of the range is allowed to cross word edges. The no-referral
-        // run of such a request is measured over two core steps, so it is not held to one.
+        // Only a request aimed at the end of the range is expected to cross word edges in the randomized campaign.
         if (r.toRangeEnd) return "";
 
-        // A request that fills the room up to its price limit ends on it. That is harmless on path 1,
-        // where the fee is known before the swap, and on path 3, where it is read off the swap. It is
-        // not harmless on the exact-out paths, and there the requests are kept one wei inside the limit.
-        bool mayLandOnLimit =
-            r.path == ReferralRules.PATH_EXACT_IN_FEE_ON_INPUT || r.path == ReferralRules.PATH_EXACT_IN_FEE_ON_OUTPUT;
+        // Landing on an internal price limit is valid on all four paths; only verify word-margin invariants here.
         // A refused run has no price path to check.
         if (!r.plain.reverted) {
-            string memory failure = _singleStepFailure(context, r.plain, "no-referral run", mayLandOnLimit);
+            string memory failure = _singleStepFailure(context, r.plain, "no-referral run");
             if (bytes(failure).length != 0) return failure;
         }
         if (r.real.reverted) return "";
-        return _singleStepFailure(context, r.real, "swap", mayLandOnLimit);
+        return _singleStepFailure(context, r.real, "swap");
     }
 
-    /// @dev Loud guard: the price path of a run stayed inside one tick-bitmap word, away from both edges,
-    ///      and did not end on its price limit unless that is harmless on its path.
-    function _singleStepFailure(string memory context, Run memory m, string memory which, bool mayLandOnLimit)
+    /// @dev Loud guard: the randomized campaign's interior-word runs stayed inside one tick-bitmap word,
+    ///      away from both edges.
+    function _singleStepFailure(string memory context, Run memory m, string memory which)
         private
         pure
         returns (string memory)
@@ -2607,9 +2592,6 @@ contract ReferralSwapInvariantHandler is Test {
         }
         if (!m.reverted && (m.postBit < WORD_EDGE_MARGIN_BITS || m.postBit > 255 - WORD_EDGE_MARGIN_BITS)) {
             return string.concat(context, ": the price ended too close to a word edge", path);
-        }
-        if (m.landedOnLimit && !mayLandOnLimit) {
-            return string.concat(context, ": the run ended on its price limit", path);
         }
         return "";
     }
@@ -4104,16 +4086,13 @@ contract ReferralSwapInvariantTest is ReferralSwapInvariantFixture {
 }
 
 /// @title ReferralSwapWordEdgeTest
-/// @notice What happens when the price path of a swap leaves its tick-bitmap word: the pool core then runs
-///         two curve steps and rounds the price at the word edge, so what the core moves differs from the
-///         one-step replay the hook prices a discounted path 2 LP fee off by rounding dust.
+/// @notice Verifies exact invariants when the price path of a swap crosses a tick-bitmap word edge: the pool
+///         core runs two curve steps, and the hook's multi-word replay matches the undiscounted core input and
+///         LP fee with zero deviation in both directions.
 /// @dev Pool 1 starts 12 ticks below the word edge at tick 0 and pool 2 starts 12 ticks above it. Every swap
 ///      of the script crosses that edge, on all four paths in both directions. The exact properties hold on
-///      every one of them: token conservation, the hook's delta accounting, custody solvency, and the
-///      state machine against the shadow ledger. The LP fee is identical with and without a discount on
-///      every path, path 2 included: each run is priced on its own input, rounded up, and the two fees
-///      agree. What is pinned is that input: going down, the two-step run takes one wei more than the
-///      replay; going up, the two agree.
+///      every one of them: token conservation, the hook's delta accounting, custody solvency, LP fee parity,
+///      and the state machine against the shadow ledger.
 contract ReferralSwapWordEdgeTest is ReferralSwapInvariantFixture {
     using StateLibrary for IPoolManager;
 
@@ -4122,17 +4101,9 @@ contract ReferralSwapWordEdgeTest is ReferralSwapInvariantFixture {
     /// @dev The principal that trades: bound, inside both windows, to the referrer with the widest give-away.
     uint256 internal constant TRADER = 2;
 
-    /// @dev Measured on this fixture. Going down, the two core steps of the no-referral run take one
-    ///      wei more input than the one-step replay the discounted swap is priced on, and the LP fee,
-    ///      rounded up from both, is the same. Going up, the two agree to the wei.
-    int256 internal constant DOWNWARD_CORE_INPUT_DEVIATION = 1;
-    int256 internal constant DOWNWARD_LP_FEE_DEVIATION = 0;
-    int256 internal constant UPWARD_CORE_INPUT_DEVIATION = 0;
-    int256 internal constant UPWARD_LP_FEE_DEVIATION = 0;
-
-    /// @notice Both crossings of the word edge at tick 0, on all four paths: the exact properties hold
-    ///         everywhere, and the LP fee of a discounted path 2 swap deviates by the pinned dust.
-    function test_PricePathAcrossAWordEdge_ExactPropertiesHoldAndTheLpFeeDeviationIsPinned() public {
+    /// @notice Both crossings of the word edge at tick 0, on all four paths: exact invariants hold everywhere,
+    ///         and path 2 matches the undiscounted core input and LP fee with zero wei deviation.
+    function test_PricePathAcrossAWordEdge_ExactPropertiesAndZeroLpFeeDeviationHold() public {
         int24[POOL_COUNT] memory startTicks = [MID_WORD_TICK, int24(-12), int24(12)];
         _deployStack(true, startTicks);
         handler.buildHistory();
@@ -4143,7 +4114,8 @@ contract ReferralSwapWordEdgeTest is ReferralSwapInvariantFixture {
         _crossingSwap(1, false, true, ReferralRules.PATH_EXACT_IN_FEE_ON_INPUT);
         (int256 coreInputDeviation, int256 lpFeeDeviation) =
             _crossingSwap(1, true, false, ReferralRules.PATH_EXACT_OUT_FEE_ON_OUTPUT);
-        _pinPath2(coreInputDeviation, lpFeeDeviation, true);
+        assertEq(coreInputDeviation, 0, "downward: core input matches multi-word replay");
+        assertEq(lpFeeDeviation, 0, "downward: discounted LP fee matches undiscounted LP fee");
         _crossingSwap(1, false, false, ReferralRules.PATH_EXACT_OUT_FEE_ON_INPUT);
         _crossingSwap(1, true, true, ReferralRules.PATH_EXACT_IN_FEE_ON_OUTPUT);
         // Pool 2 starts above it: the mirror image.
@@ -4152,13 +4124,14 @@ contract ReferralSwapWordEdgeTest is ReferralSwapInvariantFixture {
         _crossingSwap(2, true, true, ReferralRules.PATH_EXACT_IN_FEE_ON_INPUT);
         (coreInputDeviation, lpFeeDeviation) =
             _crossingSwap(2, false, false, ReferralRules.PATH_EXACT_OUT_FEE_ON_OUTPUT);
-        _pinPath2(coreInputDeviation, lpFeeDeviation, false);
+        assertEq(coreInputDeviation, 0, "upward: core input matches multi-word replay");
+        assertEq(lpFeeDeviation, 0, "upward: discounted LP fee matches undiscounted LP fee");
 
         _assertHolds(handler.auxiliaryRefereeFailure());
     }
 
     /// @notice Runs one swap across the word edge ahead of the price and asserts every exact property.
-    /// @return coreInputDeviation Core input of the two-step no-referral run minus the one-step replay.
+    /// @return coreInputDeviation Core input of the two-step no-referral run minus the multi-word replay.
     /// @return lpFeeDeviation LP fee of the no-referral run minus the LP fee of the discounted swap.
     function _crossingSwap(uint256 poolIndex, bool zeroForOne, bool exactIn, uint8 expectedPath)
         private
@@ -4198,13 +4171,5 @@ contract ReferralSwapWordEdgeTest is ReferralSwapInvariantFixture {
 
         coreInputDeviation = int256(r.plain.coreInput) - int256(r.replayedCoreInput);
         lpFeeDeviation = int256(r.plain.hookIn) - (int256(r.real.hookIn) - int256(r.real.custodyIn));
-    }
-
-    /// @dev A path 2 crossing: the two deviations are the pinned ones.
-    function _pinPath2(int256 coreInputDeviation, int256 lpFeeDeviation, bool downward) private pure {
-        int256 pinnedCoreInput = downward ? DOWNWARD_CORE_INPUT_DEVIATION : UPWARD_CORE_INPUT_DEVIATION;
-        int256 pinnedLpFee = downward ? DOWNWARD_LP_FEE_DEVIATION : UPWARD_LP_FEE_DEVIATION;
-        assertEq(coreInputDeviation, pinnedCoreInput, "core input of the two-step run over the one-step replay");
-        assertEq(lpFeeDeviation, pinnedLpFee, "LP fee of the no-referral run over the LP fee of the discounted swap");
     }
 }

@@ -24,8 +24,11 @@ GLOBAL_GUARD = pathlib.Path.home() / ".local/share/destructive-git-guard/block-d
 
 MAX_SUBSTITUTION_DEPTH = 16
 SEP_CHARS = ";|&()"
-ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?\+?=")
 SHELL_NAMES = {"bash", "sh", "dash", "zsh", "ksh"}
+PROC_SUB_RE = re.compile(r"^__SG_PROC_SUB_(\d+)__$")
+CMD_SUB_RE = re.compile(r"^__SG_CMD_SUB_(\d+)__$")
+SUB_PLACEHOLDER_RE = re.compile(r"__SG_(?:CMD|PROC)_SUB_(\d+)__")
 
 _WRAPPER_SPECS = {
     "env": {
@@ -121,6 +124,129 @@ def _looks_like_forge(cmd: str) -> bool:
     return "forge" in cmd.lower()
 
 
+def _decode_ansi_c(value: str) -> str:
+    out: list[str] = []
+    simple = {
+        "a": "\a",
+        "b": "\b",
+        "e": "\x1b",
+        "E": "\x1b",
+        "f": "\f",
+        "n": "\n",
+        "r": "\r",
+        "t": "\t",
+        "v": "\v",
+        "\\": "\\",
+        "'": "'",
+        '"': '"',
+        "?": "?",
+    }
+    digits = "0123456789abcdefABCDEF"
+    i, n = 0, len(value)
+    while i < n:
+        c = value[i]
+        if c != "\\":
+            out.append(c)
+            i += 1
+            continue
+        i += 1
+        if i >= n:
+            out.append("\\")
+            break
+        esc = value[i]
+        i += 1
+        if esc in simple:
+            out.append(simple[esc])
+            continue
+        if esc == "x":
+            j = i
+            hex_digits = ""
+            while j < n and len(hex_digits) < 2 and value[j] in digits:
+                hex_digits += value[j]
+                j += 1
+            if hex_digits:
+                out.append(chr(int(hex_digits, 16)))
+                i = j
+            else:
+                out.append("\\x")
+            continue
+        if esc in ("u", "U"):
+            need = 4 if esc == "u" else 8
+            j = i
+            hex_digits = ""
+            while j < n and len(hex_digits) < need and value[j] in digits:
+                hex_digits += value[j]
+                j += 1
+            if len(hex_digits) == need:
+                try:
+                    out.append(chr(int(hex_digits, 16)))
+                    i = j
+                    continue
+                except (ValueError, OverflowError):
+                    pass
+            out.append("\\" + esc)
+            continue
+        if esc in "01234567":
+            octal = esc
+            j = i
+            while j < n and len(octal) < 3 and value[j] in "01234567":
+                octal += value[j]
+                j += 1
+            try:
+                out.append(chr(int(octal, 8)))
+            except (ValueError, OverflowError):
+                out.append("\\" + octal)
+            i = j
+            continue
+        if esc == "c":
+            if i < n:
+                out.append(chr(ord(value[i].upper()) ^ 0x40))
+                i += 1
+            else:
+                out.append("\\c")
+            continue
+        out.append("\\" + esc)
+    return "".join(out)
+
+
+def _quote_single_for_shell(value: str) -> str:
+    return "'" + value.replace("'", "'\\''") + "'"
+
+
+def _contains_shell_expansion(text: str) -> bool:
+    """Return True when shell source contains an expansion outside single quotes."""
+    i, n, q = 0, len(text), None
+    while i < n:
+        c = text[i]
+        if q == "'":
+            if c == "'":
+                q = None
+            i += 1
+            continue
+        if c == "\\" and i + 1 < n:
+            i += 2
+            continue
+        if q == '"':
+            if c == '"':
+                q = None
+                i += 1
+                continue
+            if c in "$`":
+                return True
+            i += 1
+            continue
+        if c in "'\"":
+            q = c
+            i += 1
+            continue
+        if c in "$`":
+            return True
+        if c in "<>" and i + 1 < n and text[i + 1] == "(":
+            return True
+        i += 1
+    return False
+
+
 def _shell_tokens(cmd: str) -> list[str]:
     tokens: list[str] = []
     buf: list[str] = []
@@ -203,6 +329,8 @@ def _shell_tokens(cmd: str) -> list[str]:
             if i + 1 < n:
                 if cmd[i + 1] != "\n":
                     token_started = True
+                    if cmd[i + 1] in SEP_CHARS or cmd[i + 1] in "<>":
+                        buf.append("\\")
                     buf.append(cmd[i + 1])
                 i += 2
             else:
@@ -279,18 +407,40 @@ def _extract_substitutions(cmd: str) -> tuple[str, list[str]]:
             while i < n and cmd[i] != "\n":
                 out.append(cmd[i])
                 i += 1
-        elif not q and c == "$" and i + 1 < n and cmd[i + 1] in "'\"":
-            out.append(cmd[i + 1])
-            q = cmd[i + 1]
+        elif not q and cmd.startswith("$'", i):
+            j = i + 2
+            raw: list[str] = []
+            while j < n:
+                if cmd[j] == "\\" and j + 1 < n:
+                    raw.append(cmd[j])
+                    raw.append(cmd[j + 1])
+                    j += 2
+                    continue
+                if cmd[j] == "'":
+                    break
+                raw.append(cmd[j])
+                j += 1
+            if j >= n:
+                raise ShellLexError("unterminated ANSI-C quote")
+            out.append(_quote_single_for_shell(_decode_ansi_c("".join(raw))))
+            i = j + 1
+        elif not q and c == "$" and i + 1 < n and cmd[i + 1] == '"':
+            out.append('"')
+            q = '"'
             i += 2
         elif q != "'" and (
             c == "`"
             or cmd.startswith("$(", i)
             or (not q and c in "<>" and i + 1 < n and cmd[i + 1] == "(")
         ):
+            is_proc = not q and c in "<>" and i + 1 < n and cmd[i + 1] == "("
             i, sub = _read_sub(cmd, i)
+            sub_index = len(subs)
             subs.append(sub)
-            out.append('""')
+            if is_proc:
+                out.append(f"__SG_PROC_SUB_{sub_index}__")
+            else:
+                out.append(f"__SG_CMD_SUB_{sub_index}__")
         elif not q and c == "\n":
             out.append("\n")
             i += 1
@@ -392,7 +542,7 @@ def _skip_prefix(tokens: list[str], i: int) -> int:
     return i
 
 
-def _first_command_name(tokens: list[str]) -> str | None:
+def _first_command_info(tokens: list[str]) -> tuple[int, str] | None:
     i = 0
     n = len(tokens)
     reserved = {
@@ -415,8 +565,13 @@ def _first_command_name(tokens: list[str]) -> str | None:
         if k > i:
             i = k
             continue
-        return os.path.basename(tok)
+        return i, os.path.basename(tok)
     return None
+
+
+def _first_command_name(tokens: list[str]) -> str | None:
+    info = _first_command_info(tokens)
+    return info[1] if info else None
 
 
 def _shell_tokens_maybe(text: str) -> list[str] | None:
@@ -468,8 +623,33 @@ def _segment_is_shell(segment: str) -> bool:
     tokens = _shell_tokens_maybe(segment)
     if tokens is None:
         return False
-    name = _first_command_name(tokens)
-    return bool(name) and name in SHELL_NAMES
+    info = _first_command_info(tokens)
+    if not info:
+        return False
+    idx, name = info
+    if name not in SHELL_NAMES:
+        return False
+    j = idx + 1
+    n = len(tokens)
+    while j < n:
+        tok = tokens[j]
+        if tok == "--":
+            break
+        if tok.startswith("-") and tok != "-":
+            body = tok[1:]
+            consumes_next = False
+            for pos, ch in enumerate(body):
+                if ch == "c":
+                    # A shell invoked with -c takes its script from the argument;
+                    # a heredoc attached to it is stdin data, not script text.
+                    return False
+                if ch in ("o", "O") and pos == len(body) - 1:
+                    consumes_next = True
+                    break
+            j += 2 if consumes_next else 1
+            continue
+        break
+    return True
 
 
 def _heredoc_is_shell(prefix: str, suffix: str) -> bool:
@@ -477,6 +657,87 @@ def _heredoc_is_shell(prefix: str, suffix: str) -> bool:
     if segment.strip():
         return _segment_is_shell(segment)
     return _segment_is_shell(suffix)
+
+
+def _parse_heredoc_delimiter(line: str, start: int) -> tuple[str, int, bool] | None:
+    n = len(line)
+    i = start
+    strip_tabs = False
+    if i < n and line[i] == "-":
+        strip_tabs = True
+        i += 1
+    while i < n and line[i] in " \t":
+        i += 1
+    if i >= n:
+        return None
+    out: list[str] = []
+    saw_word = False
+    while i < n:
+        c = line[i]
+        if c in " \t;|&<>()":
+            break
+        if c == "'":
+            end = line.find("'", i + 1)
+            if end == -1:
+                return None
+            out.append(line[i + 1:end])
+            saw_word = True
+            i = end + 1
+            continue
+        if c == '"':
+            j = i + 1
+            buf: list[str] = []
+            while j < n and line[j] != '"':
+                if line[j] == "\\" and j + 1 < n:
+                    nxt = line[j + 1]
+                    if nxt in ('"', "\\", "$", "`"):
+                        buf.append(nxt)
+                    elif nxt != "\n":
+                        buf.append("\\")
+                        buf.append(nxt)
+                    j += 2
+                    continue
+                buf.append(line[j])
+                j += 1
+            if j >= n:
+                return None
+            out.append("".join(buf))
+            saw_word = True
+            i = j + 1
+            continue
+        if line.startswith("$'", i):
+            j = i + 2
+            raw: list[str] = []
+            while j < n and line[j] != "'":
+                if line[j] == "\\" and j + 1 < n:
+                    raw.append(line[j])
+                    raw.append(line[j + 1])
+                    j += 2
+                    continue
+                raw.append(line[j])
+                j += 1
+            if j >= n:
+                return None
+            out.append(_decode_ansi_c("".join(raw)))
+            saw_word = True
+            i = j + 1
+            continue
+        if c == "\\":
+            if i + 1 >= n:
+                return None
+            out.append(line[i + 1])
+            saw_word = True
+            i += 2
+            continue
+        if c == "$":
+            # Unexpanded variable in a heredoc delimiter cannot be inspected reliably.
+            return None
+        out.append(c)
+        saw_word = True
+        i += 1
+    if not saw_word:
+        return None
+    return "".join(out), i, strip_tabs
 
 
 def _find_heredoc_ops(line: str, start_q: str | None = None) -> tuple[list[tuple[str, str, str, bool]], str | None]:
@@ -508,9 +769,9 @@ def _find_heredoc_ops(line: str, start_q: str | None = None) -> tuple[list[tuple
             continue
         if c == "#" and (i == 0 or line[i - 1] in " \t;|&()<>"):
             break
-        if line.startswith("$((", i):
+        if line.startswith("((", i):
             depth = 2
-            i += 3
+            i += 2
             while i < n and depth > 0:
                 if line[i] == "(":
                     depth += 1
@@ -519,20 +780,9 @@ def _find_heredoc_ops(line: str, start_q: str | None = None) -> tuple[list[tuple
                 i += 1
             continue
         if c == "<" and i + 1 < n and line[i + 1] == "<" and not (i + 2 < n and line[i + 2] == "<"):
-            rest = line[i + 2:]
-            match = re.match(
-                r"(-?)[ \t]*(?:'([^']*)'|\"([^\"]*)\"|([^\s;|&<>()'\"]+))",
-                rest,
-            )
-            if match:
-                strip_tabs = bool(match.group(1))
-                if match.group(2) is not None:
-                    delim = match.group(2)
-                elif match.group(3) is not None:
-                    delim = match.group(3)
-                else:
-                    delim = match.group(4)
-                end_off = i + 2 + match.end()
+            parsed = _parse_heredoc_delimiter(line, i + 2)
+            if parsed is not None:
+                delim, end_off, strip_tabs = parsed
                 ops.append((line[:i], line[end_off:], delim, strip_tabs))
                 i = end_off
                 continue
@@ -550,26 +800,40 @@ def _process_heredocs(cmd: str, depth: int) -> tuple[str, dict]:
         line = lines[i]
         ops, q = _find_heredoc_ops(line, q)
         out_lines.append(line)
-        i += 1
         if not ops:
+            i += 1
             continue
+        cursor = i + 1
+        pending_bodies: list[tuple[list[str], bool]] = []
+        all_closed = True
         for prefix, suffix, delim, strip_tabs in ops:
             is_shell = _heredoc_is_shell(prefix, suffix)
-            body_lines: list[str] = []
-            while i < n:
-                candidate = lines[i]
+            scan = cursor
+            body: list[str] = []
+            found = False
+            while scan < n:
+                candidate = lines[scan]
                 compare = candidate.lstrip("\t") if strip_tabs else candidate
                 if compare == delim:
-                    i += 1
+                    found = True
                     break
-                if is_shell:
-                    body_lines.append(candidate)
-                i += 1
-            if is_shell and body_lines:
-                body = "\n".join(body_lines)
-                res = check_raw_forge_compile(body, depth + 1)
+                body.append(candidate)
+                scan += 1
+            if not found:
+                all_closed = False
+                break
+            pending_bodies.append((body, is_shell))
+            cursor = scan + 1
+        if not all_closed:
+            # Do not silently swallow lines after an unclosed heredoc; keep inspecting them.
+            i += 1
+            continue
+        for body, is_shell in pending_bodies:
+            if is_shell and body:
+                res = check_raw_forge_compile("\n".join(body), depth + 1)
                 if res:
                     return "", res
+        i = cursor
     return "\n".join(out_lines), {}
 
 
@@ -620,6 +884,334 @@ def _check_prefix_snippets(tokens: list[str], start: int, end: int, depth: int) 
     return {}
 
 
+def _printf_static_output(fmt: str, rest: list[str]) -> str | None:
+    out: list[str] = []
+    buf: list[str] = []
+    i, n = 0, len(fmt)
+    arg_i = 0
+    while i < n:
+        c = fmt[i]
+        if c == "%":
+            if i + 1 < n and fmt[i + 1] == "%":
+                buf.append("%")
+                i += 2
+                continue
+            if i + 1 < n and fmt[i + 1] in ("s", "b"):
+                if buf:
+                    out.append(_decode_ansi_c("".join(buf)))
+                    buf = []
+                val = rest[arg_i] if arg_i < len(rest) else ""
+                arg_i += 1
+                out.append(val if fmt[i + 1] == "s" else _decode_ansi_c(val))
+                i += 2
+                continue
+            return None
+        if c == "\\":
+            buf.append(c)
+            i += 1
+            if i < n:
+                buf.append(fmt[i])
+                i += 1
+            continue
+        buf.append(c)
+        i += 1
+    if buf:
+        out.append(_decode_ansi_c("".join(buf)))
+    if arg_i < len(rest):
+        return None
+    return "".join(out)
+
+
+def _producer_script_candidates(sub_content: str) -> tuple[list[str] | None, str | None]:
+    stripped = sub_content.strip()
+    if stripped.startswith("$(") or stripped.startswith("`"):
+        end, _ = _read_sub(stripped, 0)
+        if end == len(stripped):
+            # The producer is itself a command substitution; its inner commands are
+            # recursively inspected by check_raw_forge_compile at the caller.
+            return [""], None
+    if _contains_shell_expansion(sub_content):
+        return None, "command substitution producer contains an uninspectable shell expansion"
+    tokens = _shell_tokens_maybe(sub_content)
+    if tokens is None:
+        return None, "malformed shell syntax in command substitution producer"
+    if any(_is_sep(tok) for tok in tokens):
+        return None, "compound or piped command substitution producer"
+    for tok in tokens:
+        if SUB_PLACEHOLDER_RE.search(tok):
+            return None, "unresolved command substitution in producer"
+    info = _first_command_info(tokens)
+    if not info:
+        return None, "empty or unrecognized command substitution producer"
+    idx, name = info
+    if name not in ("echo", "printf"):
+        return None, f"command substitution producer '{name}' cannot be inspected safely"
+    end = len(tokens)
+    args: list[str] = []
+    echo_e = False
+    j = idx + 1
+    while j < end:
+        skipped = _skip_redir(tokens, j)
+        if skipped > j:
+            j = skipped
+            continue
+        tok = tokens[j]
+        if SUB_PLACEHOLDER_RE.search(tok):
+            return None, "unresolved command substitution in producer"
+        if name == "echo" and len(tok) > 1 and tok[0] == "-" and all(ch in "neE" for ch in tok[1:]):
+            if "e" in tok[1:]:
+                echo_e = True
+            if "E" in tok[1:]:
+                echo_e = False
+            j += 1
+            continue
+        args.append(tok)
+        j += 1
+    if name == "printf":
+        if args and args[0] == "--":
+            args = args[1:]
+        if args and args[0].startswith("-") and args[0] != "-":
+            return None, "printf options in command substitution producer cannot be inspected safely"
+        if not args:
+            return [""], None
+        output = _printf_static_output(args[0], args[1:])
+        if output is None:
+            return None, "printf production cannot be inspected safely"
+        return [output], None
+    candidates: list[str] = [" ".join(args)]
+    candidates.extend(args)
+    expanded: list[str] = []
+    for candidate in candidates:
+        expanded.append(candidate)
+        expanded.append(candidate.replace("\\n", "\n").replace("\\t", " "))
+        if echo_e:
+            expanded.append(_decode_ansi_c(candidate))
+    seen: set[str] = set()
+    unique: list[str] = []
+    for candidate in expanded:
+        if candidate not in seen:
+            seen.add(candidate)
+            unique.append(candidate)
+    return unique, None
+
+
+def _validate_script_candidates(sub_content: str, depth: int) -> tuple[str | None, dict]:
+    candidates, reason = _producer_script_candidates(sub_content)
+    if candidates is None:
+        return None, deny(
+            f"{REPO_LABEL}: {reason}; refusing command."
+        )
+    for candidate in candidates:
+        if not candidate:
+            continue
+        if _contains_shell_expansion(candidate):
+            return None, deny(
+                f"{REPO_LABEL}: command substitution output contains an uninspectable shell expansion; refusing command."
+            )
+        res = check_raw_forge_compile(candidate, depth + 1)
+        if res:
+            return None, res
+    return (candidates[0] if candidates else ""), {}
+
+
+def _check_process_sub_script(sub_content: str, depth: int) -> dict:
+    _, res = _validate_script_candidates(sub_content, depth)
+    return res
+
+
+def _placeholder_static_output(arg: str, depth: int, subs: list[str] | None) -> tuple[str | None, dict]:
+    for pattern in (PROC_SUB_RE, CMD_SUB_RE):
+        match = pattern.fullmatch(arg)
+        if match and subs is not None:
+            idx = int(match.group(1))
+            if 0 <= idx < len(subs):
+                return _validate_script_candidates(subs[idx], depth)
+    return None, {}
+
+
+def _check_script_argument(arg: str, depth: int, subs: list[str] | None) -> dict:
+    for pattern in (PROC_SUB_RE, CMD_SUB_RE):
+        match = pattern.fullmatch(arg)
+        if match:
+            if subs is not None:
+                idx = int(match.group(1))
+                if 0 <= idx < len(subs):
+                    return _check_process_sub_script(subs[idx], depth)
+            break
+    if SUB_PLACEHOLDER_RE.search(arg):
+        return deny(
+            f"{REPO_LABEL}: command substitution embedded in shell script source cannot be inspected safely; refusing command."
+        )
+    return check_raw_forge_compile(arg, depth + 1)
+
+
+def _check_env_invocation(tokens: list[str], i: int, depth: int, subs: list[str] | None) -> dict:
+    env_spec = _WRAPPER_SPECS["env"]
+    n = len(tokens)
+    j = i + 1
+    while j < n and tokens[j].startswith("-") and tokens[j] != "-":
+        tok = tokens[j]
+        if tok == "--":
+            break
+        value = None
+        next_index = None
+        if tok in ("-S", "--split-string"):
+            if j + 1 < n:
+                value = tokens[j + 1]
+                next_index = j + 2
+                j += 2
+            else:
+                j += 1
+        elif tok.startswith("-S") and len(tok) > 2:
+            value = tok[2:]
+            next_index = j + 1
+            j += 1
+        elif tok.startswith("--split-string="):
+            value = tok.split("=", 1)[1]
+            next_index = j + 1
+            j += 1
+        else:
+            j += 2 if _option_consumes_next(tok, env_spec) else 1
+        if value is not None:
+            try:
+                split_tokens = _shell_tokens(value)
+            except ShellLexError:
+                if _looks_like_forge(value):
+                    return deny(
+                        f"{REPO_LABEL}: malformed env -S string; refusing forge command."
+                    )
+                continue
+            end = next_index if next_index is not None else j
+            while end < n and not _is_sep(tokens[end]):
+                end += 1
+            remaining = tokens[next_index:end] if next_index is not None else []
+            combined = split_tokens + remaining
+            res = _check_tokens(combined, depth + 1, subs)
+            if res:
+                return res
+    return {}
+
+
+_WATCH_SPEC = {
+    "long_value": {"--interval", "--equexit"},
+    "short_value": {"n", "q"},
+    "positionals": 0,
+}
+
+
+def _check_watch_invocation(tokens: list[str], i: int, depth: int, subs: list[str] | None) -> dict:
+    n = len(tokens)
+    j = _consume_options(tokens, i + 1, _WATCH_SPEC)
+    direct_exec = any(tok in ("-x", "--exec") for tok in tokens[i + 1:j])
+    end = j
+    while end < n and not _is_sep(tokens[end]):
+        end += 1
+    args = tokens[j:end]
+    if not args:
+        return {}
+    if direct_exec:
+        res = _check_tokens(args, depth + 1, subs)
+        if res:
+            return res
+    expanded: list[str] = []
+    for arg in args:
+        res = _check_script_argument(arg, depth + 1, subs)
+        if res:
+            return res
+        if SUB_PLACEHOLDER_RE.search(arg):
+            static_output, _ = _placeholder_static_output(arg, depth, subs)
+            expanded.append(static_output if static_output is not None else arg)
+        else:
+            expanded.append(arg)
+    script = " ".join(expanded)
+    res = check_raw_forge_compile(script, depth + 1)
+    if res:
+        return res
+    return {}
+
+
+def _check_find_invocation(tokens: list[str], i: int, depth: int, subs: list[str] | None) -> dict:
+    n = len(tokens)
+    j = i + 1
+    while j < n:
+        tok = tokens[j]
+        if _is_sep(tok):
+            break
+        if tok in ("-exec", "-execdir", "-ok", "-okdir"):
+            start = j + 1
+            end = start
+            while end < n and not _is_sep(tokens[end]) and tokens[end] not in ("+", "\\;", ";"):
+                end += 1
+            if start < end:
+                res = _check_tokens(tokens[start:end], depth + 1, subs)
+                if res:
+                    return res
+            j = end + 1 if end < n else end
+            continue
+        j += 1
+    return {}
+
+
+def _is_command_query(tokens: list[str], i: int) -> bool:
+    if os.path.basename(tokens[i]) != "command":
+        return False
+    n = len(tokens)
+    j = i + 1
+    while j < n and not _is_sep(tokens[j]):
+        tok = tokens[j]
+        if tok == "--":
+            return False
+        if tok in ("-v", "-V"):
+            return True
+        if tok.startswith("-") and not tok.startswith("--"):
+            if any(ch in tok[1:] for ch in "vV"):
+                return True
+            j += 1
+            continue
+        if tok.startswith("--"):
+            j += 1
+            continue
+        return False
+    return False
+
+
+def _check_command_option_invocation(tokens: list[str], i: int, depth: int, flags: set[str]) -> dict:
+    n = len(tokens)
+    j = i + 1
+    long_flags = [flag for flag in flags if flag.startswith("--")]
+    while j < n and not _is_sep(tokens[j]):
+        tok = tokens[j]
+        if tok == "--":
+            break
+        value = None
+        if tok in flags:
+            if j + 1 < n and not _is_sep(tokens[j + 1]):
+                value = tokens[j + 1]
+                j += 2
+            else:
+                j += 1
+        else:
+            matched_long = False
+            for flag in long_flags:
+                if tok.startswith(flag + "="):
+                    value = tok.split("=", 1)[1]
+                    j += 1
+                    matched_long = True
+                    break
+            if matched_long:
+                pass
+            elif "-c" in flags and tok.startswith("-c") and len(tok) > 2 and not tok.startswith("--"):
+                value = tok[2:]
+                j += 1
+            else:
+                j += 1
+        if value is not None:
+            res = check_raw_forge_compile(value, depth + 1)
+            if res:
+                return res
+    return {}
+
+
 def _resolve_forge_subcommand(tokens: list[str], k: int) -> tuple[str | None, list[str]]:
     n = len(tokens)
     while k < n:
@@ -664,7 +1256,20 @@ def _resolve_forge_subcommand(tokens: list[str], k: int) -> tuple[str | None, li
     return normalized, rest
 
 
-def _check_shell_invocation(tokens: list[str], i: int, depth: int) -> dict:
+def _pipeline_upstream_tokens(tokens: list[str], i: int) -> tuple[list[str], bool]:
+    start = i
+    while start > 0 and not _is_sep(tokens[start - 1]):
+        start -= 1
+    if start > 0 and tokens[start - 1] in ("|", "|&"):
+        pipe_idx = start - 1
+        up_start = pipe_idx
+        while up_start > 0 and not _is_sep(tokens[up_start - 1]):
+            up_start -= 1
+        return tokens[up_start:pipe_idx], True
+    return [], False
+
+
+def _check_shell_invocation(tokens: list[str], i: int, depth: int, subs: list[str] | None) -> dict:
     n = len(tokens)
     j = i + 1
     has_c = False
@@ -694,12 +1299,66 @@ def _check_shell_invocation(tokens: list[str], i: int, depth: int) -> dict:
             j += 2 if consumes_next else 1
             continue
         break
-    if has_c and j < n:
-        return check_raw_forge_compile(tokens[j], depth + 1)
+    if has_c:
+        if j < n and not _is_sep(tokens[j]):
+            res = _check_script_argument(tokens[j], depth + 1, subs)
+            if res:
+                return res
+        return {}
+    if j < n and not _is_sep(tokens[j]) and tokens[j] != "<<<" and not _is_redir(tokens[j]):
+        res = _check_script_argument(tokens[j], depth + 1, subs)
+        if res:
+            return res
+        return {}
+    start = i
+    while start > 0 and not _is_sep(tokens[start - 1]):
+        start -= 1
+    end = i + 1
+    while end < n and not _is_sep(tokens[end]):
+        end += 1
+    for k in range(start, end):
+        tok = tokens[k]
+        if tok == "<<<":
+            if k + 1 < end and not _is_redir(tokens[k + 1]):
+                res = _check_script_argument(tokens[k + 1], depth + 1, subs)
+                if res:
+                    return res
+            continue
+        if tok.startswith("<<"):
+            continue
+        if tok == "<":
+            nxt = tokens[k + 1] if k + 1 < end else None
+            if nxt is None or _is_sep(nxt) or _is_redir(nxt):
+                return deny(
+                    f"{REPO_LABEL}: shell input redirection without an inspectable script source; refusing command."
+                )
+            if SUB_PLACEHOLDER_RE.search(nxt):
+                res = _check_script_argument(nxt, depth + 1, subs)
+                if res:
+                    return res
+            else:
+                return deny(
+                    f"{REPO_LABEL}: shell reads an uninspectable input file '{nxt}'; refusing command."
+                )
+    upstream, has_pipe = _pipeline_upstream_tokens(tokens, i)
+    if has_pipe:
+        if not upstream:
+            return deny(
+                f"{REPO_LABEL}: shell pipeline input cannot be inspected safely; refusing command."
+            )
+        for tok in upstream:
+            if SUB_PLACEHOLDER_RE.search(tok) or "$" in tok or "`" in tok:
+                return deny(
+                    f"{REPO_LABEL}: shell pipeline producer contains an uninspectable expansion; refusing command."
+                )
+        pipeline_script = " ".join(_quote_single_for_shell(tok) for tok in upstream)
+        res = _check_process_sub_script(pipeline_script, depth + 1)
+        if res:
+            return res
     return {}
 
 
-def _check_tokens(tokens: list[str], depth: int) -> dict:
+def _check_tokens(tokens: list[str], depth: int, subs: list[str] | None = None) -> dict:
     cmd_pos = True
     if_depth = 0
     loop_depth = 0
@@ -779,6 +1438,16 @@ def _check_tokens(tokens: list[str], depth: int) -> dict:
             i += 2
             continue
 
+        base = os.path.basename(tok)
+        if base == "command" and _is_command_query(tokens, i):
+            while i < n and not _is_sep(tokens[i]):
+                i += 1
+            continue
+        if base == "env":
+            res = _check_env_invocation(tokens, i, depth, subs)
+            if res:
+                return res
+
         k = _skip_prefix(tokens, i)
         if k > i:
             res = _check_prefix_snippets(tokens, i, k, depth)
@@ -787,25 +1456,92 @@ def _check_tokens(tokens: list[str], depth: int) -> dict:
             i = k
             continue
 
+        if SUB_PLACEHOLDER_RE.search(tok):
+            res = _check_script_argument(tok, depth + 1, subs)
+            if res:
+                return res
+            expanded: list[str] = []
+            for k in range(i, n):
+                if _is_sep(tokens[k]):
+                    break
+                piece = tokens[k]
+                if SUB_PLACEHOLDER_RE.search(piece):
+                    static_output, _ = _placeholder_static_output(piece, depth, subs)
+                    expanded.append(static_output if static_output is not None else piece)
+                else:
+                    expanded.append(piece)
+            script = " ".join(expanded)
+            if script:
+                res = check_raw_forge_compile(script, depth + 1)
+                if res:
+                    return res
+            cmd_pos = False
+            i += 1
+            continue
+
         base = os.path.basename(tok)
         if base in SHELL_NAMES:
-            res = _check_shell_invocation(tokens, i, depth)
+            res = _check_shell_invocation(tokens, i, depth, subs)
             if res:
                 return res
             cmd_pos = False
         elif base == "forge":
             sub, rest = _resolve_forge_subcommand(tokens, i + 1)
-            if sub in ("build", "compile", "test") and not (sub == "test" and "--list" in rest):
-                return deny(
-                    f"{REPO_LABEL}: raw `forge {sub}` is blocked to protect the incremental via_ir cache. "
-                    f"Run `bash script/harness/forge-serialize.sh {sub} ...` instead."
-                )
+            if sub in ("build", "compile", "test"):
+                before_dd = rest[:rest.index("--")] if "--" in rest else rest
+                if not any(t in ("-h", "--help") for t in before_dd):
+                    if not (sub == "test" and "--list" in before_dd):
+                        return deny(
+                            f"{REPO_LABEL}: raw `forge {sub}` is blocked to protect the incremental via_ir cache. "
+                            f"Run `bash script/harness/forge-serialize.sh {sub} ...` instead."
+                        )
+            cmd_pos = False
+        elif base == "watch":
+            res = _check_watch_invocation(tokens, i, depth, subs)
+            if res:
+                return res
+            cmd_pos = False
+        elif base == "find":
+            res = _check_find_invocation(tokens, i, depth, subs)
+            if res:
+                return res
+            cmd_pos = False
+        elif base == "su":
+            res = _check_command_option_invocation(tokens, i, depth, {"-c", "--command", "--session-command"})
+            if res:
+                return res
+            cmd_pos = False
+        elif base == "script":
+            res = _check_command_option_invocation(tokens, i, depth, {"-c", "--command"})
+            if res:
+                return res
+            cmd_pos = False
+        elif base in ("source", "."):
+            end = i + 1
+            while end < n and not _is_sep(tokens[end]):
+                end += 1
+            for j in range(i + 1, end):
+                if SUB_PLACEHOLDER_RE.search(tokens[j]):
+                    res = _check_script_argument(tokens[j], depth + 1, subs)
+                    if res:
+                        return res
             cmd_pos = False
         elif base == "eval":
             end = i + 1
             while end < n and not _is_sep(tokens[end]):
                 end += 1
-            script = " ".join(tokens[i + 1:end])
+            expanded: list[str] = []
+            for j in range(i + 1, end):
+                tok = tokens[j]
+                if SUB_PLACEHOLDER_RE.search(tok):
+                    res = _check_script_argument(tok, depth + 1, subs)
+                    if res:
+                        return res
+                    static_output, _ = _placeholder_static_output(tok, depth, subs)
+                    expanded.append(static_output if static_output is not None else tok)
+                else:
+                    expanded.append(tok)
+            script = " ".join(expanded)
             if script:
                 res = check_raw_forge_compile(script, depth + 1)
                 if res:
@@ -842,7 +1578,7 @@ def check_raw_forge_compile(cmd: str, depth: int = 0) -> dict:
                 f"{REPO_LABEL}: malformed shell quoting; refusing command that appears to invoke forge."
             )
         return {}
-    return _check_tokens(tokens, depth)
+    return _check_tokens(tokens, depth, subs)
 
 
 def check_with_global_guard(cmd: str) -> dict:
@@ -1008,9 +1744,91 @@ def self_test() -> int:
         ("block bash heredoc apostrophe comment forge build", _run_cmd("bash <<'EOF'\n# don't\nforge build\nEOF"), "deny"),
         ("allow quoted bitshift", _run_cmd("python3 -c 'x = 1 << 2'"), "allow"),
         ("allow arithmetic bitshift", _run_cmd("echo $((1 << 2))"), "allow"),
+        # Review round 3: heredoc arithmetic/delimiter and indirect execution.
+        ("block arithmetic then forge build", _run_cmd("(( x = 1 << 2 ))\nforge build"), "deny"),
+        ("allow arithmetic then echo", _run_cmd("(( x = 1 << 2 ))\necho ok"), "allow"),
+        ("block for arithmetic then forge build", _run_cmd("for ((i=0; i<2; i++)); do forge build; done"), "deny"),
+        ("block escaped heredoc delimiter then forge build", _run_cmd("cat <<\\EOF\ndata\nEOF\nforge build"), "deny"),
+        ("block ansi heredoc delimiter then forge build", _run_cmd("cat <<$'EOF'\ndata\nEOF\nforge build"), "deny"),
+        ("block ansi hex heredoc delimiter then forge build", _run_cmd("cat <<$'\\x45OF'\ndata\nEOF\nforge build"), "deny"),
+        ("allow normal quoted heredoc", _run_cmd("cat <<'EOF'\nforge build\nEOF"), "allow"),
+        ("block unclosed heredoc then forge build", _run_cmd("cat <<EOF\ndata\nforge build"), "deny"),
+        ("block find exec forge build", _run_cmd(r"find . -exec forge build \;"), "deny"),
+        ("block find exec shell forge build", _run_cmd(r"find . -exec bash -c 'forge build' \;"), "deny"),
+        ("block find execdir forge build plus", _run_cmd("find . -execdir forge build + "), "deny"),
+        ("block find ok forge build", _run_cmd(r"find . -ok forge build \;"), "deny"),
+        ("block find okdir forge build", _run_cmd(r"find . -okdir forge build \;"), "deny"),
+        ("allow find exec echo", _run_cmd(r"find . -exec echo forge build \;"), "allow"),
+        ("block watch forge build", _run_cmd("watch 'forge build'"), "deny"),
+        ("block watch interval forge build", _run_cmd("watch -n 1 'forge build'"), "deny"),
+        ("allow watch echo", _run_cmd("watch -n 1 'echo forge build'"), "allow"),
+        ("block plus-equal assignment forge build", _run_cmd("FOO+=1 forge build"), "deny"),
+        ("block subscript assignment forge build", _run_cmd("a[0]=1 forge build"), "deny"),
+        ("allow plus-equal assignment echo", _run_cmd("FOO+=1 echo ok"), "allow"),
+        ("block su command option forge build", _run_cmd("su -c 'forge build'"), "deny"),
+        ("block script command option forge build", _run_cmd("script -c 'forge build'"), "deny"),
+        ("block here-string bash forge build", _run_cmd("bash <<< 'forge build'"), "deny"),
+        ("block here-string sh forge build", _run_cmd("sh <<< 'forge build'"), "deny"),
+        ("allow here-string cat", _run_cmd("cat <<< 'forge build'"), "allow"),
+        ("block process substitution script echo", _run_cmd("bash <(echo 'forge build')"), "deny"),
+        ("block process substitution script sh printf", _run_cmd("sh <(printf 'forge build\\n')"), "deny"),
+        ("allow process substitution script echo hi", _run_cmd("bash <(echo hi)"), "allow"),
+        ("block env -S split args shell", _run_cmd("env -S bash -c 'forge build'"), "deny"),
+        ("block ansi-c forge argv0", _run_cmd("$'\\x66orge' build"), "deny"),
+        ("block bash -c ansi-c forge script", _run_cmd("bash -c $'\\x66orge build'"), "deny"),
+        ("allow ansi-c newline argument", _run_cmd("printf '%s' $'\\n'"), "allow"),
+        ("allow command -v query", _run_cmd("command -v forge build"), "allow"),
+        ("allow command -V query", _run_cmd("command -V forge build"), "allow"),
+        ("allow bash -c with heredoc stdin", _run_cmd("bash -c 'git commit -F /dev/stdin' <<'EOF'\nfix; forge build\nEOF"), "allow"),
+        ("allow forge build --help", _run_cmd("forge build --help"), "allow"),
+        ("allow forge test -h", _run_cmd("forge test -h"), "allow"),
+        ("block forge test -- --list", _run_cmd("forge test -- --list"), "deny"),
+        ("allow forge test --list", _run_cmd("forge test --list"), "allow"),
         # M8: deep nested substitution terminates at depth cap.
         ("block deep nested forge substitution", _run_cmd("echo " + "$(" * 30 + "forge build" + ")" * 30), "deny"),
         ("allow deep nested harmless substitution", _run_cmd("echo " + "$(" * 30 + "echo hi" + ")" * 30), "allow"),
+        # Review round 4: command substitutions used as shell script sources.
+        ("block bash -c command substitution forge build", _run_cmd('bash -c "$(echo \'forge build\')"'), "deny"),
+        ("block sh -c command substitution printf forge build", _run_cmd('sh -c "$(printf \'forge build\')"'), "deny"),
+        ("block eval command substitution forge build", _run_cmd('eval "$(echo \'forge build\')"'), "deny"),
+        ("block watch command substitution forge build", _run_cmd('watch "$(echo \'forge build\')"'), "deny"),
+        ("block bash -c dynamic nested producer", _run_cmd('bash -c "$(echo "$(cat cmd.txt)")"'), "deny"),
+        ("block bash -c variable producer", _run_cmd('bash -c "$(echo "$VAR")"'), "deny"),
+        ("block bash -c backtick producer", _run_cmd('bash -c "`echo \'forge build\'`"'), "deny"),
+        ("block command substitution in command position", _run_cmd("$(echo 'forge build')"), "deny"),
+        ("block command substitution split in command position", _run_cmd("$(echo 'forge') build"), "deny"),
+        ("block backtick command substitution in command position", _run_cmd("`echo 'forge build'`"), "deny"),
+        ("allow safe command substitution in command position", _run_cmd("$(echo 'echo ok')"), "allow"),
+        ("block source command substitution forge build", _run_cmd('source "$(echo \'forge build\')"'), "deny"),
+        ("block eval split command substitution forge build", _run_cmd('eval "$(echo \'forge\')" build'), "deny"),
+        ("block watch split command substitution forge build", _run_cmd('watch "$(echo \'forge\')" build'), "deny"),
+        ("block bash -c embedded command substitution forge build", _run_cmd('bash -c "$(echo \'forge\') build"'), "deny"),
+        ("allow bash -c command substitution safe literal", _run_cmd('bash -c "$(echo \'echo ok\')"'), "allow"),
+        ("allow sh -c printf command substitution safe literal", _run_cmd('sh -c "$(printf \'echo ok\')"'), "allow"),
+        ("allow eval command substitution safe literal", _run_cmd('eval "$(echo \'echo ok\')"'), "allow"),
+        ("allow watch command substitution safe literal", _run_cmd('watch "$(echo \'echo ok\')"'), "allow"),
+        # Review round 4: protected shells reading scripts from stdin or pipes.
+        ("block pipeline echo forge build to bash", _run_cmd("echo 'forge build' | bash"), "deny"),
+        ("block pipeline printf forge build to sh", _run_cmd("printf 'forge build' | sh"), "deny"),
+        ("block heredoc pipeline cat to bash", _run_cmd("cat <<'EOF' | bash\nforge build\nEOF"), "deny"),
+        ("block bash input process substitution forge build", _run_cmd("bash < <(echo 'forge build')"), "deny"),
+        ("block sh input process substitution forge build", _run_cmd("sh < <(echo 'forge build')"), "deny"),
+        ("block bash here-string command substitution forge build", _run_cmd('bash <<< "$(echo \'forge build\')"'), "deny"),
+        ("block bash input unknown file", _run_cmd("bash < somefile"), "deny"),
+        ("block pipeline dynamic producer to bash", _run_cmd('echo "$(cat cmd.txt)" | bash'), "deny"),
+        ("block pipeline variable producer to bash", _run_cmd('echo "$VAR" | bash'), "deny"),
+        ("allow pipeline echo safe literal to bash", _run_cmd("echo 'echo ok' | bash"), "allow"),
+        ("allow pipeline printf safe literal to sh", _run_cmd("printf 'echo ok' | sh"), "allow"),
+        ("allow bash input process substitution safe literal", _run_cmd("bash < <(echo 'echo ok')"), "allow"),
+        ("allow bash here-string command substitution safe literal", _run_cmd('bash <<< "$(echo \'echo ok\')"'), "allow"),
+        ("allow bash here-string safe literal", _run_cmd("bash <<< 'echo ok'"), "allow"),
+        ("allow bash normal heredoc control", _run_cmd("bash <<EOF\necho ok\nEOF"), "allow"),
+        ("allow bash script argument control", _run_cmd("bash script.sh"), "allow"),
+        ("allow bash script argument with input redirection", _run_cmd("bash script.sh < input"), "allow"),
+        ("allow cat here-string forge build", _run_cmd("cat <<< 'forge build'"), "allow"),
+        # Review round 4: forge help/list options after -- are not help/listing.
+        ("block forge build double-dash help", _run_cmd("forge build -- --help"), "deny"),
+        ("block forge test double-dash help", _run_cmd("forge test -- --help"), "deny"),
     ]
     if GLOBAL_GUARD.is_file():
         global_cases = [

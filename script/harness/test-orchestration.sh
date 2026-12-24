@@ -3363,6 +3363,76 @@ EOF
     [ "$status" -eq 1 ]
     jq -e '.ok == false and ([.violations[] | select(.rule == "doc_no_audit_refs" and .file == "PRODUCT.md")] | length) == 1' \
         "$hygiene_tmp/case-policy-prefix.json" >/dev/null
+
+    # 3s. List-item and blockquote container fences are respected; top-level 4-space indentation stays non-fence.
+    local case_fenced_container="$hygiene_tmp/case-fenced-container"
+    cp -R "$clean_root" "$case_fenced_container"
+    cat >>"$case_fenced_container/docs/spec/foo.md" <<'EOF'
+- item:
+    ```text
+    F-014 docs/review/a.md Foo.sol:42
+    ```
+> ```text
+> F-015 docs/superpowers/b.md
+> ```
+EOF
+    set +e
+    bash "$repo_root/script/harness/check-repo-hygiene.sh" --root "$case_fenced_container" --json >"$hygiene_tmp/case-fenced-container.json"
+    status=$?
+    set -e
+    [ "$status" -eq 0 ]
+    jq -e '.ok == true and .violations == []' "$hygiene_tmp/case-fenced-container.json" >/dev/null
+
+    # 3t. Plain-import transitive resolution and external alias heuristic still detect upgradeable ancestry.
+    local case_import_resolution="$hygiene_tmp/case-import-resolution"
+    cp -R "$clean_root" "$case_import_resolution"
+    cat >"$case_import_resolution/src/AliasDerived.sol" <<'EOF'
+import {UUPSUpgradeable as U} from "@openzeppelin/contracts-upgradeable/proxy/utils/UUPSUpgradeable.sol";
+contract AliasDerived is U {}
+EOF
+    cat >"$case_import_resolution/test/Helper.sol" <<'EOF'
+import "../src/AbstractUpgradeableBase.sol";
+EOF
+    cat >"$case_import_resolution/test/BadPlain.t.sol" <<'EOF'
+import "./Helper.sol";
+contract BadPlainTest is AbstractUpgradeableBase {}
+EOF
+    cat >"$case_import_resolution/test/AliasLib.t.sol" <<'EOF'
+import {AliasDerived} from "../src/AliasDerived.sol";
+contract AliasLibTest is AliasDerived {}
+EOF
+    cat >"$case_import_resolution/test/StringImport.t.sol" <<'EOF'
+contract StringImportTest {
+    string constant S = "import {AbstractUpgradeableBase as X} from '../src/AbstractUpgradeableBase.sol';";
+}
+EOF
+    set +e
+    bash "$repo_root/script/harness/check-repo-hygiene.sh" --root "$case_import_resolution" --json >"$hygiene_tmp/case-import-resolution.json"
+    status=$?
+    set -e
+    [ "$status" -eq 1 ]
+    jq -e '
+      .ok == false and
+      ([.violations[] | select(.rule == "test_no_upgradeable_src_inheritance" and .file == "test/BadPlain.t.sol")] | length) == 1 and
+      ([.violations[] | select(.rule == "test_no_upgradeable_src_inheritance" and .file == "test/AliasLib.t.sol")] | length) == 1 and
+      ([.violations[] | select(.file == "test/StringImport.t.sol")] | length) == 0
+    ' "$hygiene_tmp/case-import-resolution.json" >/dev/null
+
+    # 3u. Backslash, internal dot, duplicate slash, and ./ policy path forms are normalized like spec-anchors.
+    local case_policy_compat="$hygiene_tmp/case-policy-compat"
+    cp -R "$clean_root" "$case_policy_compat"
+    mkdir -p "$case_policy_compat/.harness"
+    cat >"$case_policy_compat/.harness/policy.json" <<'EOF'
+{"orchestration_rules": {"spec_anchors": {"product_truth_root_docs": ["docs//spec/./foo.md", ".\\PRODUCT.md"]}}}
+EOF
+    printf 'Finding F-016 applies here.\n' >"$case_policy_compat/PRODUCT.md"
+    set +e
+    bash "$repo_root/script/harness/check-repo-hygiene.sh" --root "$case_policy_compat" --json >"$hygiene_tmp/case-policy-compat.json"
+    status=$?
+    set -e
+    [ "$status" -eq 1 ]
+    jq -e '.ok == false and ([.violations[] | select(.rule == "doc_no_audit_refs" and .file == "PRODUCT.md")] | length) == 1' \
+        "$hygiene_tmp/case-policy-compat.json" >/dev/null
 }
 
 assert_repo_hygiene_checker

@@ -101,17 +101,13 @@ const SOL_LINE_NUM_RE = /\b[A-Za-z0-9_]+\.sol:\d+\b/;
 const defaultRoot = process.env.REPO_HYGIENE_DEFAULT_ROOT || root;
 
 function normalizeRepoRelativePolicyPath(value) {
-  if (typeof value !== 'string' || value.length === 0 || value.trim().length === 0) return null;
-  if (value !== value.trim()) return null;
-  if (value.includes('\0') || value.includes('\\')) return null;
-  if (path.posix.isAbsolute(value) || /^[A-Za-z]:/.test(value)) return null;
-  let normalized = value;
-  while (normalized.startsWith('./')) {
-    normalized = normalized.slice(2);
-  }
-  if (normalized.length === 0) return null;
-  const segments = normalized.split('/');
-  if (segments.some((segment) => segment === '' || segment === '.' || segment === '..')) return null;
+  if (typeof value !== 'string' || value.length === 0) return null;
+  if (value.includes('\0')) return null;
+  const slashed = value.replace(/\\/g, '/');
+  if (slashed.startsWith('/')) return null;
+  if (slashed.split('/').includes('..')) return null;
+  const normalized = path.posix.normalize(slashed).replace(/^\.\//, '');
+  if (normalized === '.' || normalized === '..' || normalized.startsWith('../')) return null;
   return normalized;
 }
 
@@ -221,19 +217,98 @@ function splitLines(text) {
   return lines;
 }
 
+function stripBlockquotePrefix(line) {
+  let rest = line;
+  let depth = 0;
+  while (true) {
+    const match = /^( {0,3}> ?)/.exec(rest);
+    if (!match) break;
+    depth += 1;
+    rest = rest.slice(match[0].length);
+  }
+  return { rest, depth };
+}
+
+function listMarkerInfo(line) {
+  const match = /^( *)([-+*]|\d{1,9}[.)])([ \t]+)(.*)$/.exec(line);
+  if (!match) return null;
+  const indent = match[1].length;
+  const marker = match[2];
+  const spaces = match[3].replace(/\t/g, '    ').length;
+  const contentIndent = indent + marker.length + Math.max(1, Math.min(spaces, 4));
+  return { indent, contentIndent, rest: match[4] };
+}
+
+function parseFenceWithBase(candidate, baseIndent) {
+  const leadingMatch = /^ */.exec(candidate);
+  const leading = leadingMatch ? leadingMatch[0].length : 0;
+  if (leading < baseIndent || leading - baseIndent > 3) return null;
+  const rest = candidate.slice(leading);
+  const match = /^(`{3,}|~{3,})(.*)$/.exec(rest);
+  if (!match) return null;
+  const fence = match[1];
+  const char = fence[0];
+  const info = match[2];
+  if (char === '`' && info.includes('`')) return null;
+  return { char, length: fence.length, baseIndent };
+}
+
+function analyzeFenceLine(line, currentStack) {
+  const quote = stripBlockquotePrefix(line);
+  const rest = quote.rest;
+  if (rest.trim() === '') {
+    return { listStack: currentStack, opener: null };
+  }
+  const stack = currentStack.slice();
+  const marker = listMarkerInfo(rest);
+  let candidate;
+  let baseIndent;
+  if (marker) {
+    while (stack.length > 0 && stack[stack.length - 1] > marker.indent) stack.pop();
+    stack.push(marker.contentIndent);
+    candidate = marker.rest;
+    baseIndent = 0;
+  } else {
+    const leading = /^ */.exec(rest)[0].length;
+    while (stack.length > 0 && leading < stack[stack.length - 1]) stack.pop();
+    candidate = rest;
+    baseIndent = stack.length > 0 ? stack[stack.length - 1] : 0;
+  }
+  const opener = parseFenceWithBase(candidate, baseIndent);
+  if (opener) {
+    return {
+      listStack: stack,
+      opener: { char: opener.char, length: opener.length, baseIndent, quoteDepth: quote.depth },
+    };
+  }
+  return { listStack: stack, opener: null };
+}
+
+function isFenceCloserFor(line, opener) {
+  const quote = stripBlockquotePrefix(line);
+  if (quote.depth !== opener.quoteDepth) return false;
+  const match = /^( *)(`+|~+)[ \t]*$/.exec(quote.rest);
+  if (!match) return false;
+  const leading = match[1].length;
+  if (leading > opener.baseIndent + 3) return false;
+  return match[2][0] === opener.char && match[2].length >= opener.length;
+}
+
 function* iterNonFencedLines(text) {
   const lines = splitLines(text);
   let i = 0;
+  let listStack = [];
   while (i < lines.length) {
-    const opener = parseFenceOpener(lines[i]);
-    if (!opener) {
+    const state = analyzeFenceLine(lines[i], listStack);
+    listStack = state.listStack;
+    if (!state.opener) {
       yield { line: i + 1, text: lines[i] };
       i += 1;
       continue;
     }
     let closeIndex = -1;
     for (let j = i + 1; j < lines.length; j += 1) {
-      if (isFenceCloser(lines[j], opener)) {
+      if (isFenceCloserFor(lines[j], state.opener)) {
         closeIndex = j;
         break;
       }
@@ -245,22 +320,6 @@ function* iterNonFencedLines(text) {
     }
     i = closeIndex + 1;
   }
-}
-
-function parseFenceOpener(line) {
-  const match = /^( {0,3})(`{3,}|~{3,})(.*)$/.exec(line);
-  if (!match) return null;
-  const fence = match[2];
-  const char = fence[0];
-  const info = match[3];
-  if (char === '`' && info.includes('`')) return null;
-  return { char, length: fence.length };
-}
-
-function isFenceCloser(line, opener) {
-  const match = /^( {0,3})(`+|~+)[ \t]*$/.exec(line);
-  if (!match) return false;
-  return match[2][0] === opener.char && match[2].length >= opener.length;
 }
 
 // Strip // and /* ... */ comments and string literal bodies while preserving
@@ -338,64 +397,63 @@ function lineNumberAt(text, index) {
   return line;
 }
 
-function stripSolidityCommentsKeepStrings(text) {
-  const normalized = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
-  const out = [];
-  const len = normalized.length;
-  let i = 0;
-  while (i < len) {
-    const ch = normalized[i];
-    const next = i + 1 < len ? normalized[i + 1] : '';
-    if (ch === '/' && next === '/') {
-      out.push('  ');
-      i += 2;
-      while (i < len && normalized[i] !== '\n') {
-        out.push(' ');
-        i += 1;
-      }
-      continue;
-    }
-    if (ch === '/' && next === '*') {
-      out.push('  ');
-      i += 2;
-      while (i < len) {
-        if (normalized[i] === '*' && i + 1 < len && normalized[i + 1] === '/') {
-          out.push('  ');
-          i += 2;
-          break;
-        }
-        out.push(normalized[i] === '\n' ? '\n' : ' ');
-        i += 1;
-      }
-      continue;
-    }
-    if (ch === '"' || ch === "'") {
-      const quote = ch;
-      out.push(ch);
-      i += 1;
-      while (i < len) {
-        const sc = normalized[i];
-        out.push(sc);
-        if (sc === '\\' && i + 1 < len) {
-          out.push(normalized[i + 1]);
-          i += 2;
-          continue;
-        }
-        i += 1;
-        if (sc === quote) break;
-      }
-      continue;
-    }
-    out.push(ch);
-    i += 1;
-  }
-  return out.join('');
-}
-
 function parseSolidityImports(text) {
+  const normalized = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+  const n = normalized.length;
   const symbols = new Map();
   const namespaces = new Map();
   const plain = [];
+  const isIdentStart = (ch) => /[A-Za-z_$]/.test(ch);
+  const isIdentPart = (ch) => /[A-Za-z0-9_$]/.test(ch);
+  const skipTrivia = (pos) => {
+    let p = pos;
+    while (p < n) {
+      const ch = normalized[p];
+      if (ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n') {
+        p += 1;
+        continue;
+      }
+      if (ch === '/' && normalized[p + 1] === '/') {
+        p += 2;
+        while (p < n && normalized[p] !== '\n') p += 1;
+        continue;
+      }
+      if (ch === '/' && normalized[p + 1] === '*') {
+        p += 2;
+        while (p < n && !(normalized[p] === '*' && normalized[p + 1] === '/')) p += 1;
+        if (p < n) p += 2;
+        continue;
+      }
+      break;
+    }
+    return p;
+  };
+  const readIdent = (pos) => {
+    const p = skipTrivia(pos);
+    if (p >= n || !isIdentStart(normalized[p])) return null;
+    let end = p + 1;
+    while (end < n && isIdentPart(normalized[end])) end += 1;
+    return { value: normalized.slice(p, end), pos: end };
+  };
+  const readString = (pos) => {
+    let p = skipTrivia(pos);
+    if (p >= n || (normalized[p] !== '"' && normalized[p] !== "'")) return null;
+    const quote = normalized[p];
+    p += 1;
+    let value = '';
+    while (p < n) {
+      const ch = normalized[p];
+      if (ch === '\\' && p + 1 < n) {
+        value += normalized[p + 1];
+        p += 2;
+        continue;
+      }
+      if (ch === quote) return { value, pos: p + 1 };
+      value += ch;
+      p += 1;
+    }
+    return null;
+  };
   const addSymbol = (localName, originalName, importPath) => {
     if (!symbols.has(localName)) symbols.set(localName, []);
     symbols.get(localName).push({ path: importPath, originalName });
@@ -404,35 +462,152 @@ function parseSolidityImports(text) {
     if (!namespaces.has(ns)) namespaces.set(ns, []);
     namespaces.get(ns).push(importPath);
   };
-  let match;
-  const symbolImportRe = /\bimport\s*\{([^}]*)\}\s*from\s*(['"])([^'"]*)\2/g;
-  while ((match = symbolImportRe.exec(text)) !== null) {
-    const importPath = match[3];
-    for (const part of match[1].split(',')) {
-      const spec = part.trim();
-      if (!spec) continue;
-      const specMatch = /^([A-Za-z_]\w*)(?:\s+as\s+([A-Za-z_]\w*))?$/.exec(spec);
-      if (!specMatch) continue;
-      addSymbol(specMatch[2] || specMatch[1], specMatch[1], importPath);
+  const skipStringLiteral = (pos) => {
+    const quote = normalized[pos];
+    let p = pos + 1;
+    while (p < n) {
+      if (normalized[p] === '\\' && p + 1 < n) {
+        p += 2;
+        continue;
+      }
+      if (normalized[p] === quote) return p + 1;
+      p += 1;
     }
-  }
-  const namespaceImportRe = /\bimport\s*\*\s*as\s+([A-Za-z_]\w*)\s+from\s*(['"])([^'"]*)\2/g;
-  while ((match = namespaceImportRe.exec(text)) !== null) {
-    addNamespace(match[1], match[3]);
-  }
-  const plainAsImportRe = /\bimport\s*(['"])([^'"]*)\1\s+as\s+([A-Za-z_]\w*)\s*;/g;
-  while ((match = plainAsImportRe.exec(text)) !== null) {
-    addNamespace(match[3], match[2]);
-  }
-  const plainImportRe = /\bimport\s*(['"])([^'"]*)\1\s*;/g;
-  while ((match = plainImportRe.exec(text)) !== null) {
-    plain.push(match[2]);
+    return p;
+  };
+  let i = 0;
+  while (i < n) {
+    const ch = normalized[i];
+    if (ch === '/' && normalized[i + 1] === '/') {
+      i += 2;
+      while (i < n && normalized[i] !== '\n') i += 1;
+      continue;
+    }
+    if (ch === '/' && normalized[i + 1] === '*') {
+      i += 2;
+      while (i < n && !(normalized[i] === '*' && normalized[i + 1] === '/')) i += 1;
+      if (i < n) i += 2;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      i = skipStringLiteral(i);
+      continue;
+    }
+    if (!isIdentStart(ch)) {
+      i += 1;
+      continue;
+    }
+    const ident = readIdent(i);
+    if (!ident) {
+      i += 1;
+      continue;
+    }
+    if (ident.value !== 'import') {
+      i = ident.pos;
+      continue;
+    }
+    let parsed = false;
+    const pos = skipTrivia(ident.pos);
+    if (normalized[pos] === '{') {
+      let p = pos + 1;
+      const entries = [];
+      let ok = true;
+      while (true) {
+        p = skipTrivia(p);
+        if (normalized[p] === '}') {
+          p += 1;
+          break;
+        }
+        const orig = readIdent(p);
+        if (!orig) {
+          ok = false;
+          break;
+        }
+        p = orig.pos;
+        let local = orig.value;
+        const maybeAs = readIdent(p);
+        if (maybeAs && maybeAs.value === 'as') {
+          const alias = readIdent(maybeAs.pos);
+          if (!alias) {
+            ok = false;
+            break;
+          }
+          local = alias.value;
+          p = alias.pos;
+        }
+        entries.push({ local, original: orig.value });
+        p = skipTrivia(p);
+        if (normalized[p] === ',') {
+          p += 1;
+          continue;
+        }
+        if (normalized[p] === '}') {
+          p += 1;
+          break;
+        }
+        ok = false;
+        break;
+      }
+      if (ok) {
+        const fromKw = readIdent(p);
+        if (fromKw && fromKw.value === 'from') {
+          const str = readString(fromKw.pos);
+          if (str) {
+            for (const entry of entries) {
+              addSymbol(entry.local, entry.original, str.value);
+            }
+            parsed = true;
+            let end = skipTrivia(str.pos);
+            if (normalized[end] === ';') end += 1;
+            i = end;
+          }
+        }
+      }
+    } else if (normalized[pos] === '*') {
+      const asKw = readIdent(pos + 1);
+      if (asKw && asKw.value === 'as') {
+        const ns = readIdent(asKw.pos);
+        const fromKw = ns ? readIdent(ns.pos) : null;
+        if (ns && fromKw && fromKw.value === 'from') {
+          const str = readString(fromKw.pos);
+          if (str) {
+            addNamespace(ns.value, str.value);
+            parsed = true;
+            let end = skipTrivia(str.pos);
+            if (normalized[end] === ';') end += 1;
+            i = end;
+          }
+        }
+      }
+    } else if (normalized[pos] === '"' || normalized[pos] === "'") {
+      const str = readString(pos);
+      if (str) {
+        let p = skipTrivia(str.pos);
+        const maybeAs = readIdent(p);
+        if (maybeAs && maybeAs.value === 'as') {
+          const ns = readIdent(maybeAs.pos);
+          if (ns) {
+            addNamespace(ns.value, str.value);
+            p = skipTrivia(ns.pos);
+            if (normalized[p] === ';') p += 1;
+            parsed = true;
+            i = p;
+          }
+        } else {
+          plain.push(str.value);
+          if (normalized[p] === ';') p += 1;
+          parsed = true;
+          i = p;
+        }
+      }
+    }
+    if (!parsed) i = ident.pos;
   }
   return { symbols, namespaces, plain };
 }
 
 function parseSolidityFile(text) {
-  const imports = parseSolidityImports(stripSolidityCommentsKeepStrings(text));
+  const imports = parseSolidityImports(text);
   const stripped = stripSolidityCommentsAndStrings(text);
   const contracts = [];
   const contractRe = /\b(?:(abstract)\s+)?contract\s+(\w+)\b([^{;]*)\{/g;
@@ -685,8 +860,51 @@ function dedupeContractRefs(refs) {
   return out;
 }
 
+function getImports(file) {
+  return fileImports.get(file) || { symbols: new Map(), namespaces: new Map(), plain: [] };
+}
+
+function exportCandidates(file, name, visited) {
+  const key = file + '::' + name;
+  if (visited.has(key)) return [];
+  visited.add(key);
+  const own = contractsByFile.get(file);
+  if (own && own.has(name)) {
+    return [{ file, name }];
+  }
+  const refs = [];
+  const imports = getImports(file);
+  for (const importPath of imports.plain) {
+    for (const importedFile of resolveImportFiles(file, importPath)) {
+      for (const ref of exportCandidates(importedFile, name, visited)) {
+        refs.push(ref);
+      }
+    }
+  }
+  return dedupeContractRefs(refs);
+}
+
+function globalUniqueCandidate(name) {
+  const globalFiles = [...(globalNameFiles.get(name) || new Set())];
+  const globalRefs = dedupeContractRefs(globalFiles.map((f) => ({ file: f, name })));
+  return globalRefs.length === 1 ? globalRefs : [];
+}
+
+function baseHeuristicNames(file, rawBase) {
+  const names = new Set();
+  names.add(rawBase.split('.').pop());
+  if (!rawBase.includes('.')) {
+    const imports = getImports(file);
+    for (const entry of imports.symbols.get(rawBase) || []) {
+      names.add(entry.originalName.split('.').pop());
+    }
+  }
+  return names;
+}
+
 function resolveBaseCandidates(file, rawBase) {
-  const imports = fileImports.get(file) || { symbols: new Map(), namespaces: new Map(), plain: [] };
+  const imports = getImports(file);
+  const fallbackNames = [];
   if (rawBase.includes('.')) {
     const parts = rawBase.split('.');
     const name = parts[parts.length - 1];
@@ -695,46 +913,47 @@ function resolveBaseCandidates(file, rawBase) {
     const refs = [];
     for (const importPath of paths) {
       for (const importedFile of resolveImportFiles(file, importPath)) {
-        if (contractsByFile.get(importedFile)?.has(name)) {
-          refs.push({ file: importedFile, name });
-        }
+        refs.push(...exportCandidates(importedFile, name, new Set()));
       }
     }
     const unique = dedupeContractRefs(refs);
-    return unique.length === 1 ? unique : [];
-  }
-  const localMap = contractsByFile.get(file);
-  if (localMap && localMap.has(rawBase)) {
-    return [{ file, name: rawBase }];
-  }
-  const symbolEntries = imports.symbols.get(rawBase) || [];
-  if (symbolEntries.length > 0) {
-    const refs = [];
-    for (const entry of symbolEntries) {
-      for (const importedFile of resolveImportFiles(file, entry.path)) {
-        if (contractsByFile.get(importedFile)?.has(entry.originalName)) {
-          refs.push({ file: importedFile, name: entry.originalName });
+    if (unique.length === 1) return unique;
+    if (unique.length > 1) return [];
+    fallbackNames.push(name);
+  } else {
+    const localMap = contractsByFile.get(file);
+    if (localMap && localMap.has(rawBase)) {
+      return [{ file, name: rawBase }];
+    }
+    const symbolEntries = imports.symbols.get(rawBase) || [];
+    if (symbolEntries.length > 0) {
+      const refs = [];
+      for (const entry of symbolEntries) {
+        fallbackNames.push(entry.originalName);
+        for (const importedFile of resolveImportFiles(file, entry.path)) {
+          refs.push(...exportCandidates(importedFile, entry.originalName, new Set()));
         }
       }
+      const unique = dedupeContractRefs(refs);
+      if (unique.length === 1) return unique;
+      if (unique.length > 1) return [];
     }
-    const unique = dedupeContractRefs(refs);
-    return unique.length === 1 ? unique : [];
-  }
-  const plainRefs = [];
-  for (const importPath of imports.plain) {
-    for (const importedFile of resolveImportFiles(file, importPath)) {
-      if (contractsByFile.get(importedFile)?.has(rawBase)) {
-        plainRefs.push({ file: importedFile, name: rawBase });
+    const plainRefs = [];
+    for (const importPath of imports.plain) {
+      for (const importedFile of resolveImportFiles(file, importPath)) {
+        plainRefs.push(...exportCandidates(importedFile, rawBase, new Set()));
       }
     }
+    const uniquePlain = dedupeContractRefs(plainRefs);
+    if (uniquePlain.length === 1) return uniquePlain;
+    if (uniquePlain.length > 1) return [];
+    fallbackNames.push(rawBase);
   }
-  if (imports.plain.length > 0) {
-    const unique = dedupeContractRefs(plainRefs);
-    return unique.length === 1 ? unique : [];
+  for (const name of fallbackNames) {
+    const candidate = globalUniqueCandidate(name);
+    if (candidate.length === 1) return candidate;
   }
-  const globalFiles = [...(globalNameFiles.get(rawBase) || new Set())];
-  const globalRefs = dedupeContractRefs(globalFiles.map((f) => ({ file: f, name: rawBase })));
-  return globalRefs.length === 1 ? globalRefs : [];
+  return [];
 }
 
 // Rule 5: transitive upgradeability across src/**/*.sol
@@ -753,8 +972,8 @@ while (changed) {
     if (upgradeableKeys.has(key)) continue;
     let isUpgradeable = false;
     for (const rawBase of contract.bases) {
-      const simpleBase = rawBase.split('.').pop();
-      if (isUpgradeableName(simpleBase)) {
+      const heuristicNames = baseHeuristicNames(contract.file, rawBase);
+      if ([...heuristicNames].some((name) => isUpgradeableName(name))) {
         isUpgradeable = true;
         break;
       }

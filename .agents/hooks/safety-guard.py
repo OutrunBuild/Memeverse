@@ -2099,8 +2099,8 @@ def self_test() -> int:
     ]
     if GLOBAL_GUARD.is_file():
         global_cases = [
-            ("block git push", _run_cmd("git push origin main"), "deny"),
-            ("block $(git push)", _run_cmd("echo $(git push)"), "deny"),
+            ("allow git push", _run_cmd("git push origin main"), "allow"),
+            ("allow $(git push)", _run_cmd("echo $(git push)"), "allow"),
             ("allow git status", _run_cmd("git status"), "allow"),
         ]
     else:

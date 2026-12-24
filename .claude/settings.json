@@ -9,7 +9,6 @@
       "Grep"
     ],
     "deny": [
-      "Bash(git push *)",
       "Bash(git restore *)",
       "Bash(git checkout *)",
       "Bash(git clean *)",

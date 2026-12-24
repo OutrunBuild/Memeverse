@@ -66,6 +66,7 @@ contract DynamicFeeStaticModeTest is Test {
         minRouter.prepareSwapFee(_adverseParams(TRADER));
         IDynamicFeeFacet.DynamicFeeState memory s = minRouter.readDynamicFeeState(POOL_ID);
         assertEq(s.volAnchorSqrtPriceX96, SQRT_PRICE_UP, "anchor must NOT refresh for static pool");
+        assertEq(s.volLastRefreshTs, 800, "refresh timestamp preserved");
         assertEq(s.weightedVolume0, 1e18, "volume preserved");
         assertEq(s.shortImpactPpm, 5000, "short impact preserved");
         assertEq(minRouter.readAddressBatchState(TRADER, POOL_ID).batchAccumPpm, 1000, "batch preserved");
@@ -101,6 +102,7 @@ contract DynamicFeeStaticModeTest is Test {
         IDynamicFeeFacet.DynamicFeeState memory s = minRouter.readDynamicFeeState(POOL_ID);
         assertEq(s.shortImpactPpm, 5000, "short preserved");
         assertEq(s.shortLastTs, block.timestamp - 100, "short ts preserved");
+        assertEq(s.volLastRefreshTs, 800, "refresh timestamp preserved");
         assertEq(s.weightedVolume0, 1e18, "volume preserved");
         IDynamicFeeFacet.AddressBatchState memory b = minRouter.readAddressBatchState(TRADER, POOL_ID);
         assertEq(b.batchAccumPpm, 1000, "batch accum preserved");
@@ -154,7 +156,8 @@ contract DynamicFeeStaticModeTest is Test {
             volDeviationAccumulator: 1000,
             volCarryAccumulator: 1000,
             shortImpactPpm: 5000,
-            shortLastTs: uint40(block.timestamp - 100)
+            shortLastTs: uint40(block.timestamp - 100),
+            volLastRefreshTs: 800
         });
     }
 

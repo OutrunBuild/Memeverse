@@ -155,7 +155,7 @@ interface IMemeverseYTFlashSwapRouter {
     /// @param sqrtPriceLimitX96 Price limit applied to the underlying PT/POL swap.
     /// @param recipient Recipient of the YT output; must not be zero or the router.
     /// @param deadline Latest valid execution timestamp (inclusive).
-    /// @param referrer Referrer forwarded to the hook as packed `hookData`, or `address(0)` for empty `hookData`.
+    /// @param referrer Referrer forwarded to the hook as version-1 `hookData` (`0x01 || referrer`), or `address(0)` for empty `hookData`.
     /// @return polInUsed Actual POL pulled from `msg.sender`.
     function swapPOLForExactYT(
         uint256 verseId,
@@ -174,7 +174,7 @@ interface IMemeverseYTFlashSwapRouter {
     /// @param sqrtPriceLimitX96 Price limit applied to the underlying PT/POL swap.
     /// @param recipient Recipient of the POL output; must not be zero or the router.
     /// @param deadline Latest valid execution timestamp (inclusive).
-    /// @param referrer Referrer forwarded to the hook as packed `hookData`, or `address(0)` for empty `hookData`.
+    /// @param referrer Referrer forwarded to the hook as version-1 `hookData` (`0x01 || referrer`), or `address(0)` for empty `hookData`.
     /// @return polOut Net POL amount sent to `recipient`.
     function swapExactYTForPOL(
         uint256 verseId,

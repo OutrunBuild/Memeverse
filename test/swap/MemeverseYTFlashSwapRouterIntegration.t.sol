@@ -35,7 +35,7 @@ import {ReferralRegistryMock} from "../mocks/referral/ReferralRegistryMock.sol";
 /// @title MemeverseYTFlashSwapRouterIntegrationTest
 /// @notice Real v4 PoolManager + real Memeverse hook + real POLSplitterUpgradeable integration coverage for the YT Flash Swap
 ///         Router (Plan Task 6). Proves the flash settlement leg is equivalent to an ordinary PT/POL swap on the same
-///         pool, that a packed referrer binds on the account's first swap while the PT/POL pool takes no
+///         pool, that a v1 referrer binds on the account's first swap while the PT/POL pool takes no
 ///         referral rebate, that the read-only Lens quote matches the
 ///         realized settlement, and that price bounds, Splitter Unlocked/settled state atomically roll back.
 /// @dev The fixture deploys the genuine v4-core PoolManager bytecode, a flag-address hook diamond proxy, and an
@@ -272,7 +272,7 @@ contract MemeverseYTFlashSwapRouterIntegrationTest is Test, HookStorageHelper {
         address ref
     ) internal returns (LegTrace memory trace) {
         SwapParams memory params = _underlyingSwapParams(versePool, action, y);
-        bytes memory hookData = ref == address(0) ? bytes("") : abi.encodePacked(ref);
+        bytes memory hookData = ref == address(0) ? bytes("") : abi.encodePacked(hex"01", ref);
         bytes memory cd = abi.encodeCall(OrdinarySwapSettler.swap, (versePool.key, params, address(account), hookData));
 
         vm.prank(address(account));
@@ -312,13 +312,13 @@ contract MemeverseYTFlashSwapRouterIntegrationTest is Test, HookStorageHelper {
     // Step 2: deterministic integration matrix
     // =====================================================================================
 
-    /// @notice A packed referrer binds the paying account on its first flash swap; the PT/POL pool itself is
+    /// @notice A v1 referrer binds the paying account on its first flash swap; the PT/POL pool itself is
     ///         not eligible for referral economics, so no rebate custody appears on buy or sell.
-    /// @dev Proves the real hook reads the referrer from the packed hookData bytes on the first swap alone:
+    /// @dev Proves the real hook reads the referrer from the v1 hookData bytes on the first swap alone:
     ///      the binding lands in the hook cache and the Registry records `onFirstSwap(account, referrer)`,
     ///      every later swap is still reported to the Registry (`onReferredSwap` with a PT/POL currency), and
     ///      a later different referrer attributes that one swap without changing the binding.
-    function test_RealV4_PackedReferrerBindsOnFirstSwapWithoutRebate() external {
+    function test_RealV4_V1ReferrerBindsOnFirstSwapWithoutRebate() external {
         ReferralRegistryMock registry = referralRegistryOf(address(hook));
         Currency ptCurrency = Currency.wrap(pt);
         Currency polCurrency = Currency.wrap(address(pol));
@@ -345,7 +345,7 @@ contract MemeverseYTFlashSwapRouterIntegrationTest is Test, HookStorageHelper {
         assertEq(registry.firstSwapCallCount(), 1, "one onFirstSwap call");
         ReferralRegistryMock.FirstSwapCall memory firstCall = registry.firstSwapCall(0);
         assertEq(firstCall.referee, address(account), "first swap reported for the session principal");
-        assertEq(firstCall.referrerHint, referrer, "hint decoded from the packed hookData");
+        assertEq(firstCall.referrerHint, referrer, "hint decoded from the v1 hookData");
 
         // The Registry returns no rebate for a PT/POL fee currency, so nothing is taken into custody.
         assertEq(registry.referredSwapCallCount(), 1, "ineligible pool is still reported once");

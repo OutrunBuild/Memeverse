@@ -364,12 +364,12 @@ canonical POL、PT、YT 均为 18-decimal ERC20，所有数值均使用 raw unit
 
 ```text
 referrer == address(0): hookData = bytes("")
-referrer != address(0): hookData = abi.encodePacked(referrer)
+referrer != address(0): hookData = abi.encodePacked(uint8(1), referrer)
 ```
 
-`referrer` 参数经 `MemeverseYTFlashSwapRouter.sol::_hookData` 打包进 `hookData` 前 20 字节。非零 referrer 的 packed `hookData` 必须只传给唯一的真实 PT/POL swap。不得使用 `abi.encode(referrer)`，也不得在 split 或 merge 阶段创建第二份 referral 数据。
+`referrer` 参数经 `MemeverseYTFlashSwapRouter.sol::_hookData` 编码为 v1 推荐信封（`0x01 || bytes20(referrer)`，21 字节；完整版本化 `hookData` 信封规则见 [referral/README.md §5.1](../referral/README.md)）。非零 referrer 的信封 `hookData` 必须只传给唯一的真实 PT/POL swap。不得使用 `abi.encode(referrer)`（首字节 `0x00` 会触发 `InvalidHookData()` 回滚），也不得在 split 或 merge 阶段创建第二份 referral 数据。
 
-**推荐（referral）**：PT/POL 池不参与推荐经济，不产生返佣/折扣、不计入活跃（PT/POL 不设活跃门槛 `A`，`A = 0` 的币种 Registry 返回 0）；`referrer`（`hookData` 前 20 字节）在调用者在该链的首次公开 swap 且尚未绑定时参与绑定，之后只作为那一笔的推荐人地址传给结算、不改绑定、不 revert——PT/POL 池 `A = 0`，带不带 referrer 都不产生返佣/折扣/活跃；首笔 PT/POL flash swap 照常写 `firstTradeAt`、可绑定并开启返佣与折扣两个期限。实现见 `SwapFacet.sol::_resolveFirstSwap` / `SwapFacet.sol::_settleReferralFee`。规则唯一 canonical 见 [referral/README.md §5、§8](../referral/README.md)。
+**推荐（referral）**：PT/POL 池不参与推荐经济，不产生返佣/折扣、不计入活跃（PT/POL 不设活跃门槛 `A`，`A = 0` 的币种 Registry 返回 0）；`referrer`（经 `SwapFacet.sol::_decodeReferrer` 解码的版本化 `hookData` v1 信封）在调用者在该链的首次公开 swap 且尚未绑定时参与绑定，之后只作为那一笔的推荐人地址传给结算、不改绑定、不 revert——PT/POL 池 `A = 0`，带不带 referrer 都不产生返佣/折扣/活跃；首笔 PT/POL flash swap 照常写 `firstTradeAt`、可绑定并开启返佣与折扣两个期限。实现见 `SwapFacet.sol::_resolveFirstSwap` / `SwapFacet.sol::_settleReferralFee`。规则唯一 canonical 见 [referral/README.md §5、§8](../referral/README.md)。
 
 Router 不复制 fee 数学，不在 Splitter 前后收取额外交易费，也不进行第二次「修正 swap」。这避免双重收费、双重动态状态更新和两个价格腿之间的额外价格风险。普通 swap 的 fee 完整规则以 [uniswap-v4.md §3.1–§3.2](uniswap-v4.md) 与 [swap-integration.md §2](swap-integration.md) 为准。
 
@@ -452,7 +452,7 @@ YTFlashSwapYTForPOL(
 8. 买入只拉取 `actualPOLIn`，绝不先拉取完整 `maxPOLIn`。
 9. 买入的 Splitter POL 临时 allowance 恰好为本次数量，成功后为零。
 10. 预存 dust 不能被消费；PT/POL/YT 成功后精确回到各自 baseline。
-11. 池费率与动态状态更新语义均与对应普通 swap 一致（静态费率模式池即零动态状态读写）且费率只收取一次；65/35 分配与 protocol fee 币腿亦与对应普通 swap 相同；非零 referrer 使用 `abi.encodePacked(referrer)`，`abi.encode(referrer)` 为反例；PT/POL 池不产生返佣/折扣、不计入活跃，`referrer` 仅在调用者首次公开 swap 时参与绑定。
+11. 池费率与动态状态更新语义均与对应普通 swap 一致（静态费率模式池即零动态状态读写）且费率只收取一次；65/35 分配与 protocol fee 币腿亦与对应普通 swap 相同；非零 referrer 使用 `abi.encodePacked(uint8(1), referrer)`（`abi.encode(referrer)` 首字节 `0x00` 回滚 `InvalidHookData()` 为反例）；PT/POL 池不产生返佣/折扣、不计入活跃，`referrer` 仅在调用者首次公开 swap 时参与绑定。
 12. capacity、`sqrtPriceLimitX96`、partial fill、恶意 callback、token/Splitter 重入和任一中途失败都保持原子性。
 13. gas benchmark 确认成功路径只有一次 PT/POL swap、一次 split 或 merge，且不含 Router 内的报价循环。
 

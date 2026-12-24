@@ -480,8 +480,9 @@ interface IMemeverseLauncher is IMemeverseOFTEnum, ICrossChainSendErrors {
     function setLiquidityImpl(address liquidityImpl) external;
 
     /// @notice Sets the fund metadata used for a verse uAsset token.
-    /// @dev `fundBasedAmount` controls launcher-side bootstrap pricing and may be bounded by the implementation.
-    /// @param uAsset The fundraising token address.
+    /// @dev Requires an 18-decimal ERC20 `uAsset`. `fundBasedAmount` controls launcher-side bootstrap pricing
+    ///      and may be bounded by the implementation.
+    /// @param uAsset The 18-decimal fundraising token address.
     /// @param minTotalFund The minimum total genesis fund required for the token, denominated in raw units.
     /// @param fundBasedAmount The memecoin amount minted per raw unit of the fundraising token.
     function setFundMetaData(address uAsset, uint256 minTotalFund, uint256 fundBasedAmount) external;
@@ -562,6 +563,7 @@ interface IMemeverseLauncher is IMemeverseOFTEnum, ICrossChainSendErrors {
 
     error FundBasedAmountTooHigh(uint256 fundBasedAmount, uint256 maxSupportedFundBasedAmount);
     error TotalGenesisFundsTooHigh(uint256 totalGenesisFunds, uint256 maxSupportedTotalGenesisFunds);
+    error InvalidUAssetDecimals(uint8 actual, uint8 expected);
 
     /// @dev Reverted when the derived yield-vault virtual buffer
     ///      `V = minTotalFund * fundBasedAmount * 7 / 1000` would round to zero; such a config makes

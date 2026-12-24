@@ -2,6 +2,7 @@
 pragma solidity ^0.8.35;
 
 import {Test} from "forge-std/Test.sol";
+import {MockERC20} from "solmate/test/utils/mocks/MockERC20.sol";
 import {Initializable} from "@openzeppelin/contracts-upgradeable/proxy/utils/Initializable.sol";
 import {ERC1967Proxy} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol";
 import {UUPSUpgradeable} from "@openzeppelin/contracts-upgradeable/proxy/utils/UUPSUpgradeable.sol";
@@ -57,6 +58,7 @@ contract MockPreorderSettlementRouterConfig {
 }
 
 contract MemeverseLauncherConfigTest is Test {
+    address internal uAsset;
     address internal constant OTHER = address(0xBEEF);
     uint256 internal constant MAX_SUPPORTED_FUND_BASED_AMOUNT = (1 << 64) - 1;
     MemeverseLauncherUpgradeable internal launcher;
@@ -119,6 +121,7 @@ contract MemeverseLauncherConfigTest is Test {
     /// @dev Deploys the launcher with dummy dependencies for the configuration tests.
     function setUp() external {
         launcher = _deployProxyLauncher(address(this));
+        uAsset = address(new MockERC20("Asset", "ASSET", 18));
     }
 
     function testProxyInitializeStoresOwnerAndConfiguration() external view {
@@ -513,28 +516,28 @@ contract MemeverseLauncherConfigTest is Test {
     /// @notice Test set fund meta data stores values and guards inputs.
     /// @dev Verifies the metadata setter stores limits and rejects invalid caps.
     function testSetFundMetaDataStoresValuesAndGuardsInputs() external {
-        launcher.setFundMetaData(address(0xBEEF), 1 ether, 2 ether);
-        (uint256 minTotalFund, uint256 fundBasedAmount) = launcher.fundMetaDatas(address(0xBEEF));
+        launcher.setFundMetaData(uAsset, 1 ether, 2 ether);
+        (uint256 minTotalFund, uint256 fundBasedAmount) = launcher.fundMetaDatas(uAsset);
         assertEq(minTotalFund, 1 ether);
         assertEq(fundBasedAmount, 2 ether);
 
         vm.expectRevert(IMemeverseLauncher.ZeroInput.selector);
-        launcher.setFundMetaData(address(0xBEEF), 0, 1);
+        launcher.setFundMetaData(uAsset, 0, 1);
 
         uint256 tooHigh = uint256(1 << 64);
         vm.expectRevert(
             abi.encodeWithSelector(IMemeverseLauncher.FundBasedAmountTooHigh.selector, tooHigh, uint256((1 << 64) - 1))
         );
-        launcher.setFundMetaData(address(0xBEEF), 1 ether, tooHigh);
+        launcher.setFundMetaData(uAsset, 1 ether, tooHigh);
     }
 
     /// @notice Test fund metadata allows large minTotalFund values while still capping fundBasedAmount.
     function testSetFundMetaData_AllowsMinTotalFundAboveFundBasedAmountCap() external {
         uint256 largeMinTotalFund = MAX_SUPPORTED_FUND_BASED_AMOUNT + 1;
 
-        launcher.setFundMetaData(address(0xBEEF), largeMinTotalFund, 1);
+        launcher.setFundMetaData(uAsset, largeMinTotalFund, 1);
 
-        (uint256 minTotalFund, uint256 fundBasedAmount) = launcher.fundMetaDatas(address(0xBEEF));
+        (uint256 minTotalFund, uint256 fundBasedAmount) = launcher.fundMetaDatas(uAsset);
         assertEq(minTotalFund, largeMinTotalFund);
         assertEq(fundBasedAmount, 1);
     }
@@ -545,13 +548,36 @@ contract MemeverseLauncherConfigTest is Test {
     function testSetFundMetaData_RevertsWhenVirtualAssetsRoundsToZero() external {
         // Just below boundary: 142 * 1 * 7 = 994, floor /1000 = 0 -> revert.
         vm.expectRevert(IMemeverseLauncher.VirtualAssetsTooLow.selector);
-        launcher.setFundMetaData(address(0xBEEF), 142, 1);
+        launcher.setFundMetaData(uAsset, 142, 1);
 
         // Just above boundary: 143 * 1 * 7 = 1001, floor /1000 = 1 > 0 -> stored.
-        launcher.setFundMetaData(address(0xBEEF), 143, 1);
-        (uint256 minTotalFund, uint256 fundBasedAmount) = launcher.fundMetaDatas(address(0xBEEF));
+        launcher.setFundMetaData(uAsset, 143, 1);
+        (uint256 minTotalFund, uint256 fundBasedAmount) = launcher.fundMetaDatas(uAsset);
         assertEq(minTotalFund, 143);
         assertEq(fundBasedAmount, 1);
+    }
+
+    /// @notice `setFundMetaData` must reject uAssets whose `decimals()` is not 18.
+    function testSetFundMetaData_RevertsWhenUAssetIsNot18Decimals() external {
+        uint8[3] memory precisions = [uint8(6), 8, 24];
+        for (uint256 i; i < precisions.length; ++i) {
+            MockERC20 token = new MockERC20("Asset", "ASSET", precisions[i]);
+            vm.expectRevert(abi.encodeWithSignature("InvalidUAssetDecimals(uint8,uint8)", precisions[i], uint8(18)));
+            launcher.setFundMetaData(address(token), 1_000e6, 1e12);
+        }
+    }
+
+    function testSetFundMetaData_RevertsWhenUAssetIsZeroOrCodeless() external {
+        vm.expectRevert(IMemeverseLauncher.ZeroInput.selector);
+        launcher.setFundMetaData(address(0), 143, 1);
+
+        // The high-level decimals() call reverts with empty data because the target has no code.
+        vm.expectRevert();
+        launcher.setFundMetaData(address(0xBEEF), 143, 1);
+
+        (uint256 storedMinTotalFund, uint256 storedFundBasedAmount) = launcher.fundMetaDatas(address(0xBEEF));
+        assertEq(storedMinTotalFund, 0, "no metadata stored for a codeless uAsset");
+        assertEq(storedFundBasedAmount, 0, "no metadata stored for a codeless uAsset");
     }
 
     /// @notice Test set executor reward rate stores value and rejects overflow.

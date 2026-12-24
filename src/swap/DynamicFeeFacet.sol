@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity ^0.8.35;
 
+import {SafeCast as OZSafeCast} from "@openzeppelin/contracts/utils/math/SafeCast.sol";
 import {FullMath} from "@uniswap/v4-core/src/libraries/FullMath.sol";
 import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
 import {PoolId} from "@uniswap/v4-core/src/types/PoolId.sol";
@@ -99,9 +100,10 @@ contract DynamicFeeFacet layout at erc7201("outrun.storage.MemeverseUniswapHook"
         int256 amount0 = params.delta.amount0();
         uint256 volume0 = amount0.abs();
         _updateVolatilityDeviationAccumulatorAfterSwap(state, params.postSqrtPriceX96);
-        if (volume0 == 0 || spotX18 == 0) return;
+        if (volume0 == 0 || spotX18 == 0 || pifPpm == 0) return;
 
         uint256 priceVolume = FullMath.mulDiv(volume0, spotX18, FeeMath.EWVWAP_PRECISION);
+        if (priceVolume == 0) return;
         // Cache the slot once for the zero-history check and the fusion formula
         // (no intervening write; avoids a second warm SLOAD on the history path).
         uint256 prevWeightedVolume0 = state.weightedVolume0;
@@ -112,11 +114,16 @@ contract DynamicFeeFacet layout at erc7201("outrun.storage.MemeverseUniswapHook"
             return;
         }
 
-        uint256 alphaR = FeeMath.PPM_BASE - DynamicFeeMath.FEE_ALPHA;
+        // Scale history decay linearly with price impact up to PIF_DECAY_REF_PPM so repeated sub-threshold
+        // dust swaps cannot wash out historical weighted volume without moving the pool price.
+        uint256 decayPpm = pifPpm >= DynamicFeeMath.PIF_DECAY_REF_PPM
+            ? DynamicFeeMath.FEE_ALPHA
+            : FullMath.mulDiv(pifPpm, DynamicFeeMath.FEE_ALPHA, DynamicFeeMath.PIF_DECAY_REF_PPM);
+        uint256 retainPpm = FeeMath.PPM_BASE - decayPpm;
         uint256 newWeightedVolume0 = FullMath.mulDiv(DynamicFeeMath.FEE_ALPHA, volume0, FeeMath.PPM_BASE)
-            + FullMath.mulDiv(alphaR, prevWeightedVolume0, FeeMath.PPM_BASE);
+            + FullMath.mulDiv(retainPpm, prevWeightedVolume0, FeeMath.PPM_BASE);
         uint256 newWeightedPriceVolume0 = FullMath.mulDiv(DynamicFeeMath.FEE_ALPHA, priceVolume, FeeMath.PPM_BASE)
-            + FullMath.mulDiv(alphaR, state.weightedPriceVolume0, FeeMath.PPM_BASE);
+            + FullMath.mulDiv(retainPpm, state.weightedPriceVolume0, FeeMath.PPM_BASE);
         state.weightedVolume0 = newWeightedVolume0;
         state.weightedPriceVolume0 = newWeightedPriceVolume0;
         if (newWeightedVolume0 > 0) {
@@ -151,11 +158,19 @@ contract DynamicFeeFacet layout at erc7201("outrun.storage.MemeverseUniswapHook"
             DynamicFeeState memory state = _memeverseUniswapHookStorage.dynamicFeeState[params.poolId];
             // Refresh volatility anchor/carry via the shared plan so preview matches execution exactly.
             if (state.volAnchorSqrtPriceX96 == 0) state.volAnchorSqrtPriceX96 = params.preSqrtPriceX96;
-            (bool shouldRefresh, uint24 refreshedCarry) =
-                DynamicFeeMath.volatilityRefreshPlan(state.volLastMoveTs, state.volDeviationAccumulator);
+            (bool shouldRefresh, uint24 refreshedCarry) = DynamicFeeMath.volatilityRefreshPlan(
+                state.volLastMoveTs, state.volLastRefreshTs, state.volDeviationAccumulator
+            );
             if (shouldRefresh) {
-                (state.volAnchorSqrtPriceX96, state.volCarryAccumulator, state.volDeviationAccumulator) =
-                    DynamicFeeMath.volatilityRefreshApply(params.preSqrtPriceX96, refreshedCarry);
+                (
+                    state.volAnchorSqrtPriceX96,
+                    state.volCarryAccumulator,
+                    state.volDeviationAccumulator,
+                    state.volLastRefreshTs
+                ) =
+                    DynamicFeeMath.volatilityRefreshApply(
+                        params.preSqrtPriceX96, refreshedCarry, OZSafeCast.toUint40(block.timestamp)
+                    );
             }
             _copySelectedFee(result, _selectDynamicFee(state, params));
         }

@@ -70,6 +70,8 @@ contract SwapFacet layout at erc7201("outrun.storage.MemeverseUniswapHook")
 
     // Reuse the existing transient fee word so afterSwap can recover the fee side without another storage lookup.
     uint256 internal constant SWAP_CONTEXT_PROTOCOL_FEE_ON_INPUT_FLAG = 1 << 255;
+    /// @dev Version tag for the versioned `hookData` referral envelope (`uint8(1) || bytes20(referrer) [|| trailing]`).
+    uint8 internal constant REFERRAL_HOOK_DATA_VERSION = 1;
 
     /// @custom:oz-upgrades-unsafe-allow constructor
     /// @param poolManager_ PoolManager shared with the hook (bound as immutable implementation bytecode state).
@@ -859,13 +861,25 @@ contract SwapFacet layout at erc7201("outrun.storage.MemeverseUniswapHook")
         return encodedFeeBps & SWAP_CONTEXT_PROTOCOL_FEE_ON_INPUT_FLAG != 0;
     }
 
-    /// @dev Referrer address is the first 20 bytes of `hookData`; an empty, short, or all-zero prefix means no
-    ///      referrer. It is decoded on every public swap: while the principal's cache is unresolved it is the
-    ///      address the first swap may bind (`_resolveFirstSwap`), and it is handed to every settlement
-    ///      (`_settleReferralFee`), where it attributes that one swap when valid.
+    /// @dev Decodes the versioned `hookData` referral envelope:
+    ///      - empty (`length == 0`): no referrer (`address(0)`);
+    ///      - leading byte `0x00`: reserved, reverts `InvalidHookData` (blocks left-padded `abi.encode(referrer)` mistakes);
+    ///      - leading byte `REFERRAL_HOOK_DATA_VERSION` (`0x01`): requires at least 21 bytes (else reverts `InvalidHookData`)
+    ///        and decodes `hookData[1:21]` as the referrer address (trailing bytes beyond byte 21 are ignored for extensibility);
+    ///      - any other leading byte (`>= 0x02`): treated as an unknown/non-referral payload and returns `address(0)`.
+    ///      Decoded on every public swap: while the principal's cache is unresolved it is the address the first swap may
+    ///      bind (`_resolveFirstSwap`), and it is handed to every settlement (`_settleReferralFee`), where it attributes
+    ///      that one swap when valid.
     function _decodeReferrer(bytes calldata hookData) internal pure returns (address referrer) {
-        if (hookData.length < 20) return address(0);
-        return address(bytes20(hookData[:20]));
+        uint256 len = hookData.length;
+        if (len == 0) return address(0);
+        uint8 version = uint8(hookData[0]);
+        if (version == 0) revert IMemeverseUniswapHook.InvalidHookData();
+        if (version == REFERRAL_HOOK_DATA_VERSION) {
+            if (len < 21) revert IMemeverseUniswapHook.InvalidHookData();
+            return address(bytes20(hookData[1:21]));
+        }
+        return address(0);
     }
 
     /// @dev Check the beforeSwap target before interpreting the pool deltas as a fill.

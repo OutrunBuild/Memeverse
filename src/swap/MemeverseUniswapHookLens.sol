@@ -193,7 +193,8 @@ contract MemeverseUniswapHookLens is IMemeverseUniswapHookLens {
             uint24 volDeviationAccumulator,
             uint24 volCarryAccumulator,
             uint24 shortImpactPpm,
-            uint40 shortLastTs
+            uint40 shortLastTs,
+            uint40 volLastRefreshTs
         )
     {
         // `dynamicFeeStateOf` reads the hook-owned per-pool state directly from the hook's ERC7201 storage.
@@ -207,7 +208,8 @@ contract MemeverseUniswapHookLens is IMemeverseUniswapHookLens {
             state.volDeviationAccumulator,
             state.volCarryAccumulator,
             state.shortImpactPpm,
-            state.shortLastTs
+            state.shortLastTs,
+            state.volLastRefreshTs
         );
     }
 

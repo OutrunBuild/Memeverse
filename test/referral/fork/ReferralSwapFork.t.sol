@@ -374,7 +374,7 @@ contract ReferralSwapForkTest is MemeverseSwapForkBase {
         // exact-in pays its specified input; exact-out is given exactly the quoted input as its ceiling.
         uint256 inputBudget =
             params.amountSpecified < 0 ? uint256(-params.amountSpecified) : quote.estimatedUserInputAmount;
-        _swapInSession(key, params, 0, inputBudget, abi.encodePacked(referrer));
+        _swapInSession(key, params, 0, inputBudget, abi.encodePacked(uint8(1), referrer));
 
         assertEq(
             before_.traderIn - tokenIn.balanceOf(address(this)), quote.estimatedUserInputAmount, "input paid as quoted"

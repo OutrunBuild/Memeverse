@@ -86,6 +86,7 @@ interface IMemeverseUniswapHookLens {
     /// @return volCarryAccumulator Carried-over accumulator after filter/decay handling.
     /// @return shortImpactPpm Short-term cumulative impact accumulator.
     /// @return shortLastTs Last timestamp for short-term impact decay.
+    /// @return volLastRefreshTs Last timestamp when volatility anchor/carry was refreshed.
     function poolDynamicFeeState(IMemeverseUniswapHook hook, PoolId poolId)
         external
         view
@@ -98,6 +99,7 @@ interface IMemeverseUniswapHookLens {
             uint24 volDeviationAccumulator,
             uint24 volCarryAccumulator,
             uint24 shortImpactPpm,
-            uint40 shortLastTs
+            uint40 shortLastTs,
+            uint40 volLastRefreshTs
         );
 }

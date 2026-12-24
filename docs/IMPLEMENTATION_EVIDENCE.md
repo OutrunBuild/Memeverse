@@ -11,8 +11,10 @@ Implementation Evidence is the reproducible as-built record — not normative tr
 
 ## Recorded environment constraints
 
-- Mainnet fork suites read the endpoint from foundry.toml (`eth_mainnet = "${ETHEREUM_MAINNET_RPC}"`) and skip unless `ETH_MAINNET_RPC` is non-empty (`test/swap/fork/MemeverseSwapForkBase.sol::_setUpBase`). A reproducible fork run sets both variables to the same archive endpoint. On 2026-12-19 a local run with both set to the public archive endpoint `https://gateway.tenderly.co/public/mainnet` passed: `test/referral/fork/ReferralSwapFork.t.sol` 9 passed / 0 failed, and the eight `test/swap/fork/*.t.sol` suites 36 passed / 0 failed.
-- The repository's gitignored .env `ETHEREUM_MAINNET_RPC` points at an Alchemy app whose ETH_MAINNET network is not enabled; that endpoint answers HTTP 403 and cannot serve a fork until the network is enabled or the endpoint is replaced.
+- Set `ETHEREUM_MAINNET_RPC` to an Ethereum archive endpoint. Both the `eth_mainnet` alias in `foundry.toml` and the skip check in `test/swap/fork/MemeverseSwapForkBase.sol::_setUpBase` use this variable. The suites skip when it is unset or empty.
+- On 2026-12-19 a local run using the public archive endpoint `https://gateway.tenderly.co/public/mainnet` passed all 9 tests in `test/referral/fork/ReferralSwapFork.t.sol` and all 36 tests across the eight `test/swap/fork/*.t.sol` suites. At the time, the endpoint and skip check required separate variables.
+- On 2026-12-24 the public archive endpoint `https://gateway.tenderly.co/public/mainnet` was supplied inline as `ETHEREUM_MAINNET_RPC=...` for a single test process only; the nine fork suites then ran 43 passed / 0 failed / 0 skipped (34 tests across the seven `test/swap/fork/MemeverseSwapFork*.t.sol` suites, 9 in `test/referral/fork/ReferralSwapFork.t.sol`). The repository `.env` was not modified.
+- The repository's configured `ETHEREUM_MAINNET_RPC` Alchemy endpoint currently answers HTTP 403 with `ETH_MAINNET is not enabled for this app`, so fork suites run against it fail at `createSelectFork` until that network is enabled or the variable points at a working archive endpoint.
 
 ## Related documents
 

@@ -72,11 +72,11 @@ flowchart TD
 
 ### 1.2 推荐返佣资金流（Referral）
 
-`MemeverseReferralRegistryUpgradeable`（下称 Registry）承载绑定、档位、返佣账本与领取，hook 只做结算、返佣 custody、`payRebate` 与本地 cache；每一笔公开 swap 都读 `hookData` 前 20 字节的推荐人地址——有效时这一笔的推荐人就是该地址，无效时是调用者在该链绑定里的推荐人——绑定只在该链首次公开 swap 写入一次，返佣与折扣只从协议费出。规则正文（这一笔的推荐人、四路径结算资金流、返佣账本与 custody/claim）唯一 canonical 见 [referral/README.md §5、§9、§10](../referral/README.md)，本节只给调用顺序，与其不一致时以该 canonical 为准。
+`MemeverseReferralRegistryUpgradeable`（下称 Registry）承载绑定、档位、返佣账本与领取，hook 只做结算、返佣 custody、`payRebate` 与本地 cache；每一笔公开 swap 都经 `SwapFacet.sol::_decodeReferrer` 解码版本化 `hookData` 推荐信封（v1 为 `0x01 || bytes20(referrer)`，见 [referral/README.md §5.1](../referral/README.md)）——有效时这一笔的推荐人就是该地址，无效时是调用者在该链绑定里的推荐人——绑定只在该链首次公开 swap 写入一次，返佣与折扣只从协议费出。规则正文（这一笔的推荐人、四路径结算资金流、返佣账本与 custody/claim）唯一 canonical 见 [referral/README.md §5、§9、§10](../referral/README.md)，本节只给调用顺序，与其不一致时以该 canonical 为准。
 
 调用顺序（只写顺序；参与条件、金额规则与各步前置条件均见上文所链 canonical）：
 
-- **首笔公开 swap**：hook 调 `Registry.onFirstSwap`（写 `firstTradeAt`；调用者尚未绑定时按 `hookData` 前 20 字节的有效地址绑定）→ 同一笔再按下一条的规则决定是否调 `Registry.onReferredSwap(principal, referrerHint, currency, P)` → 结算（国库 take、返佣 custody take）。
+- **首笔公开 swap**：hook 调 `Registry.onFirstSwap`（写 `firstTradeAt`；调用者尚未绑定时按 `hookData` 经 `SwapFacet.sol::_decodeReferrer` 解码出的有效地址绑定）→ 同一笔再按下一条的规则决定是否调 `Registry.onReferredSwap(principal, referrerHint, currency, P)` → 结算（国库 take、返佣 custody take）。
 - **后续 swap**（首笔在 `onFirstSwap` 之后走同一条规则）：这一笔有推荐人——cache 的 referrer 非零，或 cache 未绑定而这一笔 `hookData` 的地址有效——时调 `Registry.onReferredSwap(principal, referrerHint, currency, P)` → 结算（按这一笔的推荐人算，不写绑定）；cache 未绑定且地址无效时不调 `onReferredSwap`，协议费全额进国库。
 - **领取**：推荐人调 `Registry.claimRebate` → Registry 清零 pending → `hook.payRebate` 从 custody 转账。
 

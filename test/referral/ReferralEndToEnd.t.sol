@@ -401,7 +401,7 @@ abstract contract ReferralEndToEndFixture is Test, HookStorageHelper {
 
     /// @notice Binds `trader` to `referrer` the way a user does: by carrying the referrer on its first swap.
     function _bindByFirstSwap(ChainContext memory chain, AtomicSessionAccount trader, address referrer) internal {
-        _swapAndMeasure(chain, trader, _params(true, true, SWAP_AMOUNT), abi.encodePacked(referrer), referrer);
+        _swapAndMeasure(chain, trader, _params(true, true, SWAP_AMOUNT), abi.encodePacked(uint8(1), referrer), referrer);
         _assertBound(chain, address(trader), referrer, uint64(block.timestamp));
     }
 
@@ -658,7 +658,7 @@ abstract contract ReferralEndToEndFixture is Test, HookStorageHelper {
     ) internal returns (Outcome memory outcome) {
         PlainSwap memory plain = _plainSwap(chain, params, address(trader));
         IMemeverseUniswapHook.SwapQuote memory quote = _quote(chain, params, address(trader), hint);
-        outcome = _swapAndMeasure(chain, trader, params, abi.encodePacked(hint), referrer);
+        outcome = _swapAndMeasure(chain, trader, params, abi.encodePacked(uint8(1), hint), referrer);
         _assertSettledWith(chain, outcome, plain, referrer, params, quote);
     }
 
@@ -1158,7 +1158,8 @@ contract ReferralEndToEndTest is ReferralEndToEndFixture {
                 (address(trader), REFERRER, address(token0), plain.grossProtocolFee)
             )
         );
-        Outcome memory outcome = _swapAndMeasure(chainA, trader, params, abi.encodePacked(REFERRER), REFERRER, calls);
+        Outcome memory outcome =
+            _swapAndMeasure(chainA, trader, params, abi.encodePacked(uint8(1), REFERRER), REFERRER, calls);
 
         uint64 firstTradeAt = uint64(block.timestamp);
         _assertBound(chainA, address(trader), REFERRER, firstTradeAt);
@@ -1215,7 +1216,7 @@ contract ReferralEndToEndTest is ReferralEndToEndFixture {
             chainA,
             trader,
             params,
-            abi.encodePacked(REFERRER),
+            abi.encodePacked(uint8(1), REFERRER),
             REFERRER,
             _only(
                 _once(
@@ -1312,7 +1313,7 @@ contract ReferralEndToEndTest is ReferralEndToEndFixture {
             chainA,
             trader,
             hinted,
-            abi.encodePacked(OTHER_REFERRER),
+            abi.encodePacked(uint8(1), OTHER_REFERRER),
             OTHER_REFERRER,
             _only(
                 _once(
@@ -1387,7 +1388,7 @@ contract ReferralEndToEndTest is ReferralEndToEndFixture {
         Outcome memory outcome;
         for (uint256 i = 0; i < 15; i++) {
             AtomicSessionAccount referee = _newTrader();
-            outcome = _swapAndMeasure(chainA, referee, params, abi.encodePacked(REFERRER), REFERRER);
+            outcome = _swapAndMeasure(chainA, referee, params, abi.encodePacked(uint8(1), REFERRER), REFERRER);
             // A swap settles at the tier in force when it is accounted; its own activity moves later swaps only.
             _assertPaidWithin(outcome, TIER_1_REBATE_BPS, 0, 0);
             assertTrue(
@@ -1402,7 +1403,7 @@ contract ReferralEndToEndTest is ReferralEndToEndFixture {
         assertEq(raised, 1, "the crossing swap announced the new tier");
 
         AtomicSessionAccount late = _newTrader();
-        Outcome memory atTier2 = _swapAndMeasure(chainA, late, params, abi.encodePacked(REFERRER), REFERRER);
+        Outcome memory atTier2 = _swapAndMeasure(chainA, late, params, abi.encodePacked(uint8(1), REFERRER), REFERRER);
         _assertPaidWithin(atTier2, TIER_2_REBATE_BPS, TIER_2_DISCOUNT_BPS, 2);
 
         // A quiet epoch: the previous epoch's count keeps the tier. The small swap stays under the threshold.
@@ -1648,7 +1649,7 @@ contract ReferralEndToEndTest is ReferralEndToEndFixture {
             )
         );
         Outcome memory outcome =
-            _swapAndMeasure(ineligible, trader, params, abi.encodePacked(REFERRER), REFERRER, calls);
+            _swapAndMeasure(ineligible, trader, params, abi.encodePacked(uint8(1), REFERRER), REFERRER, calls);
 
         _assertUnreferredSettlement(ineligible, params, outcome, plain);
         _assertNoReferralEvents(outcome, ineligible);
@@ -1702,7 +1703,9 @@ contract ReferralEndToEndTest is ReferralEndToEndFixture {
         _assertBound(chainA, address(trader), REFERRER, firstTradeAt);
 
         // A first swap that binds the referrer: asked to start the trade clock first, then to account the swap.
-        _assertDiscountedExactOutSettlesItsQuote(chainA, _newTrader(), params, abi.encodePacked(REFERRER), true);
+        _assertDiscountedExactOutSettlesItsQuote(
+            chainA, _newTrader(), params, abi.encodePacked(uint8(1), REFERRER), true
+        );
     }
 
     /// @notice Checks one exact-output swap with the fee on the output and a discount due, as a later swap of a
@@ -1757,8 +1760,8 @@ contract ReferralEndToEndTest is ReferralEndToEndFixture {
         uint256 atStart = vm.snapshotState();
 
         // Down, then up: the price ends inside tick 0, above the edge the pool started on.
-        _swapAndMeasure(pool, _newTrader(), down, abi.encodePacked(REFERRER), REFERRER);
-        _swapAndMeasure(pool, _newTrader(), up, abi.encodePacked(OTHER_REFERRER), OTHER_REFERRER);
+        _swapAndMeasure(pool, _newTrader(), down, abi.encodePacked(uint8(1), REFERRER), REFERRER);
+        _swapAndMeasure(pool, _newTrader(), up, abi.encodePacked(uint8(1), OTHER_REFERRER), OTHER_REFERRER);
 
         // A first swap with no discount due, quoted on the entry that carries the referrer: zeroForOne, exact-in.
         AtomicSessionAccount trader = _newTrader();
@@ -1767,7 +1770,8 @@ contract ReferralEndToEndTest is ReferralEndToEndFixture {
         assertEq(firstQuote.referralDiscountAmount, 0, "no discount on this swap");
         assertEq(firstQuote.estimatedUserOutputAmount, firstPlain.userNetOutput, "the Lens quotes the bridge amount");
         assertEq(_coreStepCount(pool, down, _coreAmount(down, firstPlain, 0)), 2, "the core splits the swap at tick 0");
-        Outcome memory first = _swapAndMeasure(pool, trader, down, abi.encodePacked(THIRD_REFERRER), THIRD_REFERRER);
+        Outcome memory first =
+            _swapAndMeasure(pool, trader, down, abi.encodePacked(uint8(1), THIRD_REFERRER), THIRD_REFERRER);
 
         assertEq(
             firstQuote.estimatedUserOutputAmount, first.traderOutputReceived, "quoted output matches received output"
@@ -1789,7 +1793,7 @@ contract ReferralEndToEndTest is ReferralEndToEndFixture {
         // The address-free later swaps fall back to the binding, whose terms are `REFERRER`'s.
         AtomicSessionAccount bound = _newTrader();
         _configureFeeSide(pool, true, true);
-        _swapAndMeasure(pool, bound, down, abi.encodePacked(REFERRER), REFERRER);
+        _swapAndMeasure(pool, bound, down, abi.encodePacked(uint8(1), REFERRER), REFERRER);
         _swapAndMeasure(pool, bound, down, "", REFERRER);
         _configureFeeSide(pool, false, true);
         PlainSwap memory laterPlain = _plainSwap(pool, up, address(bound));
@@ -1814,8 +1818,8 @@ contract ReferralEndToEndTest is ReferralEndToEndFixture {
         // output and a discount due, which asks the core for the undiscounted target less the discount. The
         // price ends inside tick 0 again, so the reduced target crosses the edge at tick 0 downward.
         vm.revertToState(atStart);
-        _swapAndMeasure(pool, _newTrader(), down, abi.encodePacked(REFERRER), REFERRER);
-        _swapAndMeasure(pool, _newTrader(), up, abi.encodePacked(OTHER_REFERRER), OTHER_REFERRER);
+        _swapAndMeasure(pool, _newTrader(), down, abi.encodePacked(uint8(1), REFERRER), REFERRER);
+        _swapAndMeasure(pool, _newTrader(), up, abi.encodePacked(uint8(1), OTHER_REFERRER), OTHER_REFERRER);
         // The referee is bound on the chain's other pool, so this is a later swap, quoted without a referrer.
         AtomicSessionAccount discounted = _newTrader();
         _bindByFirstSwap(chainA, discounted, REFERRER);

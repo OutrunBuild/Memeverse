@@ -1468,7 +1468,7 @@ contract MemeverseUniswapHookLiquidityTest is Test, HookStorageHelper {
         s.treasury0 = token0.balanceOf(hook.treasury());
         s.treasury1 = token1.balanceOf(hook.treasury());
         (, s.fee0PerShare, s.fee1PerShare) = hook.poolInfo(poolId);
-        (s.wv0,, s.ewVWAP, s.volAnchor,, s.volDev,, s.shortImpact,) =
+        (s.wv0,, s.ewVWAP, s.volAnchor,, s.volDev,, s.shortImpact,,) =
             lens.poolDynamicFeeState(IMemeverseUniswapHook(address(hook)), poolId);
     }
 
@@ -1480,7 +1480,7 @@ contract MemeverseUniswapHookLiquidityTest is Test, HookStorageHelper {
         (, uint256 fee0, uint256 fee1) = hook.poolInfo(poolId);
         assertEq(fee0, s.fee0PerShare, "fee0 per share unchanged");
         assertEq(fee1, s.fee1PerShare, "fee1 per share unchanged");
-        (uint256 wv0,, uint256 ewvwap, uint160 volAnchor,, uint24 volDev,, uint24 shortImpact,) =
+        (uint256 wv0,, uint256 ewvwap, uint160 volAnchor,, uint24 volDev,, uint24 shortImpact,,) =
             lens.poolDynamicFeeState(IMemeverseUniswapHook(address(hook)), poolId);
         assertEq(wv0, s.wv0, "ewvwap weightedVolume0 unchanged");
         assertEq(ewvwap, s.ewVWAP, "ewvwap unchanged");

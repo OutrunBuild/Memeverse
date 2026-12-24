@@ -225,9 +225,8 @@ contract MemeverseSwapForkTest is MemeverseSwapForkBase {
         ReferralRegistryMock registry = referralRegistryOf(address(_hook()));
         uint256 treasury0Before = token0.balanceOf(treasury);
 
-        // Referrer is the first 20 bytes of hookData (`_decodeReferrer`). `abi.encodePacked` keeps the
-        // address in the low 20 bytes; `abi.encode` would left-pad to address(0).
-        _swapInSession(key, params, 0, 10 ether, abi.encodePacked(referrer));
+        // The v1 envelope carries the referrer immediately after the version byte.
+        _swapInSession(key, params, 0, 10 ether, abi.encodePacked(hex"01", referrer));
 
         // First public swap of this principal: the referrer hint bound and the trade clock started.
         (address boundReferrer, uint64 firstTradeAt, bool resolved) = _hook().referralCacheOf(address(this));

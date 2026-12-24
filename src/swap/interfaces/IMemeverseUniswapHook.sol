@@ -533,6 +533,10 @@ interface IMemeverseUniswapHook is IImmutableState {
     ///         registered as a protocol-fee currency. The whole swap rolls back.
     error ReferralCurrencyNotSupported(address currency);
 
+    /// @notice Reverts when non-empty swap `hookData` uses reserved version byte `0x00` (such as a 32-byte
+    ///         ABI-encoded address) or a truncated version-1 referral payload (fewer than 21 bytes).
+    error InvalidHookData();
+
     /// @notice Reverts when a facet's immutable PoolManager differs from this hook's.
     /// @dev Operational guardrail, not a security boundary: a facet bound to a different PoolManager would
     ///      settle/take against the wrong manager under delegatecall.

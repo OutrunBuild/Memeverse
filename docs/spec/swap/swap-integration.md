@@ -136,7 +136,7 @@ function swap(
   - exact-input 时可传 `0`
   - exact-output 时必须传
   - 输入预拉-退款语义：Router 在进入任何池交互之前先从 caller 全额预拉输入币（`MemeverseSwapRouter.sol::_pullCurrency`，`transferFrom`），swap 结算后按实际输入把未用差额退还 caller（`MemeverseSwapRouter.sol::_refundUnusedInput`）。预拉口径 exact-output 为 `amountInMaximum`、exact-input 为 `|amountSpecified|`；exact-input 被价格上限提前截断致实际输入小于预拉时同样退差额。因此 ERC20 allowance 与 Permit2 拉资额度必须按预拉口径准备，而不是按报价实际输入定额授权——按 `quoteSwap` 估得的输入定额授权、而 `amountInMaximum` 高于该估值（正常滑点余量配置）时，exact-output 预拉 `amountInMaximum` 的 `transferFrom` 会因 allowance 不足确定性失败
-- `hookData`：公开 Router 只把前 20 字节解释为推荐人（referrer）数据；普通集成路径可传空。caller 带推荐人时必须用 `abi.encodePacked(referrer)` 把 referrer 地址 packed 放入前 20 字节（`abi.encode` 会左 padding 导致 `SwapFacet::_decodeReferrer` 误读，禁止使用）；长度 < 20 字节或前 20 字节为全零视为无推荐人。每一笔公开 swap 都读这个地址：有效（非 0 且不等于 session principal）时这一笔的推荐人就是该地址，返佣、折扣与活跃都按它算；无效时这一笔的推荐人是调用者在该链绑定里的推荐人。地址只在调用者在该链的首次公开 swap 且尚未绑定时写入绑定，之后传地址只管这一笔、不改绑定、不 revert（规则唯一 canonical 见 [referral/README.md §5](../referral/README.md)）。preorder settlement 使用 `Launcher -> Hook.executePreorderSettlement(...) -> SettlementFacet` 的 typed Router 路径，不经过公开 swap `hookData`，也不写 `firstTradeAt`、不参与返佣与折扣。
+- `hookData`：采用版本化可扩展信封由 `SwapFacet.sol::_decodeReferrer` 解码——无推荐人传空 `bytes("")`，携带推荐人须用 `abi.encodePacked(uint8(1), referrer)`（长度 `>= 21`，尾随字节保留忽略；禁止使用 `abi.encode(referrer)`，首字节 `0x00` 或 `0x01` 且不足 21 字节将回滚 `InvalidHookData()`，其它非零非 `0x01` 首字节视为非推荐载荷返回 `address(0)`），完整规则与按笔归因/首笔绑定语义见 [referral/README.md §5](../referral/README.md)。preorder settlement 使用 `Launcher -> Hook.executePreorderSettlement(...) -> SettlementFacet` 的 typed Router 路径，不经过公开 swap `hookData`，也不写 `firstTradeAt`、不参与返佣与折扣。
 
 返回值含义：
 

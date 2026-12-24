@@ -103,7 +103,7 @@ totalLeveragedInterest >= minTotalFund
 杠杆侧成功门槛比较的是 `totalLeveragedInterest`，不是 `totalLeveragedDebt`。
 这只是 `Genesis -> Locked` 的 launch gate；成功后的部署、容量和分账资金口径使用 `totalGenesisFunds = totalNormalFunds + totalLeveragedDebt`。
 
-`minTotalFund` 按该 verse 的 `uAsset` 精度解释：
+`minTotalFund` 按该 verse 的 18-decimal `uAsset` raw-unit 解释（Launcher 在 `MemeverseLauncherUpgradeable.sol::setFundMetaData` 处（所有 `uAsset` 的必经配置入口）强制 `uAsset.decimals() == 18`，见 [config-matrix.md §2](../verse/config-matrix.md)）：
 
 - 普通侧比较 `uAsset` 本金总额
 - 杠杆侧比较已支付 `uAsset` 利息总额
@@ -204,7 +204,7 @@ event LeveragedGenesis(uint256 indexed verseId, address indexed payer, address i
 
 `leveragedGenesisWithCredit(verseId, creditAmount, user)`：冷启动期允许用 GenesisCredit（与该 verse `uAsset` raw-unit 1:1 对应的 ERC20/OFT）抵扣杠杆利息，等价于"免费借贷参与创世"。`msg.sender` 是 payer（资金来源），头寸记在 `user` 名下（可异于 payer，与 `leveragedGenesis` 同口径）。
 
-GenesisCredit 当前固定 18 decimals，因此 credit path 只支持 `uAsset.decimals() == 18` 的 verse。`GenesisCreditRegistry.deployCredit` 必须拒绝非 18-dec `uAsset`（revert `InvalidUAssetDecimals`），`POLendUpgradeable.leveragedGenesisWithCredit` 在该 verse 首次解析 credit token 的流程内（经 `creditOf(uAsset)` 取得地址后、写入 `market.creditToken` 缓存前）校验 `uAsset` 与 GenesisCredit 均为 18 decimals；不满足时 revert `CreditDecimalsMismatch`。非 18-dec `uAsset` 仍可走普通 `genesis` 与真付 `uAsset` 的 `leveragedGenesis`，但不得启用 GenesisCredit credit path。
+Launcher 在 `MemeverseLauncherUpgradeable.sol::setFundMetaData` 处（所有 `uAsset` 的必经配置入口）强制 `uAsset.decimals() == 18`（revert `InvalidUAssetDecimals`，见 [config-matrix.md §2](../verse/config-matrix.md)），与固定 18 decimals 的 GenesisCredit 同标度。作为纵深防御，`GenesisCreditRegistry.sol::deployCredit` 继续拒绝 decimals 不等于 18 的 `uAsset`（revert `InvalidUAssetDecimals`），`POLendUpgradeable.sol::leveragedGenesisWithCredit` 在该 verse 首次解析 credit token 的流程内（经 `creditOf(uAsset)` 取得地址后、写入 `market.creditToken` 缓存前）继续校验 `uAsset` 与 GenesisCredit 均为 18 decimals（不满足时 revert `CreditDecimalsMismatch`）。
 
 - 只允许 Launcher 已注册的 verse
 - 只允许 Launcher verse 处于 `Genesis`

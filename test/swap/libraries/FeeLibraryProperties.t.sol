@@ -39,6 +39,7 @@ contract FeeLibraryProperties is Test {
         s.volCarryAccumulator = uint24(bound(seed >> 152, 0, type(uint24).max));
         s.shortImpactPpm = uint24(bound(seed >> 176, 0, type(uint24).max));
         s.shortLastTs = uint40(bound(seed >> 200, 0, block.timestamp + 1));
+        s.volLastRefreshTs = uint40(bound(seed >> 224, 0, block.timestamp + 1));
     }
 
     function _batchState(uint256 seed) internal view returns (IDynamicFeeFacet.AddressBatchState memory b) {

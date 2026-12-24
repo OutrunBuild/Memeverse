@@ -28,6 +28,7 @@ interface IDynamicFeeFacet {
         uint24 volCarryAccumulator;
         uint24 shortImpactPpm;
         uint40 shortLastTs;
+        uint40 volLastRefreshTs;
     }
 
     /// @notice Per-trader, per-pool short batch state.

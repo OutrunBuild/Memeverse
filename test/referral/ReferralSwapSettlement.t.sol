@@ -5,6 +5,7 @@ import {Vm} from "forge-std/Vm.sol";
 import {MockERC20} from "solmate/test/utils/mocks/MockERC20.sol";
 
 import {IPoolManager, SwapParams} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
+import {Hooks} from "@uniswap/v4-core/src/libraries/Hooks.sol";
 import {IHooks} from "@uniswap/v4-core/src/interfaces/IHooks.sol";
 import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
 import {FullMath} from "@uniswap/v4-core/src/libraries/FullMath.sol";
@@ -206,7 +207,7 @@ contract ReferralSwapSettlementTest is ReferralSwapTestBase {
         uint256 grossProtocolFee = _quoteProtocolFee(params);
         uint256 expectedRebate = _expectedRebate(grossProtocolFee);
 
-        Outcome memory outcome = _swapAndMeasure(params, abi.encodePacked(REFERRER));
+        Outcome memory outcome = _swapAndMeasure(params, abi.encodePacked(uint8(1), REFERRER));
 
         assertEq(outcome.firstSwapCalls, 1, "onFirstSwap called once");
         assertEq(outcome.referredCalls, 1, "onReferredSwap called once");
@@ -274,7 +275,7 @@ contract ReferralSwapSettlementTest is ReferralSwapTestBase {
         SwapParams memory params = _params(true, 1 ether);
         (uint256 grossProtocolFee, uint256 quotedRebate, uint256 quotedDiscount) = _quotedPAndSplit(params);
 
-        Outcome memory outcome = _swapAndMeasure(params, abi.encodePacked(OTHER_REFERRER));
+        Outcome memory outcome = _swapAndMeasure(params, abi.encodePacked(uint8(1), OTHER_REFERRER));
 
         assertEq(outcome.firstSwapCalls, 1, "onFirstSwap asked exactly once");
         ReferralRegistryMock.FirstSwapCall memory firstSwap = registry.firstSwapCall(0);
@@ -340,7 +341,7 @@ contract ReferralSwapSettlementTest is ReferralSwapTestBase {
 
         // The second swap carries a valid address: this one swap is attributed to it.
         uint256 secondProtocolFee = _quoteProtocolFee(params);
-        Outcome memory second = _swapAndMeasure(params, abi.encodePacked(OTHER_REFERRER));
+        Outcome memory second = _swapAndMeasure(params, abi.encodePacked(uint8(1), OTHER_REFERRER));
         assertEq(second.firstSwapCalls, 1, "onFirstSwap is not repeated");
         assertEq(second.referredCalls, 1, "the address-carrying swap is reported once");
         ReferralRegistryMock.ReferredSwapCall memory reported = registry.lastReferredSwapCall();
@@ -366,8 +367,91 @@ contract ReferralSwapSettlementTest is ReferralSwapTestBase {
     // Swap referrer: the swap's own address, otherwise the binding
     // -----------------------------------------------------------------
 
+    /// @notice Resolved swaps that settle in afterSwap revert atomically on malformed referral data.
+    function test_HookData_ResolvedAfterSwapRejectsMalformedDataAndRollsBack() public {
+        bytes memory expectedRevert = abi.encodeWithSelector(
+            CustomRevert.WrappedError.selector,
+            address(hook),
+            IHooks.afterSwap.selector,
+            abi.encodeWithSelector(IMemeverseUniswapHook.InvalidHookData.selector),
+            abi.encodePacked(Hooks.HookCallFailed.selector)
+        );
+        for (uint256 i; i < 2; ++i) {
+            uint256 snapshot = vm.snapshotState();
+            bool exactIn = i == 0;
+            _configureFeeLeg(!exactIn);
+            _bindViaFirstSwap();
+            SwapParams memory params = _params(exactIn, _pathAmount(exactIn));
+            StateSnapshot memory before = _readStateSnapshot();
+            assertTrue(before.cacheResolved);
+            vm.expectRevert(expectedRevert);
+            this.swapAndBubble(params, abi.encode(OTHER_REFERRER));
+            _assertStateUnchanged(before, _readStateSnapshot());
+            vm.expectRevert(expectedRevert);
+            this.swapAndBubble(params, hex"01");
+            _assertStateUnchanged(before, _readStateSnapshot());
+            assertEq(registry.firstSwapCallCount(), 1);
+            vm.revertToState(snapshot);
+        }
+    }
+
+    /// @notice A resolved principal's swap accepts a version-1 hook-data envelope that carries trailing
+    ///         extension bytes, in both referral settlement phases: the extra bytes are ignored and the
+    ///         carried address still attributes that one swap.
+    /// @dev One exact-input swap per phase on the same bound principal. The fee leg picks the phase: with the
+    ///      fee on the input, `beforeSwap` is the callback that first knows the protocol fee; with the fee on
+    ///      the output it is `afterSwap`. Each iteration starts from the same snapshot of the bound fixture,
+    ///      so both phases see identical state.
+    function test_HookData_ResolvedSwapAcceptsTrailingBytesInBothSettlementPhases() public {
+        registry.setRegistrySurfacesMirrored(true);
+        // Version 1, a 20-byte address, then four bytes of extension data past the decoded envelope.
+        bytes memory payload = abi.encodePacked(uint8(1), OTHER_REFERRER, hex"deadbeef");
+        assertEq(payload.length, 25, "version-1 envelope plus four trailing bytes");
+
+        for (uint256 i; i < 2; ++i) {
+            uint256 snapshot = vm.snapshotState();
+            bool feeOnInput = i == 0;
+            _configureFeeLeg(feeOnInput);
+            _bindViaFirstSwap();
+            uint64 tradeClock = uint64(registry.firstSwapCall(0).firstTradeAt);
+            registry.setSplitBps(REBATE_BPS, DISCOUNT_BPS);
+            _leaveTheAddressBatchWindow();
+            // The one registered leg is where the protocol fee lands: the input leg, or the output leg.
+            address feeCurrency = Currency.unwrap(feeOnInput ? key.currency0 : key.currency1);
+            uint256 hintPendingBefore = registry.pendingRebate(OTHER_REFERRER, feeCurrency);
+            uint256 boundPendingBefore = registry.pendingRebate(REFERRER, feeCurrency);
+
+            SwapParams memory params = _params(true, 1 ether);
+            (uint256 grossProtocolFee, uint256 quotedRebate, uint256 quotedDiscount) = _quotedPAndSplit(params);
+
+            Outcome memory outcome = _swapAndMeasure(params, payload);
+
+            assertEq(outcome.referredCalls, 2, "the binding swap plus this one, no further call");
+            assertEq(
+                registry.lastReferredSwapCall().referrerHint,
+                OTHER_REFERRER,
+                "the address decodes from the envelope, the trailing bytes are ignored"
+            );
+            assertEq(
+                registry.pendingRebate(OTHER_REFERRER, feeCurrency),
+                hintPendingBefore + quotedRebate,
+                "the rebate accrues to the swap's address"
+            );
+            assertEq(
+                registry.pendingRebate(REFERRER, feeCurrency),
+                boundPendingBefore,
+                "the bound referrer's ledger is untouched"
+            );
+            assertEq(outcome.treasuryDelta, grossProtocolFee - quotedRebate - quotedDiscount, "treasury share");
+            assertEq(registry.referrerOf(address(this)), REFERRER, "binding still names the bound referrer");
+            _assertCache(address(this), REFERRER, tradeClock, true);
+
+            vm.revertToState(snapshot);
+        }
+    }
+
     /// @notice A bound principal whose swap carries no address, a zero address, its own address, or hook data
-    ///         shorter than 20 bytes is reported once with no address; the Registry then settles under the
+    ///         with an unknown version is reported once with no address; the Registry then settles under the
     ///         binding, and no form reverts.
     function test_BoundPrincipalWithoutAValidAddressSettlesUnderItsBinding() public {
         _configureFeeLeg(true);
@@ -380,8 +464,8 @@ contract ReferralSwapSettlementTest is ReferralSwapTestBase {
 
         bytes[4] memory hookDataOptions = [
             bytes(""),
-            abi.encodePacked(address(0)),
-            abi.encodePacked(address(this)),
+            abi.encodePacked(uint8(1), address(0)),
+            abi.encodePacked(uint8(1), address(this)),
             hex"112233445566778899aabbccddeeff"
         ];
         for (uint256 i = 0; i < hookDataOptions.length; i++) {
@@ -426,7 +510,7 @@ contract ReferralSwapSettlementTest is ReferralSwapTestBase {
         SwapParams memory params = _params(true, 1 ether);
         (uint256 grossProtocolFee, uint256 quotedRebate, uint256 quotedDiscount) = _quotedPAndSplit(params);
 
-        Outcome memory outcome = _swapAndMeasure(params, abi.encodePacked(OTHER_REFERRER));
+        Outcome memory outcome = _swapAndMeasure(params, abi.encodePacked(uint8(1), OTHER_REFERRER));
 
         assertEq(outcome.referredCalls, 2, "the swap is reported once");
         assertEq(registry.lastReferredSwapCall().referrerHint, OTHER_REFERRER, "the swap's own address is forwarded");
@@ -464,7 +548,7 @@ contract ReferralSwapSettlementTest is ReferralSwapTestBase {
         (, uint256 quotedRebate, uint256 quotedDiscount) = _quotedPAndSplit(params);
 
         vm.recordLogs();
-        _swap(params, abi.encodePacked(OTHER_REFERRER));
+        _swap(params, abi.encodePacked(uint8(1), OTHER_REFERRER));
         Vm.Log[] memory logs = vm.getRecordedLogs();
 
         bytes32 refereeTopic = bytes32(uint256(uint160(address(this))));
@@ -504,7 +588,10 @@ contract ReferralSwapSettlementTest is ReferralSwapTestBase {
         IMemeverseReferralRegistry.Binding memory before = registry.bindingOf(address(this));
 
         bytes[4] memory hookDataOptions = [
-            bytes(""), abi.encodePacked(address(0)), abi.encodePacked(OTHER_REFERRER), abi.encodePacked(address(this))
+            bytes(""),
+            abi.encodePacked(uint8(1), address(0)),
+            abi.encodePacked(uint8(1), OTHER_REFERRER),
+            abi.encodePacked(uint8(1), address(this))
         ];
         for (uint256 i = 0; i < hookDataOptions.length; i++) {
             _swap(_params(true, 1 ether), hookDataOptions[i]);
@@ -535,8 +622,8 @@ contract ReferralSwapSettlementTest is ReferralSwapTestBase {
 
         bytes[4] memory hookDataOptions = [
             bytes(""),
-            abi.encodePacked(address(0)),
-            abi.encodePacked(address(this)),
+            abi.encodePacked(uint8(1), address(0)),
+            abi.encodePacked(uint8(1), address(this)),
             hex"112233445566778899aabbccddeeff"
         ];
         for (uint256 i = 0; i < hookDataOptions.length; i++) {
@@ -570,7 +657,7 @@ contract ReferralSwapSettlementTest is ReferralSwapTestBase {
         uint256 grossProtocolFee = quote.estimatedProtocolFeeAmount + quote.referralDiscountAmount;
         uint256 quotedRebate = quote.referralRebateAmount;
         uint256 quotedDiscount = quote.referralDiscountAmount;
-        Outcome memory outcome = _swapAndMeasure(params, abi.encodePacked(OTHER_REFERRER));
+        Outcome memory outcome = _swapAndMeasure(params, abi.encodePacked(uint8(1), OTHER_REFERRER));
         assertEq(outcome.referredCalls, 1, "the address-carrying swap is reported once");
         ReferralRegistryMock.ReferredSwapCall memory reported = registry.lastReferredSwapCall();
         assertEq(reported.referee, address(this), "reported for the principal");
@@ -596,14 +683,17 @@ contract ReferralSwapSettlementTest is ReferralSwapTestBase {
         _configureFeeLeg(true);
         registry.setSplitBps(REBATE_BPS, DISCOUNT_BPS);
 
-        Outcome memory first = _swapAndMeasure(_params(true, 1 ether), abi.encodePacked(REFERRER));
+        Outcome memory first = _swapAndMeasure(_params(true, 1 ether), abi.encodePacked(uint8(1), REFERRER));
         assertEq(first.firstSwapCalls, 1, "onFirstSwap asked by the first swap");
         uint64 firstTradeAt = uint64(block.timestamp);
         _assertCache(address(this), REFERRER, firstTradeAt, true);
         _leaveTheAddressBatchWindow();
 
         bytes[4] memory hookDataOptions = [
-            bytes(""), abi.encodePacked(address(0)), abi.encodePacked(OTHER_REFERRER), abi.encodePacked(address(this))
+            bytes(""),
+            abi.encodePacked(uint8(1), address(0)),
+            abi.encodePacked(uint8(1), OTHER_REFERRER),
+            abi.encodePacked(uint8(1), address(this))
         ];
         for (uint256 i = 0; i < hookDataOptions.length; i++) {
             Outcome memory outcome = _swapAndMeasure(_params(true, 1 ether), hookDataOptions[i]);
@@ -629,7 +719,7 @@ contract ReferralSwapSettlementTest is ReferralSwapTestBase {
         (uint256 grossProtocolFee, uint256 quotedRebate, uint256 quotedDiscount) = _quotedPAndSplit(params);
         uint256 pendingBefore = registry.pendingRebate(REFERRER, address(token0));
 
-        Outcome memory outcome = _swapAndMeasure(params, abi.encodePacked(address(this)));
+        Outcome memory outcome = _swapAndMeasure(params, abi.encodePacked(uint8(1), address(this)));
 
         assertEq(outcome.referredCalls, 2, "the swap is reported once");
         assertEq(registry.lastReferredSwapCall().referrerHint, address(0), "own address is forwarded as none");
@@ -663,7 +753,7 @@ contract ReferralSwapSettlementTest is ReferralSwapTestBase {
             (uint160 preSqrtPriceX96,,,) = manager.getSlot0(poolId);
             uint256 callsBefore = registry.referredSwapCallCount();
 
-            _swap(params, abi.encodePacked(OTHER_REFERRER));
+            _swap(params, abi.encodePacked(uint8(1), OTHER_REFERRER));
 
             (uint160 postSqrtPriceX96,,,) = manager.getSlot0(poolId);
             assertEq(registry.referredSwapCallCount(), callsBefore + 1, "reported exactly once");
@@ -704,7 +794,7 @@ contract ReferralSwapSettlementTest is ReferralSwapTestBase {
             Outcome memory plain = _swapAndMeasure(params, "");
             vm.revertToState(snapshot);
 
-            Outcome memory hinted = _swapAndMeasure(params, abi.encodePacked(OTHER_REFERRER));
+            Outcome memory hinted = _swapAndMeasure(params, abi.encodePacked(uint8(1), OTHER_REFERRER));
 
             // Each run pays the treasury exactly P - rebate - discount under the same answered terms.
             assertEq(plain.treasuryDelta, grossProtocolFee - expectedRebate - expectedDiscount, "no address: treasury");
@@ -741,7 +831,7 @@ contract ReferralSwapSettlementTest is ReferralSwapTestBase {
         SwapParams memory params = _params(true, 1 ether);
         (uint256 grossProtocolFee, uint256 quotedRebate, uint256 quotedDiscount) = _quotedPAndSplit(params);
 
-        Outcome memory outcome = _swapAndMeasure(params, abi.encodePacked(REFERRER));
+        Outcome memory outcome = _swapAndMeasure(params, abi.encodePacked(uint8(1), REFERRER));
 
         assertEq(outcome.referredCalls, 2, "the swap is reported once");
         assertEq(registry.lastReferredSwapCall().referrerHint, REFERRER, "the bound address is forwarded");
@@ -816,7 +906,7 @@ contract ReferralSwapSettlementTest is ReferralSwapTestBase {
             uint256 grossProtocolFee = _quoteProtocolFee(params);
             assertGt(grossProtocolFee, 0, "path raises a protocol fee");
 
-            Outcome memory outcome = _swapAndMeasure(params, abi.encodePacked(REFERRER));
+            Outcome memory outcome = _swapAndMeasure(params, abi.encodePacked(uint8(1), REFERRER));
 
             assertEq(outcome.firstSwapCalls, 1, "onFirstSwap called once");
             assertEq(outcome.referredCalls, 0, "not reported, so no rebate or discount can arise");
@@ -837,7 +927,7 @@ contract ReferralSwapSettlementTest is ReferralSwapTestBase {
         registry.forceFirstSwapAnswer(REFERRER, 0);
         SwapParams memory params = _params(true, 1 ether);
 
-        bytes[2] memory hookDataOptions = [abi.encodePacked(REFERRER), bytes("")];
+        bytes[2] memory hookDataOptions = [abi.encodePacked(uint8(1), REFERRER), bytes("")];
         for (uint256 i = 0; i < hookDataOptions.length; i++) {
             uint256 grossProtocolFee = _quoteProtocolFee(params);
             Outcome memory outcome = _swapAndMeasure(params, hookDataOptions[i]);
@@ -891,7 +981,7 @@ contract ReferralSwapSettlementTest is ReferralSwapTestBase {
         // A swap carrying a valid address is reported for that address; the principal's own address would
         // count as no address and be dropped.
         uint256 hintedProtocolFee = _quoteProtocolFee(params);
-        Outcome memory hinted = _swapAndMeasure(params, abi.encodePacked(OTHER_REFERRER));
+        Outcome memory hinted = _swapAndMeasure(params, abi.encodePacked(uint8(1), OTHER_REFERRER));
         assertEq(hinted.referredCalls, 1, "the address-carrying swap is reported once");
         ReferralRegistryMock.ReferredSwapCall memory reported = registry.lastReferredSwapCall();
         assertEq(reported.referee, address(this), "reported for the principal");
@@ -907,7 +997,7 @@ contract ReferralSwapSettlementTest is ReferralSwapTestBase {
         // The principal's own address is no address: the swap falls back to the empty binding and is not
         // reported.
         uint256 selfHintedProtocolFee = _quoteProtocolFee(params);
-        Outcome memory selfHinted = _swapAndMeasure(params, abi.encodePacked(address(this)));
+        Outcome memory selfHinted = _swapAndMeasure(params, abi.encodePacked(uint8(1), address(this)));
         assertEq(selfHinted.referredCalls, 1, "a hint naming the principal does not report");
         assertEq(selfHinted.treasuryDelta, selfHintedProtocolFee, "whole P to the treasury");
         assertEq(selfHinted.custodyAfter, hintedRebate, "no new custody");
@@ -1093,7 +1183,7 @@ contract ReferralSwapSettlementTest is ReferralSwapTestBase {
         )
         .coreInputTarget;
 
-        Outcome memory outcome = _swapAndMeasure(params, abi.encodePacked(REFERRER));
+        Outcome memory outcome = _swapAndMeasure(params, abi.encodePacked(uint8(1), REFERRER));
 
         assertEq(outcome.firstSwapCalls, 1, "onFirstSwap called once");
         assertEq(outcome.referredCalls, 1, "onReferredSwap called once");
@@ -1123,7 +1213,7 @@ contract ReferralSwapSettlementTest is ReferralSwapTestBase {
         uint256 expectedDiscount = _expectedDiscount(quote.estimatedProtocolFeeAmount);
         assertGt(expectedDiscount, 0, "the Registry answers a discount");
 
-        Outcome memory outcome = _swapAndMeasure(params, abi.encodePacked(REFERRER));
+        Outcome memory outcome = _swapAndMeasure(params, abi.encodePacked(uint8(1), REFERRER));
 
         _assertSingleWordPath(outcome, "path 2 / first swap");
         assertEq(outcome.firstSwapCalls, 1, "onFirstSwap called once");
@@ -1231,7 +1321,7 @@ contract ReferralSwapSettlementTest is ReferralSwapTestBase {
             uint256 expectedDiscount = _expectedDiscount(quote.estimatedProtocolFeeAmount);
             assertGt(expectedDiscount, 0, "the Registry answers a discount");
 
-            Outcome memory outcome = _swapAndMeasure(params, abi.encodePacked(REFERRER));
+            Outcome memory outcome = _swapAndMeasure(params, abi.encodePacked(uint8(1), REFERRER));
 
             _assertSingleWordPath(outcome, "first swap with a discount");
             assertEq(outcome.firstSwapCalls, 1, "onFirstSwap called once");
@@ -1872,7 +1962,7 @@ contract ReferralSwapSettlementTest is ReferralSwapTestBase {
             for (uint256 shape; shape < 4; shape++) {
                 vm.revertToState(snapshot);
                 registry.setSplitBps(shape == 0 || shape == 3 ? 0 : REBATE_BPS, shape == 2 ? DISCOUNT_BPS : 0);
-                bytes memory hookData = shape == 3 ? abi.encodePacked(OTHER_REFERRER) : bytes("");
+                bytes memory hookData = shape == 3 ? abi.encodePacked(uint8(1), OTHER_REFERRER) : bytes("");
                 uint256 gasBefore = gasleft();
                 _swap(_params(false, _pathAmount(false)), hookData);
                 gasUsed[round][shape] = gasBefore - gasleft();
@@ -2162,7 +2252,7 @@ contract ReferralSwapSettlementTest is ReferralSwapTestBase {
         registry.setSplitBps(REBATE_BPS, 0);
 
         (bytes memory innerReason, bytes4 callbackSelector) =
-            _captureSwapRevert(_params(true, 1 ether), abi.encodePacked(REFERRER));
+            _captureSwapRevert(_params(true, 1 ether), abi.encodePacked(uint8(1), REFERRER));
 
         assertEq(
             innerReason,
@@ -2270,7 +2360,8 @@ contract ReferralSwapSettlementTest is ReferralSwapTestBase {
         registry.armFirstSwapReentry(address(this), abi.encodeWithSelector(this.nestedSwapOnSwappedPool.selector));
         SwapParams memory params = _params(true, 1 ether);
 
-        (bytes memory innerReason, bytes4 callbackSelector) = _captureSwapRevert(params, abi.encodePacked(REFERRER));
+        (bytes memory innerReason, bytes4 callbackSelector) =
+            _captureSwapRevert(params, abi.encodePacked(uint8(1), REFERRER));
 
         assertEq(
             _innermostReason(innerReason),
@@ -2300,7 +2391,7 @@ contract ReferralSwapSettlementTest is ReferralSwapTestBase {
         assertEq(hook.activeAccountSessionPrincipal(), address(0), "no session left open");
 
         // The next swap binds normally: neither the lock nor the context of the failed swap survived.
-        Outcome memory outcome = _swapAndMeasure(params, abi.encodePacked(REFERRER));
+        Outcome memory outcome = _swapAndMeasure(params, abi.encodePacked(uint8(1), REFERRER));
         assertEq(outcome.firstSwapCalls, 1, "onFirstSwap asked once by the next swap");
         assertEq(outcome.referredCalls, 1, "the next swap is reported");
         assertGt(outcome.custodyAfter, 0, "the next swap settles a rebate");
@@ -2846,7 +2937,7 @@ contract ReferralSwapSettlementTest is ReferralSwapTestBase {
         registry.setSplitBps(REBATE_BPS, 0);
         registry.forceFirstSwapAnswer(answeredReferrer, 0);
 
-        Outcome memory unanswered = _swapAndMeasure(_params(true, 1 ether), abi.encodePacked(REFERRER));
+        Outcome memory unanswered = _swapAndMeasure(_params(true, 1 ether), abi.encodePacked(uint8(1), REFERRER));
 
         assertEq(unanswered.firstSwapCalls, 1, "the first swap asks the Registry");
         assertEq(registry.firstSwapCall(0).referrer, answeredReferrer, "the Registry answered the forced referrer");
@@ -2861,7 +2952,7 @@ contract ReferralSwapSettlementTest is ReferralSwapTestBase {
         uint256 grossProtocolFee = _quoteProtocolFee(params);
         uint256 expectedRebate = _expectedRebate(grossProtocolFee);
 
-        Outcome memory answered = _swapAndMeasure(params, abi.encodePacked(REFERRER));
+        Outcome memory answered = _swapAndMeasure(params, abi.encodePacked(uint8(1), REFERRER));
 
         assertEq(answered.firstSwapCalls, 2, "the next swap asks again");
         assertEq(registry.firstSwapCall(1).referrerHint, REFERRER, "the hint is still read while unresolved");
@@ -3072,7 +3163,7 @@ contract ReferralSwapSettlementTest is ReferralSwapTestBase {
     /// @dev Binds this principal through a real first swap. The Registry answers without rebate there, so
     ///      no custody exists when the helper returns.
     function _bindViaFirstSwap() internal {
-        _swap(_params(true, 1 ether), abi.encodePacked(REFERRER));
+        _swap(_params(true, 1 ether), abi.encodePacked(uint8(1), REFERRER));
         assertEq(registry.firstSwapCallCount(), 1, "bound by the first swap");
         assertEq(registry.referredSwapCallCount(), 1, "first swap reported");
         assertEq(hook.rebateCustodyOf(key.currency0), 0, "binding swap takes no currency0 custody");

@@ -16,10 +16,14 @@ contract DynamicFeeMathFormal is Test {
     }
 
     /// @notice Refreshing the volatility anchor resets both the carry and the deviation to the seed.
-    function check_VolatilityRefreshApplySeedsAnchorAndCarry(uint160 priceX96, uint24 refreshedCarry) external pure {
-        (uint160 anchor, uint24 carry, uint24 deviation) =
-            DynamicFeeMath.volatilityRefreshApply(priceX96, refreshedCarry);
+    function check_VolatilityRefreshApplySeedsAnchorAndCarry(uint160 priceX96, uint24 refreshedCarry, uint40 refreshTs)
+        external
+        pure
+    {
+        (uint160 anchor, uint24 carry, uint24 deviation, uint40 lastRefreshTs) =
+            DynamicFeeMath.volatilityRefreshApply(priceX96, refreshedCarry, refreshTs);
 
+        assertEq(lastRefreshTs, refreshTs, "refresh timestamp");
         assertEq(uint256(anchor), uint256(priceX96), "anchor must equal the refreshed price");
         assertEq(uint256(carry), uint256(refreshedCarry), "carry must equal the seed");
         assertEq(uint256(deviation), uint256(refreshedCarry), "deviation must equal the seed");

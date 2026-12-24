@@ -261,7 +261,7 @@ abstract contract RealisticSwapIntegrationBase is Test, HookStorageHelper {
             snapshot.ewVWAPX18,
             snapshot.volAnchorSqrtPriceX96,,
             snapshot.volDeviationAccumulator,,
-            snapshot.shortImpactPpm,
+            snapshot.shortImpactPpm,,
         ) = lens.poolDynamicFeeState(IMemeverseUniswapHook(address(hook)), poolId);
     }
 
@@ -280,7 +280,7 @@ abstract contract RealisticSwapIntegrationBase is Test, HookStorageHelper {
             uint256 ewVWAPX18After,
             uint160 volAnchorSqrtPriceX96After,,
             uint24 volDeviationAccumulatorAfter,,
-            uint24 shortImpactPpmAfter,
+            uint24 shortImpactPpmAfter,,
         ) = lens.poolDynamicFeeState(IMemeverseUniswapHook(address(hook)), poolId);
         assertEq(weightedVolume0After, before_.weightedVolume0, "weightedVolume0 rollback");
         assertEq(ewVWAPX18After, before_.ewVWAPX18, "ewvwap rollback");

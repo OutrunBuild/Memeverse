@@ -224,7 +224,7 @@ contract ReferralLensQuoteTest is ReferralEndToEndFixture {
         );
 
         // The swap carrying the address settles the address-carrying quote; the binding stays empty.
-        Outcome memory outcome = _swapAndMeasure(chainA, trader, params, abi.encodePacked(REFERRER), REFERRER);
+        Outcome memory outcome = _swapAndMeasure(chainA, trader, params, abi.encodePacked(uint8(1), REFERRER), REFERRER);
         _assertQuoteSettled(chainA, params, withReferrer, outcome, plain);
         assertGt(outcome.rebate, 0, "the hinted referrer earned on this swap");
         _assertBound(chainA, address(trader), address(0), uint64(block.timestamp));
@@ -270,7 +270,7 @@ contract ReferralLensQuoteTest is ReferralEndToEndFixture {
             PlainSwap memory plain = _plainSwap(chainA, params, address(trader));
             IMemeverseUniswapHook.SwapQuote memory quote = _quote(chainA, params, address(trader), OTHER_REFERRER);
             Outcome memory outcome =
-                _swapAndMeasure(chainA, trader, params, abi.encodePacked(OTHER_REFERRER), OTHER_REFERRER);
+                _swapAndMeasure(chainA, trader, params, abi.encodePacked(uint8(1), OTHER_REFERRER), OTHER_REFERRER);
 
             _assertSettlementAtLiveTerms(chainA, outcome, plain, OTHER_REFERRER, params);
             _assertQuoteSettled(chainA, params, quote, outcome, plain);
@@ -309,7 +309,8 @@ contract ReferralLensQuoteTest is ReferralEndToEndFixture {
             );
             assertEq(withReferrer.estimatedLpFeeAmount, viaRouter.estimatedLpFeeAmount, "the LP fee is the same");
 
-            Outcome memory outcome = _swapAndMeasure(chainA, trader, params, abi.encodePacked(REFERRER), REFERRER);
+            Outcome memory outcome =
+                _swapAndMeasure(chainA, trader, params, abi.encodePacked(uint8(1), REFERRER), REFERRER);
             _assertQuoteSettled(chainA, params, withReferrer, outcome, plain);
             assertNotEq(
                 exactIn ? outcome.traderOutputReceived : outcome.traderInputPaid,
@@ -710,7 +711,7 @@ contract ReferralLensQuoteTest is ReferralEndToEndFixture {
         assertGt(quote.referralDiscountAmount, 0, "the quote previews a discount");
 
         (bytes4 reason, bytes4 callback, bytes32 argument) =
-            _swapRevertReason(chainA, trader, params, abi.encodePacked(REFERRER));
+            _swapRevertReason(chainA, trader, params, abi.encodePacked(uint8(1), REFERRER));
         assertEq(callback, IHooks.beforeSwap.selector, "the swap fails where its fee is known");
         assertEq(
             reason,
@@ -765,7 +766,7 @@ contract ReferralLensQuoteTest is ReferralEndToEndFixture {
         IMemeverseUniswapHook.SwapQuote memory withoutHint = _quote(chainA, params, address(trader), address(0));
         IMemeverseUniswapHook.SwapQuote memory withHint = _quote(chainA, params, address(trader), OTHER_REFERRER);
         Outcome memory outcome =
-            _swapAndMeasure(chainA, trader, params, abi.encodePacked(OTHER_REFERRER), OTHER_REFERRER);
+            _swapAndMeasure(chainA, trader, params, abi.encodePacked(uint8(1), OTHER_REFERRER), OTHER_REFERRER);
 
         _assertSettlementAtLiveTerms(chainA, outcome, plain, OTHER_REFERRER, params);
         _assertQuoteSettled(chainA, params, withHint, outcome, plain);

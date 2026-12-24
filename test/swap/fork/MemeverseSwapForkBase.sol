@@ -47,8 +47,8 @@ abstract contract MemeverseSwapForkBase is Test, HookStorageHelper {
     function _setUpBase(IPermit2 permit2) internal {
         // CI degradation: when the mainnet RPC is absent (e.g. CI without the secret), skip the whole
         // suite instead of failing the gate on `createSelectFork`. foundry.toml resolves eth_mainnet
-        // from ETH_MAINNET_RPC, so an empty env var means no usable endpoint.
-        if (bytes(vm.envOr("ETH_MAINNET_RPC", string(""))).length == 0) {
+        // from ETHEREUM_MAINNET_RPC, so an empty env var means no usable endpoint.
+        if (bytes(vm.envOr("ETHEREUM_MAINNET_RPC", string(""))).length == 0) {
             vm.skip(true);
             return;
         }
@@ -172,7 +172,7 @@ abstract contract MemeverseSwapForkBase is Test, HookStorageHelper {
             snapshot.ewVWAPX18,
             snapshot.volAnchorSqrtPriceX96,,
             snapshot.volDeviationAccumulator,,
-            snapshot.shortImpactPpm,
+            snapshot.shortImpactPpm,,
         ) = lens.poolDynamicFeeState(_hook(), poolId);
     }
 
@@ -191,7 +191,7 @@ abstract contract MemeverseSwapForkBase is Test, HookStorageHelper {
             uint256 ewVWAPX18After,
             uint160 volAnchorSqrtPriceX96After,,
             uint24 volDeviationAccumulatorAfter,,
-            uint24 shortImpactPpmAfter,
+            uint24 shortImpactPpmAfter,,
         ) = lens.poolDynamicFeeState(_hook(), poolId);
         assertEq(weightedVolume0After, before_.weightedVolume0, "weightedVolume0 rollback");
         assertEq(ewVWAPX18After, before_.ewVWAPX18, "ewvwap rollback");

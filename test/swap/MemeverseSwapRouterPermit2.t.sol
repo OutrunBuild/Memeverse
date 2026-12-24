@@ -369,7 +369,7 @@ contract MemeverseSwapRouterPermit2Test is Test, HookStorageHelper {
             uint256 ewVWAPBefore,
             uint160 volAnchorBefore,,
             uint24 volDevBefore,,
-            uint24 shortImpactBefore,
+            uint24 shortImpactBefore,,
         ) = lens.poolDynamicFeeState(IMemeverseUniswapHook(address(hook)), poolId);
 
         vm.prank(alice);
@@ -400,7 +400,7 @@ contract MemeverseSwapRouterPermit2Test is Test, HookStorageHelper {
             uint256 ewVWAPAfter,
             uint160 volAnchorAfter,,
             uint24 volDevAfter,,
-            uint24 shortImpactAfter,
+            uint24 shortImpactAfter,,
         ) = lens.poolDynamicFeeState(IMemeverseUniswapHook(address(hook)), poolId);
         assertEq(wv0After, wv0Before, "ewvwap weightedVolume0 unchanged");
         assertEq(ewVWAPAfter, ewVWAPBefore, "ewvwap unchanged");
@@ -444,7 +444,7 @@ contract MemeverseSwapRouterPermit2Test is Test, HookStorageHelper {
             uint256 ewVWAPBefore,
             uint160 volAnchorBefore,,
             uint24 volDevBefore,,
-            uint24 shortImpactBefore,
+            uint24 shortImpactBefore,,
         ) = lens.poolDynamicFeeState(IMemeverseUniswapHook(address(hook)), poolId);
 
         vm.prank(alice);
@@ -475,7 +475,7 @@ contract MemeverseSwapRouterPermit2Test is Test, HookStorageHelper {
             uint256 ewVWAPAfter,
             uint160 volAnchorAfter,,
             uint24 volDevAfter,,
-            uint24 shortImpactAfter,
+            uint24 shortImpactAfter,,
         ) = lens.poolDynamicFeeState(IMemeverseUniswapHook(address(hook)), poolId);
         assertEq(wv0After, wv0Before, "ewvwap weightedVolume0 unchanged");
         assertEq(ewVWAPAfter, ewVWAPBefore, "ewvwap unchanged");

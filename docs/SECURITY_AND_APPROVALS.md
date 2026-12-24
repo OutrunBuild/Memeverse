@@ -76,7 +76,7 @@ GenesisCredit 是 per-uAsset ERC20+OFT 凭证（`leveragedGenesisWithCredit` 用
 - **merkle root 单点写入 home 链防跨链重复领**：root 只在 home 链由实例 owner 写入，非 home 链 `claim` 直接 revert；改为多链写入或允许目标链 claim 必须先经人工确认。`homeChainEid` 部署参数护栏（immutable、误配不可修正）见 [docs/operations.md §3.12](operations.md)。
 - **owner-only 入口**：`GenesisCreditRegistry.deployCredit` 与 `GenesisCredit.setMerkleRoot` 均为 owner-only（`creditOf` 为公开 view）；放开到 permissionless 属于权限边界变化。见 [docs/operations.md §3.12](operations.md)。
 - **地址确定性边界**：CREATE3 保证本链 per-uAsset 确定性地址；跨链同址是部署前提、非合约保证，`setPeer` 须逐链按实际地址核验。见 [docs/ARCHITECTURE.md §1.7](ARCHITECTURE.md)。
-- **credit / uAsset decimals 一致性**：credit path 仅支持 `uAsset.decimals() == 18`（`InvalidUAssetDecimals` / `CreditDecimalsMismatch`）；放开到非 18-dec `uAsset` 或改可变 decimals 属于产品规则变化。见 [docs/spec/polend/genesis.md §4.1](spec/polend/genesis.md)。
+- **credit / uAsset decimals 一致性**：Launcher 在 `MemeverseLauncherUpgradeable.sol::setFundMetaData` 处（所有 `uAsset` 的必经配置入口）强制 `uAsset.decimals() == 18`（`InvalidUAssetDecimals`），`GenesisCreditRegistry`（`InvalidUAssetDecimals`）与 `POLendUpgradeable`（`CreditDecimalsMismatch`）保留 18-decimal 校验作为纵深防御；放宽 18-decimal `uAsset` 不变量或将 GenesisCredit 改为可变 decimals 属于产品规则变化。见 [docs/spec/verse/config-matrix.md §2](spec/verse/config-matrix.md) 与 [docs/spec/polend/genesis.md §4.1](spec/polend/genesis.md)。
 - **pause 应急开关（owner 全量冻结）**：`pause` / `unpause` 是 owner-only 全挡开关（OZ `ERC20Pausable`，每链独立）；放开为 permissionless、引入独立 pauser 角色、或缩小全挡范围属于权限边界变化。约束见 [docs/spec/invariants.md INV-27](spec/invariants.md) 与 [docs/operations.md §3.12](operations.md)。
 
 ### 4.4 普通 Swap 动态费与 v4 费用边界

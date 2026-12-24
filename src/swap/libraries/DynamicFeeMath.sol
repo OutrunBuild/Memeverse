@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity ^0.8.35;
 
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
+import {SafeCast as OZSafeCast} from "@openzeppelin/contracts/utils/math/SafeCast.sol";
 import {FullMath} from "@uniswap/v4-core/src/libraries/FullMath.sol";
 import {wadExp} from "solmate/utils/SignedWadMath.sol";
 
@@ -13,7 +15,7 @@ import {IDynamicFeeFacet} from "../interfaces/IDynamicFeeFacet.sol";
 ///      volatility-deviation / short-impact / address-batch math, plus the
 ///      shared storage-writing volatility refresh (`refreshVolatilityAnchorAndCarry`), so the facet stays a
 ///      thin external entry shell. `FeeMath.BPS_BASE` and `FeeMath.PPM_BASE` remain the single source of
-///      truth for common precision constants. Every function is `internal` and inlines into its caller.
+///      truth for common precision constants.
 ///      - `refreshVolatilityAnchorAndCarry` intentionally takes a `storage` reference so both
 ///        `DynamicFeeFacet` and `SettlementFacet` write directly into the shared hook namespace, avoiding a
 ///        memory copy and keeping the storage-writing refresh in one place.
@@ -36,6 +38,7 @@ library DynamicFeeMath {
     // -----------------------------------------------------------------
     // Values are FROZEN by the dynamic-fee invariant; do not retune without re-running the simulation suite.
     uint24 internal constant FEE_ALPHA = 500_000;
+    uint24 internal constant PIF_DECAY_REF_PPM = 10_000;
     uint24 internal constant FEE_DFF_MAX_PPM = 800_000;
     int256 internal constant LAUNCH_FEE_EXP_SHAPE_WAD = 4e18;
     uint24 internal constant FEE_BASE_BPS = 100;
@@ -159,35 +162,46 @@ library DynamicFeeMath {
     /// @dev Shared by `quote` (memory-backed preview) and `refreshVolatilityAnchorAndCarry`
     ///      (storage-backed apply) so preview and execution cannot drift on the decay formula or
     ///      filter threshold. `view` only because it reads `block.timestamp`.
-    ///      This function provides only the refresh DECISION. The refresh APPLY (three-field write of
-    ///      `volAnchorSqrtPriceX96`, `volCarryAccumulator`, `volDeviationAccumulator`) lives in
-    ///      `DynamicFeeMath.volatilityRefreshApply()` — a `pure` helper used by both `quote()` (memory)
+    ///      Precedence:
+    ///        1. If `lastMoveTs != 0`, at least `VOL_DECAY_PERIOD_SEC` has elapsed since `lastMoveTs`, and
+    ///           `volDeviationAccumulator != 0`, force a reset to zero immediately so an earlier filter-period
+    ///           refresh cannot postpone the full decay cliff.
+    ///        2. Otherwise require `VOL_FILTER_PERIOD_SEC` since `max(lastMoveTs, lastRefreshTs)` so repeated
+    ///           zero-move swaps in the same window cannot repeatedly halve the accumulator.
+    ///        3. When refreshed within `VOL_DECAY_PERIOD_SEC` of `lastMoveTs`, decay by `VOL_DECAY_FACTOR_BPS`;
+    ///           otherwise reset carry to zero.
+    ///      This function provides only the refresh DECISION. The refresh APPLY (four-field write of
+    ///      `volAnchorSqrtPriceX96`, `volCarryAccumulator`, `volDeviationAccumulator`, `volLastRefreshTs`) lives
+    ///      in `DynamicFeeMath.volatilityRefreshApply()` — a `pure` helper used by both `quote()` (memory)
     ///      and `refreshVolatilityAnchorAndCarry()` (storage). The compiler enforces tuple-element
     ///      alignment, so adding a refresh-reset field causes a compile error at both call sites.
-    function volatilityRefreshPlan(uint40 lastMoveTs, uint24 volDeviationAccumulator)
+    function volatilityRefreshPlan(uint40 lastMoveTs, uint40 lastRefreshTs, uint24 volDeviationAccumulator)
         internal
         view
         returns (bool shouldRefresh, uint24 refreshedCarry)
     {
-        uint256 elapsed = block.timestamp > lastMoveTs ? block.timestamp - lastMoveTs : 0;
-        if (elapsed < VOL_FILTER_PERIOD_SEC) return (false, 0);
-        refreshedCarry = lastMoveTs != 0 && elapsed < VOL_DECAY_PERIOD_SEC
+        uint256 elapsedSinceMove = Math.saturatingSub(block.timestamp, lastMoveTs);
+        if (lastMoveTs != 0 && elapsedSinceMove >= VOL_DECAY_PERIOD_SEC && volDeviationAccumulator != 0) {
+            return (true, 0);
+        }
+        uint40 lastWindowTs = lastMoveTs >= lastRefreshTs ? lastMoveTs : lastRefreshTs;
+        uint256 elapsedSinceWindow = Math.saturatingSub(block.timestamp, lastWindowTs);
+        if (elapsedSinceWindow < VOL_FILTER_PERIOD_SEC) return (false, 0);
+        refreshedCarry = lastMoveTs != 0 && elapsedSinceMove < VOL_DECAY_PERIOD_SEC
             ? uint24(FullMath.mulDiv(volDeviationAccumulator, VOL_DECAY_FACTOR_BPS, FeeMath.BPS_BASE))
             : 0;
         return (true, refreshedCarry);
     }
 
-    /// @notice Returns post-refresh values for the volatility anchor, carry, and deviation accumulators.
+    /// @notice Returns post-refresh values for the volatility anchor, carry, deviation accumulators, and refresh timestamp.
     /// @dev Single source of truth for the refresh APPLY step. `quote()` (memory preview) and
     ///      `refreshVolatilityAnchorAndCarry()` (storage execution) both destructure this function,
     ///      so adding a new refresh-reset field automatically forces both call sites to update —
     ///      the compiler rejects a tuple destructure with mismatched element counts.
-    ///      `pure` is always inlined by the optimizer; no gas overhead versus the prior
-    ///      duplicated code.
-    function volatilityRefreshApply(uint160 priceX96, uint24 refreshedCarry)
+    function volatilityRefreshApply(uint160 priceX96, uint24 refreshedCarry, uint40 refreshTs)
         internal
         pure
-        returns (uint160 anchor, uint24 carry, uint24 deviation)
+        returns (uint160 anchor, uint24 carry, uint24 deviation, uint40 lastRefreshTs)
     {
         anchor = priceX96;
         // Window-open instant: the decayed seed IS both the new carry baseline and the starting
@@ -196,20 +210,27 @@ library DynamicFeeMath {
         // where deviation = carry + deltaSteps * VOL_INCREMENT_PER_STEP (carry stays fixed for the window).
         carry = refreshedCarry;
         deviation = refreshedCarry;
+        lastRefreshTs = refreshTs;
     }
 
     /// @notice One-time anchor initialization on first call (anchor == 0 → set to current price), then
-    ///      conditionally refreshes anchor + carry + deviation when the volatilityRefreshPlan signals
-    ///      a refresh window. Writes state in place; caller must supply the storage reference.
+    ///      conditionally refreshes anchor + carry + deviation + refresh timestamp when the
+    ///      volatilityRefreshPlan signals a refresh window. Writes state in place; caller must supply the
+    ///      storage reference.
     function refreshVolatilityAnchorAndCarry(IDynamicFeeFacet.DynamicFeeState storage state, uint160 preSqrtPriceX96)
         internal
     {
         if (state.volAnchorSqrtPriceX96 == 0) state.volAnchorSqrtPriceX96 = preSqrtPriceX96;
         uint40 lastMoveTs = state.volLastMoveTs;
-        (bool shouldRefresh, uint24 refreshedCarry) = volatilityRefreshPlan(lastMoveTs, state.volDeviationAccumulator);
+        (bool shouldRefresh, uint24 refreshedCarry) =
+            volatilityRefreshPlan(lastMoveTs, state.volLastRefreshTs, state.volDeviationAccumulator);
         if (!shouldRefresh) return;
-        (state.volAnchorSqrtPriceX96, state.volCarryAccumulator, state.volDeviationAccumulator) =
-            volatilityRefreshApply(preSqrtPriceX96, refreshedCarry);
+        (
+            state.volAnchorSqrtPriceX96,
+            state.volCarryAccumulator,
+            state.volDeviationAccumulator,
+            state.volLastRefreshTs
+        ) = volatilityRefreshApply(preSqrtPriceX96, refreshedCarry, OZSafeCast.toUint40(block.timestamp));
     }
 
     // -----------------------------------------------------------------

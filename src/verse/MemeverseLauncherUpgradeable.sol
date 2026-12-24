@@ -2,6 +2,7 @@
 pragma solidity ^0.8.35;
 
 import {Initializable} from "@openzeppelin/contracts-upgradeable/proxy/utils/Initializable.sol";
+import {IERC20Metadata} from "@openzeppelin/contracts/token/ERC20/extensions/IERC20Metadata.sol";
 import {Address} from "@openzeppelin/contracts/utils/Address.sol";
 import {PausableUpgradeable} from "@openzeppelin/contracts-upgradeable/utils/PausableUpgradeable.sol";
 import {UUPSUpgradeable} from "@openzeppelin/contracts-upgradeable/proxy/utils/UUPSUpgradeable.sol";
@@ -898,36 +899,20 @@ contract MemeverseLauncherUpgradeable layout at erc7201("outrun.storage.Memevers
 
     /**
      * @notice Set fund metadata for a verse uAsset token.
-     * @dev Only callable by the owner.
-     *      `fundBasedAmount` is denominated in memecoins per raw unit of `_uAsset` (not per whole token):
-     *      its value silently bakes the uAsset's `decimals()` scale. `_minTotalFund` is likewise
-     *      denominated in raw units at the uAsset's own decimals.
-     *      A 6-decimal stable and an 18-decimal token with the same economic target therefore require
-     *      `fundBasedAmount` values differing by 1e12. The four live consumers of this slot are
-     *      (1) bootstrap memecoin budget (`MemeverseLiquidityImpl.sol::deployBootstrapLiquidity`), (2)
-     *      genesis launch gate (`MemeverseLaunchImpl.sol::_handleGenesisStage`), (3) yield-vault
-     *      `virtualAssets` derivation (`MemeverseLaunchImpl.sol::_deployGovernanceComponents`,
-     *      `MemecoinYieldVault.sol::initialize`), and (4) debt-cap base
-     *      (`MemeverseLauncherUpgradeable.sol::getDebtCapBaseByVerseId`). Only the GenesisCredit path
-     *      gates 18 decimals (`GenesisCreditRegistry.sol::deployCredit`,
-     *      `POLendUpgradeable.sol::leveragedGenesisWithCredit`); non-credit `genesis` /
-     *      `leveragedGenesis` intentionally supports arbitrary decimals — correct calibration is an
-     *      operational requirement, not an on-chain invariant. Mis-calibration cannot steal funds
-     *      (budgets are spent within escrowed verse funds; residual handling burns excess, `ZeroVirtualAssets`
-     *      reverts deploy when `minTotalFund*fundBasedAmount*7/1000 == 0`), but will mis-size pools or
-     *      block launch. Operator checklist: read `IERC20Metadata(_uAsset).decimals()` off-chain, verify
-     *      `minTotalFund * fundBasedAmount >= 143` (so `virtualAssetsBuffer>0`), and cross-check the four
-     *      consumers before confirming.
-     * @param _uAsset - Genesis fund type
+     * @dev Only the owner can configure assets. Matching the memecoin's 18 decimals keeps bootstrap
+     *      pricing and yield-vault sizing on the same raw-unit scale.
+     * @param _uAsset - The 18-decimal fundraising token
      * @param _minTotalFund - The minimum participation genesis fund corresponding to uAsset (raw units)
-     * @param _fundBasedAmount - The number of Memecoins minted per raw unit of genesis fund (raw-unit ratio; see dev note)
+     * @param _fundBasedAmount - The number of Memecoins minted per raw unit of genesis fund
      */
     function setFundMetaData(address _uAsset, uint256 _minTotalFund, uint256 _fundBasedAmount)
         external
         override
         onlyOwner
     {
-        require(_minTotalFund != 0 && _fundBasedAmount != 0, ZeroInput());
+        require(_uAsset != address(0) && _minTotalFund != 0 && _fundBasedAmount != 0, ZeroInput());
+        uint8 uAssetDecimals = IERC20Metadata(_uAsset).decimals();
+        require(uAssetDecimals == 18, InvalidUAssetDecimals(uAssetDecimals, 18));
         require(
             _fundBasedAmount <= MAX_FUND_BASED_AMOUNT, FundBasedAmountTooHigh(_fundBasedAmount, MAX_FUND_BASED_AMOUNT)
         );

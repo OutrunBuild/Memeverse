@@ -10,6 +10,7 @@ import {PoolId} from "@uniswap/v4-core/src/types/PoolId.sol";
 
 import {DynamicFeeFacet} from "../../src/swap/DynamicFeeFacet.sol";
 import {IDynamicFeeFacet} from "../../src/swap/interfaces/IDynamicFeeFacet.sol";
+import {FeeMath} from "../../src/swap/libraries/FeeMath.sol";
 import {OrdinarySwapMath} from "../../src/swap/libraries/OrdinarySwapMath.sol";
 import {DynamicFeeFacetMinRouter} from "../mocks/swap/DynamicFeeFacetMinRouter.sol";
 
@@ -67,7 +68,8 @@ contract DynamicFeeFacetTest is Test {
                 volDeviationAccumulator: 1000,
                 volCarryAccumulator: 1000,
                 shortImpactPpm: 5000,
-                shortLastTs: uint40(block.timestamp - 100)
+                shortLastTs: uint40(block.timestamp - 100),
+                volLastRefreshTs: 0
             })
         );
         minRouter.seedAddressBatchState(
@@ -172,7 +174,8 @@ contract DynamicFeeFacetTest is Test {
                 volDeviationAccumulator: 1000, // refresh decays to 500; drift surfaces in volatilityPartBps
                 volCarryAccumulator: 0, // not read by fee selection; irrelevant to the assertion
                 shortImpactPpm: 0,
-                shortLastTs: 0
+                shortLastTs: 0,
+                volLastRefreshTs: 0
             })
         );
 
@@ -313,6 +316,174 @@ contract DynamicFeeFacetTest is Test {
         assertEq(batch.batchStartTs, 0, "batch start ts stays zero");
     }
 
+    /// @notice Zero-price-volume dust swaps on low-price pools must not dilute `weightedVolume0` or
+    ///         collapse `ewVWAPX18` toward zero.
+    function test_UpdateAfterSwapDustZeroPriceVolumeDoesNotCollapseEwVwap() external {
+        // P = 1e-6 (spotX18 = 1e12): sqrt(1e-6) * 2^96 rounded up by 1 so floor spotX18 is exactly 1e12.
+        uint160 lowSqrtPriceX96 = 79228162514264337593543951;
+        assertEq(FeeMath.spotX18FromSqrtPrice(lowSqrtPriceX96), 1e12, "exact spotX18");
+
+        minRouter.seedDynamicFeeState(
+            POOL_ID,
+            IDynamicFeeFacet.DynamicFeeState({
+                weightedVolume0: 1000 ether,
+                weightedPriceVolume0: 1000e12,
+                ewVWAPX18: 1e12,
+                volAnchorSqrtPriceX96: lowSqrtPriceX96,
+                volLastMoveTs: uint40(block.timestamp),
+                volDeviationAccumulator: 0,
+                volCarryAccumulator: 0,
+                shortImpactPpm: 0,
+                shortLastTs: 0,
+                volLastRefreshTs: 0
+            })
+        );
+
+        // amount0 = -500_000 at spotX18 = 1e12 gives priceVolume = floor(500_000 * 1e12 / 1e18) == 0.
+        IDynamicFeeFacet.UpdateAfterSwapParams memory dustParams = IDynamicFeeFacet.UpdateAfterSwapParams({
+            poolId: POOL_ID,
+            delta: toBalanceDelta(int128(-500_000), int128(0)),
+            trader: TRADER_A,
+            preSqrtPriceX96: lowSqrtPriceX96 / 2,
+            postSqrtPriceX96: lowSqrtPriceX96
+        });
+
+        assertGt(FeeMath.priceMovePpmCapped(dustParams.preSqrtPriceX96, lowSqrtPriceX96), 0);
+        for (uint256 i = 0; i < 48; ++i) {
+            minRouter.updateAfterSwap(dustParams);
+        }
+
+        IDynamicFeeFacet.DynamicFeeState memory state = minRouter.readDynamicFeeState(POOL_ID);
+        assertGt(state.shortImpactPpm, 0, "dust still records impact");
+        assertEq(state.weightedPriceVolume0, 1000e12);
+        assertEq(state.ewVWAPX18, 1e12, "ewVWAPX18 preserved across zero-price-volume dust swaps");
+        assertEq(state.weightedVolume0, 1000 ether, "weightedVolume0 preserved across zero-price-volume dust swaps");
+    }
+
+    /// @notice Zero PIF and zero price-volume independently skip seeding and history updates.
+    function test_EwVwapSkipGuardsBeforeSeedingAndFusion() external {
+        IDynamicFeeFacet.UpdateAfterSwapParams memory params;
+        params.poolId = POOL_ID;
+        params.trader = TRADER_A;
+        params.delta = toBalanceDelta(-1 ether, 0);
+        params.preSqrtPriceX96 = SQRT_PRICE_1_1;
+        params.postSqrtPriceX96 = SQRT_PRICE_1_1 + 1;
+        assertEq(FeeMath.priceMovePpmCapped(params.preSqrtPriceX96, params.postSqrtPriceX96), 0);
+        minRouter.updateAfterSwap(params);
+        _assertEwVwap(0, 0, 0);
+        params.preSqrtPriceX96 = SQRT_PRICE_1_1 / 4;
+        params.postSqrtPriceX96 = SQRT_PRICE_1_1 / 2;
+        params.delta = toBalanceDelta(-3, 0);
+        minRouter.updateAfterSwap(params);
+        _assertEwVwap(0, 0, 0);
+        // A single extra token0 unit crosses the price-volume floor. Seed at full weight.
+        params.delta = toBalanceDelta(-4, 0);
+        minRouter.updateAfterSwap(params);
+        _assertEwVwap(4, 1, 0.25 ether);
+        params.preSqrtPriceX96 = params.postSqrtPriceX96;
+        params.delta = toBalanceDelta(-1 ether, 0);
+        minRouter.updateAfterSwap(params);
+        _assertEwVwap(4, 1, 0.25 ether);
+    }
+
+    /// @notice New samples keep half weight while history decay grows linearly up to 1% price impact.
+    function test_EwVwapHistoryDecayAcrossPifThreshold() external {
+        _assertHistoryDecay(1_000_000_500, 1, 999_950);
+        _assertHistoryDecay(1_002_496_883, 5_000, 750_000);
+        _assertHistoryDecay(1_004_987_065, 9_999, 500_050);
+        _assertHistoryDecay(1_004_987_563, 10_000, 500_000);
+        _assertHistoryDecay(1_004_988_060, 10_001, 500_000);
+    }
+
+    /// @notice Initializing an anchor inside the filter period leaves both clocks unset.
+    function test_InitialAnchorDoesNotRecordRefresh() external {
+        vm.warp(9);
+        minRouter.prepareSwapFee(_prepareParams(TRADER_A));
+        IDynamicFeeFacet.DynamicFeeState memory state = minRouter.readDynamicFeeState(POOL_ID);
+        assertEq(state.volAnchorSqrtPriceX96, SQRT_PRICE_1_1);
+        assertEq(state.volLastRefreshTs, 0);
+        assertEq(state.volLastMoveTs, 0);
+    }
+
+    /// @notice The first prepare at the filter boundary initializes the anchor and records a refresh.
+    function test_InitialAnchorRecordsRefreshAtFilterBoundary() external {
+        vm.warp(10);
+        minRouter.prepareSwapFee(_prepareParams(TRADER_A));
+        IDynamicFeeFacet.DynamicFeeState memory state = minRouter.readDynamicFeeState(POOL_ID);
+        assertEq(state.volAnchorSqrtPriceX96, SQRT_PRICE_1_1);
+        assertEq(state.volLastRefreshTs, 10);
+        assertEq(state.volLastMoveTs, 0);
+    }
+
+    /// @notice A refresh at 59 seconds cannot delay expiry or force another reset inside the next window.
+    function test_VolatilityExpiryOverridesRecentRefreshAndMatchesQuote() external {
+        IDynamicFeeFacet.DynamicFeeState memory state;
+        state.volLastMoveTs = 100;
+        state.volAnchorSqrtPriceX96 = SQRT_PRICE_UP;
+        state.volDeviationAccumulator = 1_500_000;
+        minRouter.seedDynamicFeeState(POOL_ID, state);
+        IDynamicFeeFacet.PrepareSwapFeeParams memory params = _prepareParams(TRADER_A);
+        for (uint40 ts = 159; ts <= 169; ++ts) {
+            vm.warp(ts);
+            IDynamicFeeFacet.PreparedSwapFee memory quoted = minRouter.quote(params);
+            assertEq(quoted.volatilityPartBps, ts == 159 ? 35 : 0);
+            assertEq(minRouter.prepareSwapFee(params), quoted.feeBps);
+            state = minRouter.readDynamicFeeState(POOL_ID);
+            assertEq(state.volLastMoveTs, 100);
+            assertEq(state.volLastRefreshTs, ts == 159 ? 159 : 160);
+            assertEq(state.volAnchorSqrtPriceX96, SQRT_PRICE_1_1);
+            assertEq(state.volDeviationAccumulator, ts == 159 ? 750_000 : 0);
+            assertEq(state.volCarryAccumulator, state.volDeviationAccumulator);
+        }
+    }
+
+    /// @notice Repeated zero-move swaps at the filter-period boundary in the same timestamp must decay the
+    ///         volatility deviation accumulator at most once rather than halving it on every swap.
+    function test_VolatilityRefreshRepeatedZeroMoveSwapsAtFilterBoundaryDoNotWipeAccumulator() external {
+        minRouter.seedDynamicFeeState(
+            POOL_ID,
+            IDynamicFeeFacet.DynamicFeeState({
+                weightedVolume0: 0,
+                weightedPriceVolume0: 0,
+                ewVWAPX18: 0,
+                volAnchorSqrtPriceX96: SQRT_PRICE_1_1,
+                volLastMoveTs: 100,
+                volDeviationAccumulator: 1_500_000,
+                volCarryAccumulator: 0,
+                shortImpactPpm: 0,
+                shortLastTs: 0,
+                volLastRefreshTs: 0
+            })
+        );
+
+        // Exactly VOL_FILTER_PERIOD_SEC (10s) after volLastMoveTs.
+        vm.warp(110);
+
+        IDynamicFeeFacet.PrepareSwapFeeParams memory prepareParams = _prepareParams(TRADER_A);
+        IDynamicFeeFacet.UpdateAfterSwapParams memory afterParams = IDynamicFeeFacet.UpdateAfterSwapParams({
+            poolId: POOL_ID,
+            delta: toBalanceDelta(int128(-2), int128(0)),
+            trader: TRADER_A,
+            preSqrtPriceX96: SQRT_PRICE_1_1,
+            postSqrtPriceX96: SQRT_PRICE_1_1
+        });
+
+        for (uint256 i = 0; i < 20; ++i) {
+            IDynamicFeeFacet.PreparedSwapFee memory quoted = minRouter.quote(prepareParams);
+            assertEq(quoted.volatilityPartBps, 35);
+            assertEq(minRouter.prepareSwapFee(prepareParams), quoted.feeBps);
+            minRouter.updateAfterSwap(afterParams);
+        }
+
+        assertEq(minRouter.readDynamicFeeState(POOL_ID).volLastRefreshTs, 110);
+        assertEq(minRouter.readDynamicFeeState(POOL_ID).volLastMoveTs, 100);
+        assertEq(
+            minRouter.readDynamicFeeState(POOL_ID).volDeviationAccumulator,
+            750_000,
+            "volatility accumulator decayed once at filter boundary"
+        );
+    }
+
     // -----------------------------------------------------------------
     // Address-batch accumulation window
     // -----------------------------------------------------------------
@@ -376,6 +547,36 @@ contract DynamicFeeFacetTest is Test {
     // -----------------------------------------------------------------
     // Helpers
     // -----------------------------------------------------------------
+
+    function _assertEwVwap(uint256 volume, uint256 priceVolume, uint256 price) internal view {
+        IDynamicFeeFacet.DynamicFeeState memory state = minRouter.readDynamicFeeState(POOL_ID);
+        assertEq(state.weightedVolume0, volume);
+        assertEq(state.weightedPriceVolume0, priceVolume);
+        assertEq(state.ewVWAPX18, price);
+    }
+
+    function _assertHistoryDecay(uint160 sqrtRatioX9, uint256 pif, uint256 retainPpm) internal {
+        IDynamicFeeFacet.DynamicFeeState memory state;
+        state.weightedVolume0 = 1_000_001;
+        state.weightedPriceVolume0 = 2_000_001;
+        state.ewVWAPX18 = state.weightedPriceVolume0 * 1e18 / state.weightedVolume0;
+        minRouter.seedDynamicFeeState(POOL_ID, state);
+        uint160 post = SQRT_PRICE_1_1 * sqrtRatioX9 / 1e9;
+        assertEq(FeeMath.priceMovePpmCapped(SQRT_PRICE_1_1, post), pif);
+        minRouter.updateAfterSwap(
+            IDynamicFeeFacet.UpdateAfterSwapParams({
+                poolId: POOL_ID,
+                delta: toBalanceDelta(1_000_001, -1 ether),
+                trader: TRADER_A,
+                preSqrtPriceX96: SQRT_PRICE_1_1,
+                postSqrtPriceX96: post
+            })
+        );
+        uint256 sample = 1_000_001 * FeeMath.spotX18FromSqrtPrice(post) / 1e18;
+        uint256 volume = retainPpm + 500_000;
+        uint256 priceVolume = 2 * retainPpm + sample / 2;
+        _assertEwVwap(volume, priceVolume, priceVolume * 1e18 / volume);
+    }
 
     function _assertSufficientPriceLimitsAreEquivalent(bool zeroForOne, bool exactInput, bool protocolFeeOnInput)
         internal
@@ -487,7 +688,8 @@ contract DynamicFeeFacetTest is Test {
                 volDeviationAccumulator: 1000,
                 volCarryAccumulator: 1000,
                 shortImpactPpm: 5000,
-                shortLastTs: uint40(block.timestamp - 100)
+                shortLastTs: uint40(block.timestamp - 100),
+                volLastRefreshTs: 0
             })
         );
         minRouter.seedAddressBatchState(

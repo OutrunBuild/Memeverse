@@ -254,7 +254,7 @@ contract MemeversePreorderSettlementTest is Test, HookStorageHelper {
             uint256 weightedPriceVolume0,
             uint256 ewVWAPX18,,,
             uint24 volDeviationAccumulator,,
-            uint24 shortImpactPpm,
+            uint24 shortImpactPpm,,
         ) = lens.poolDynamicFeeState(IMemeverseUniswapHook(address(hook)), poolId);
 
         assertGt(weightedVolume0, 0, "weighted volume");

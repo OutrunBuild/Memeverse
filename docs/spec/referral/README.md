@@ -77,7 +77,7 @@
 
 - referee = account session 的 principal。当前实现：`MemeverseUniswapHookUpgradeable.sol::beginAccountSession` 捕获 `msg.sender` 为 principal，并要求 `principal.code.length > 0`（否则 `AccountSessionCallerMustHaveCode`）；swap 回调读 `MemeverseTransientState.activePrincipal()`，无 session 则 `AccountSessionNotActive`。因此公开 swap 的 principal 必然是 EIP-7702 delegated EOA 或合约账户——这就是「referee = 用户自己的钱包」的链上含义。
 - registrar 路径下，「referee 是用户自己的钱包（EIP-7702 EOA 或用户自己的合约钱包），不能是 registrar、中继或公共合约」是 registrar 的义务。Registry 只校验 `referee != 0`、`referrer != 0`、`referrer != referee`，不要求 `msg.sender == referee`（registrar 是受信任的）。
-- referrer = 链接地址。每一笔公开 swap 的 referrer 是这一笔的推荐人（§5.1）：地址有效时是 hookData 前 20 字节的地址，否则是绑定里的 referrer。绑定里的 referrer 在 registrar 路径下是它携带的地址，在 hook 首笔路径下是首笔那一笔的地址。
+- referrer = 链接地址。每一笔公开 swap 的 referrer 是这一笔的推荐人（§5.1）：地址有效时是 `hookData` 经 `SwapFacet.sol::_decodeReferrer` 解码出的版本化 v1 推荐人地址，否则是绑定里的 referrer。绑定里的 referrer 在 registrar 路径下是它携带的地址，在 hook 首笔路径下是首笔那一笔的地址。
 - 有效推荐人地址：`referrer != 0 && referrer != referee`。链上对 referrer 没有其它资格要求。
 - 自推荐：合约只挡 `referrer == referee`。挡法：registrar 绑定（`bindReferral`）对 `referrer == referee` revert `SelfReferral`（§6）；swap 路径上等于 principal 的地址按无效处理——等同没传地址：不回滚、不绑定，这一笔的推荐人回落到该用户绑定里的 referrer，未绑定则为无、不产生任何推荐经济（§5.1、§5.3）。第二钱包自绑无法用地址规则根除（§21）。
 - 关系一份、币种无关：一个 referee 在一条链上只有一份绑定；币种只影响 A、活跃和返佣币种，不影响绑定。
@@ -118,9 +118,13 @@
 
 ### 5.1 hookData 的推荐人地址
 
-- hookData 前 20 字节是推荐人地址（代码参数 `referrerHint`，即这一单是谁推荐的）。解码沿用现行 `SwapFacet.sol::_decodeReferrer`：取前 20 字节，长度 < 20 视为无推荐人。
-- 编码约定不变：caller 用 `abi.encodePacked(referrer)`；`abi.encode` 的左 padding 会被误读，禁止使用。
-- 每一笔公开 swap 都读这个地址；其余 hookData 语义不变。地址有效 = 非 0 且不等于交易者本人（principal）。有效时，这一笔的推荐人（swap referrer）就是该地址；没传、传 0、传本人时地址无效，不 revert、等同没传，这一笔的推荐人是该用户绑定里的 referrer，未绑定则为无。地址只在首笔写入绑定（§5.3）；首笔之后传地址只管这一笔、不写绑定（§5.4）。
+- `SwapFacet.sol::_decodeReferrer(bytes calldata hookData)` 按版本化可扩展信封解码推荐人地址（代码参数 `referrerHint`，即这一单是谁推荐的）：
+  - 空 `hookData`（`hookData.length == 0`）→ 无推荐人（返回 `address(0)`）。
+  - 首字节 `0x00` → revert `InvalidHookData()`（fail-closed 守卫，拦截 `abi.encode(referrer)` 的左填充及意外零前缀载荷）。
+  - 首字节 `0x01`（v1 推荐信封）→ 要求 `hookData.length >= 21`（不足 21 字节 revert `InvalidHookData()`），解码 `referrer = address(bytes20(hookData[1:21]))`；第 21 字节之后的尾随字节保留供未来扩展，v1 推荐解码忽略；`0x01 || bytes20(address(0))` 是合法的 v1 信封，表示无推荐人（返回 `address(0)`）。
+  - 其它任意非 `0x00`、非 `0x01` 首字节 → 视为非推荐用途的 `hookData`，返回 `address(0)` 且不 revert，为其它 `hookData` 消费方保留向前兼容性。
+- 编码约定：caller 携带推荐人时使用 `abi.encodePacked(uint8(1), referrer)`（无推荐人时传 `bytes("")`）；禁止使用 `abi.encode(referrer)`（其首字节 `0x00` 将直接触发 `InvalidHookData()` 回滚）。
+- 每一笔公开 swap 都读这个地址；其余 `hookData` 语义不变。地址有效 = 非 0 且不等于交易者本人（principal）。有效时，这一笔的推荐人（swap referrer）就是该地址；没传、解码为 `address(0)` 或等于本人时地址无效，不 revert、等同没传，这一笔的推荐人是该用户绑定里的 referrer，未绑定则为无。地址只在首笔写入绑定（§5.3）；首笔之后传地址只管这一笔、不写绑定（§5.4）。
 
 ```text
 swapReferrer(referee, x):                         // 这一笔的推荐人；onFirstSwap / onReferredSwap / 两个 preview 共用
@@ -478,7 +482,7 @@ bindReferral(referee, referrer):            // onlyRegistrar
 - 两个 preview 与两个入口（`onFirstSwap`、`onReferredSwap`）共用同一条「这一笔的推荐人」规则（`swapReferrer`，§5.1）与同一个纯计算部分，不写状态。`previewFirstSwap` 模拟 `onFirstSwap` 的绑定规则，按 `firstTradeAt = now` 计算完整的 730 / 365 天窗口。
 - preview == execution：报价的四条路径与执行共用 `OrdinarySwapMath` 的 discount 字段，不能复制费率公式；同一状态下报价与执行的推荐返佣、折扣一致。Lens 对预览结果做与 hook 相同的守卫：`返佣 + 折扣 > P` 时报价 revert `ReferralAmountExceedsProtocolFee()`，与执行一致。路径 2 的报价：`estimatedUserOutputAmount` = 请求净输出，`estimatedUserInputAmount` = 折后核心输出目标的曲线反推出的核心输入 + 未打折的 LP fee。报价与成交的逐 wei 相等在跨刻度位图字边界及恰好填满交易者内部价格限制时同样成立（见 §21.3）。
 - 绑定校验：Lens 在非零 trader、非零 `params.amountSpecified` 且 `hook.referralRegistry()` 非零的报价中，调用 preview 前校验 `registry.hook() == address(hook)`；不相等（Registry 尚未 `setHook` 或已绑定其它 hook）时以与执行相同的 `NotHook` 回滚，不返回报价（与 §19.2 的 fail-closed 要求同向）。零金额报价、`trader == address(0)` 与 `hook.referralRegistry() == address(0)` 不触发该检查（与既有预览路径一致）。`Registry.hook() == hook` 是正常部署不变量（`setHook` 一次性；cache resolved 前必有该 hook 的 `onFirstSwap` 成功调用），该 fail-closed 只在该不变量被破坏的部署态生效，不改写常态 preview == execution 口径（§17 第 9 条、[invariants.md](../invariants.md) INV-20）。测试 `test/referral/ReferralLensQuote.t.sol::test_RegistryHookUnbound_QuoteRevertsNotHook`、`::test_RegistryBoundToAnotherHook_QuoteRevertsNotHook`。
-- 成立前提：报价入口传入的 `referrerHint` 与实际执行时 `hookData` 前 20 字节一致，且其余状态相同；对全部用户状态成立（首笔、已交易未绑定、已绑定）。不带地址的报价（Lens / Router `quoteSwap`，等价 `referrerHint = address(0)`）就是「不传地址的那笔交易」的报价，只对不带地址的执行成立。
+- 成立前提：报价入口传入的 `referrerHint` 与实际执行时 `hookData` 经 `SwapFacet.sol::_decodeReferrer` 解码出的推荐人地址一致（v1 信封 `0x01 || bytes20(referrer)`，见 §5.1），且其余状态相同；对全部用户状态成立（首笔、已交易未绑定、已绑定）。不带地址的报价（Lens / Router `quoteSwap`，等价 `referrerHint = address(0)`）就是「不传地址的那笔交易」的报价，只对不带地址的执行成立。
 - 不带地址的报价对「带地址的执行」不是保守报价（§23.1 的 D2、D7）：执行按所传地址的档位与折扣设置结算，该地址的有效折扣更低时，报价承诺的金额优于成交——用户实付的协议费比报价多。传了地址的集成方必须用 `quoteSwapWithReferrer` 报同一个地址，不论用户处于哪种状态；是否带地址由各集成方自行决定，本规范不规定任何前端（含官方前端）是否带地址。
 
 下表是「交易前状态 × 报价入口带的地址 → 按谁计算」，即 §5.4 行为表的报价版；每一行的报价等于带同一个地址执行的成交。
@@ -647,6 +651,7 @@ event EpochStarted(uint64 epochStart);
 | 侧 | 错误 | 触发点 |
 | --- | --- | --- |
 | hook | `NotRegistry` | `payRebate` 的调用者不是 Registry |
+| hook | `InvalidHookData()` | `SwapFacet.sol::_decodeReferrer` 遇到首字节 `0x00`（拦截 `abi.encode(referrer)` 左填充及意外零前缀载荷），或首字节 `0x01` 但 `hookData.length < 21`（§5.1） |
 | hook | `ZeroAddress` | hook `initialize` 的 `referralRegistry_ == 0` |
 | hook | `InsufficientRebateCustody(Currency currency, uint256 available, uint256 required)` | `payRebate` 时 `rebateCustody` 不足（§10.4） |
 | hook | `ReferralAmountExceedsProtocolFee()` | hook 侧守恒防御检查：`返佣 + 折扣 > P`（§9.3）；Lens 报价对 Registry 预览结果做同一守卫（§12） |
@@ -714,7 +719,7 @@ event EpochStarted(uint64 epochStart);
 6. 活跃每 epoch 每 referee 至多一次，记给这一笔的推荐人——每个 referee 每 epoch 至多让一个推荐人的 `activeCount` 加 1；档位 = `max(activeCount[e], activeCount[e − 1])`（`e == 0` 时上一 epoch 取 0）；无逐关系循环、无批量任务。
 7. 期限独立：返佣 730 天、折扣 365 天，起点都是 `firstTradeAt`；折扣到期后折扣金额归国库，推荐返佣继续到 730 天；730 天后两者都停，pending 仍可领。
 8. 资格排除与配置期互检：PT/POL 与 `A = 0` 的币种不产生推荐返佣、折扣和活跃（正常 swap 成功、国库拿完整协议费）；配置期互检保证 `A > 0` 的币种必已注册为协议费币种（`setActivityThreshold` / `setProtocolFeeCurrency`，§9.3）。升级前遗留的 `(supported=false, A>0)` 状态：Registry 返回非零返佣或折扣时 hook 以 `ReferralCurrencyNotSupported(currency)` 回滚；返回 0 的 dust 不触发回滚、Registry 仍可能写活跃账本（残余风险，§21.2）。
-9. preview == execution（成立前提见 §12：报价入口的 `referrerHint` 与执行 `hookData` 前 20 字节一致且其余状态相同，对全部用户状态成立；不带地址的报价只对不带地址的执行成立；跨刻度位图字边界及恰好填满交易者内部价格限制时同样逐 wei 相等，见 §21.3）。
+9. preview == execution（成立前提见 §12：报价入口的 `referrerHint` 与执行 `hookData` 经 `SwapFacet.sol::_decodeReferrer` 解码出的推荐人地址一致（§5.1）且其余状态相同，对全部用户状态成立；不带地址的报价只对不带地址的执行成立；跨刻度位图字边界及恰好填满交易者内部价格限制时同样逐 wei 相等，见 §21.3）。
 10. cache 不变：`referralCache[principal].resolved` 为 true 当且仅当 hook 最近一次从 Registry 得到的 `firstTradeAt != 0`（Registry 如实返回时即 `firstTradeAt[principal] != 0`，§5.2）。
 11. 期限延长只向前；空档不补 pending、活跃、档位；已过期但新期限覆盖当前时间的关系才恢复（§18.4；「只向前」是治理承诺，不做链上强制）。
 12. 升级保留：Registry 升级不丢关系；hook 升级不丢 cache 和 Registry 地址。
@@ -879,7 +884,7 @@ address referralRegistry;      // initialize 一次性写入；存 storage，不
 - 返佣返现：地址主人可以把收到的返佣私下返还给用户（返佣变成返现）。总额仍受档位让利上限约束。
 - 报价后改设置：折扣设置随时可由地址主人修改，报价之后改低会让成交差于报价。用户靠滑点保护，金库不受损。
 - 报价与执行的地址不一致：集成方传了地址却用不带地址的报价，或报了另一个地址时，执行按所传地址的档位与折扣设置结算；所传地址的有效折扣更低时，报价承诺的金额优于成交。用户靠滑点保护，金库不受损。
-- hookData 编码写错：`abi.encode` 的左填充会把前 20 字节读成一个无人控制的地址——那一笔的返佣记到一个没人能领的地址，用户没有折扣。只发生在首笔时还会把用户绑到这个地址；集成方必须用 `abi.encodePacked`。
+- hookData 编码写错：`abi.encode(referrer)` 的首字节为 `0x00`，会被 `SwapFacet.sol::_decodeReferrer` 直接以 `InvalidHookData()` fail-closed 拦截，不再静默归因到无人控制的地址；但集成方若漏加版本前缀 `0x01` 而直接裸传 20 字节 `abi.encodePacked(referrer)`，首字节既非 `0x00` 也非 `0x01` 时会被视为非推荐用途载荷（返回 `address(0)`，不 revert、丢失归因），首字节恰为 `0x01` 且长度仅 20 字节时则回滚 `InvalidHookData()`——集成方携带推荐人时必须使用 `abi.encodePacked(uint8(1), referrer)`（§5.1）。
 - 归因规则在不可升级的 Lens 里：归因规则的一部分写在不可升级的 Lens 里，规则再改需要重新部署 Lens 与 Router。
 - 链下统计口径：链下统计不能再用绑定关系判断一笔返佣归谁，要读事件里的 `referrer`。
 
@@ -964,7 +969,7 @@ address referralRegistry;      // initialize 一次性写入；存 storage，不
 
 ### 22.5 完成标准
 
-当前状态（事实陈述，不是完成声明）：Registry、hook、Lens 与部署脚本已实现并有测试覆盖（§1），按笔归因与跨链同步删除的改动同样已实现并有测试覆盖。swap 四路径不变量套件（§22.2 第 5、6、10、11 条）已落地并通过（`test/referral/ReferralSwapInvariant.t.sol`）。fork 套件已运行通过：2026-12-19 以环境变量 `ETHEREUM_MAINNET_RPC` 与 `ETH_MAINNET_RPC` 同时指向公开归档端点（`foundry.toml` 的 `eth_mainnet` 读前者，`test/swap/fork/MemeverseSwapForkBase.sol::_setUpBase` 的跳过门读后者）运行 `test/referral/fork/ReferralSwapFork.t.sol`，9 passed / 0 failed。评审发现与修复状态以评审台账为准（未在本规范内改写）；2026-12-17 的多角度评审记录仍为待修复项。原跨刻度位图字边界与恰好填满交易者内部价格限制的偏差已由 v4 等构多段步进消除（§21.3、§23.3）。与下列标准的写法有出入的一处：部署断言只覆盖环境变量中配置了地址的币种（`UUSD` / `UETH` / `UBNB`，其阈值由脚本常量按 `decimals()` 换算），其余币种靠运维手册的人工检查与 setter 配置期互检（§9.3、§19.1 第 6 步），本节与 §22.3 的「凡 `activityThreshold[c] > 0` 的币种」不变量由配置期互检在写入时保证、升级前遗留状态按 §21.2 处置。下面各条是完成标准。
+当前状态（事实陈述，不是完成声明）：Registry、hook、Lens 与部署脚本已实现并有测试覆盖（§1），按笔归因与跨链同步删除的改动同样已实现并有测试覆盖。swap 四路径不变量套件（§22.2 第 5、6、10、11 条）已落地并通过（`test/referral/ReferralSwapInvariant.t.sol`）。fork 套件已运行通过：2026-12-19 使用公开归档端点运行 `test/referral/fork/ReferralSwapFork.t.sol`，9 passed / 0 failed。当前 `eth_mainnet` 和 fork 测试的跳过检查共用 `ETHEREUM_MAINNET_RPC`，详见[运行环境记录](../../IMPLEMENTATION_EVIDENCE.md#recorded-environment-constraints)。评审发现与修复状态以评审台账为准（未在本规范内改写）；2026-12-17 的多角度评审记录仍为待修复项。原跨刻度位图字边界与恰好填满交易者内部价格限制的偏差已由 v4 等构多段步进消除（§21.3、§23.3）。与下列标准的写法有出入的一处：部署断言只覆盖环境变量中配置了地址的币种（`UUSD` / `UETH` / `UBNB`，其阈值由脚本常量按 `decimals()` 换算），其余币种靠运维手册的人工检查与 setter 配置期互检（§9.3、§19.1 第 6 步），本节与 §22.3 的「凡 `activityThreshold[c] > 0` 的币种」不变量由配置期互检在写入时保证、升级前遗留状态按 §21.2 处置。下面各条是完成标准。
 
 - 按 policy 的 full gate 通过；`forge test` 全绿；新增测试覆盖 §22.1–§22.3。
 - 四路径 preview == 执行（相等断言经 Lens `quoteSwapWithReferrer` 且地址与执行 hookData 一致，覆盖 §12 表的全部状态；不带地址的 Router `quoteSwap` 只对不带地址的执行断言相等，见 §12）；LP fee 不因折扣变化（四条路径逐 wei 相等）；守恒等式成立。
@@ -994,7 +999,7 @@ address referralRegistry;      // initialize 一次性写入；存 storage，不
 | D4 | 事件 indexed：所有地址参数一律 indexed（每条事件不超过 3 个）（§14） | 事件是 ABI，部署后不可改。`ReferralRebateAccrued` 与 `RefereeDiscountApplied` 新增 indexed 的 referee / referrer / currency，每条事件 topic 数增加，索引器查询需据此设计 |
 | D5 | Lens 报价入口与 `SwapQuote` 字段（§12、§13.3）：Lens 保留 `quoteSwap`（签名不变）并新增 `quoteSwapWithReferrer`，两者都返回 `IMemeverseUniswapHook.SwapQuote`；`SwapQuote` 尾部追加 `referralRebateAmount`、`referralDiscountAmount`；`estimatedProtocolFeeAmount` 从毛协议费改为交易者实付协议费 `P − 折扣金额`。Router 侧入口见 D2 | Lens 与 `SwapQuote` 是对外 ABI，Lens 不可升级、只能重新部署；`estimatedProtocolFeeAmount` 的口径变更会影响按旧口径解读报价的集成方 |
 | D6 | 四路径折扣落点与 `onReferredSwap` 调用时机（§9.2）；路径 1 改变核心输入目标，路径 2 改变核心输出目标与 hook 在输出侧的预留额；LP fee 四条路径都不因折扣变化；交易者：固定输入时多得到输出，固定输出时少付输入 | 它决定各路径上交易者少付的实现方式——按核心交换是否改变实现交易者少付：路径 1、2 改变核心交换（核心目标按折扣金额调整），路径 3、4 的核心交换与无折扣时完全相同——以及 Registry 调用所在回调，属于资金流；路径 1、3、4 的落点由「折扣是协议费减免、交易者少付」与现行四路径结算数学推得；路径 2 的 LP fee 不变需要在未打折目标上多算一次曲线，是单独取值；此前未逐路径写明；交易者侧效果修正（2026-12-12，已获用户批准）：路径 2 取得的输出 = 请求净输出、少付输入币（原写法「请求净输出 + 折扣金额」在 v4 下不可实现，且不是手续费折扣）；LP fee 四条路径不变 |
-| D7 | 按笔归因、绑定只写一次（§4、§5、§12、§14）：每一笔公开 swap 读 hookData 前 20 字节的地址，地址有效（非 0 且不等于 principal）时，这一笔的推荐人就是该地址。档位、折扣设置、返佣收款人、活跃度记到谁名下与各事件的 `referrer` 全部用这一笔的推荐人；绑定只是没带有效地址时的默认值。绑定只在首笔交易时写一次，之后任何路径不改；首笔之后传地址只管这一笔，不写绑定 | 改变每一笔返佣与折扣的归属，属于资金流与产品语义 |
+| D7 | 按笔归因、绑定只写一次（§4、§5、§12、§14）：每一笔公开 swap 经 `SwapFacet.sol::_decodeReferrer` 解码版本化 `hookData` 推荐信封（v1 为 `0x01 || bytes20(referrer)`，见 §5.1），地址有效（非 0 且不等于 principal）时，这一笔的推荐人就是该地址。档位、折扣设置、返佣收款人、活跃度记到谁名下与各事件的 `referrer` 全部用这一笔的推荐人；绑定只是没带有效地址时的默认值。绑定只在首笔交易时写一次，之后任何路径不改；首笔之后传地址只管这一笔，不写绑定 | 改变每一笔返佣与折扣的归属，属于资金流与产品语义 |
 
 ### 23.2 hook 升级的 referralRegistry 专用守卫（已决定不加）
 

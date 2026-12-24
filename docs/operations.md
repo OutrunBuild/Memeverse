@@ -37,7 +37,7 @@
 
 新 uAsset 接入需要四个登记面，顺序敏感；统一入口为部署脚本 `MemeverseScript.s.sol::onboardUAsset`，脚本按 fail-closed 顺序写入并在每步后断言，任一漏配在部署/注册前失败，而不是用户注册时才 revert。
 
-1. launcher 面：`MemeverseLauncherUpgradeable.sol::setFundMetaData`（onlyOwner，入参校验 `ZeroInput` / `FundBasedAmountTooHigh` / `VirtualAssetsTooLow`）。漏配 → 注册路径 `MemeverseLaunchImpl.sol::registerMemeverse` 在 `fundMetaData.minTotalFund/fundBasedAmount` 为 0 时 revert `ZeroInput`，注册事务注册前 fail-fast。
+1. launcher 面：`MemeverseLauncherUpgradeable.sol::setFundMetaData`（onlyOwner，先校验 `_uAsset != address(0)` 否则 `ZeroInput`，再调用 `IERC20Metadata(_uAsset).decimals() == 18` 否则 `IMemeverseLauncher.InvalidUAssetDecimals(uint8 actual, uint8 expected)`，无代码地址在 `decimals()` 外调处 fail closed；并校验 `minTotalFund` / `fundBasedAmount` 的 `ZeroInput` / `FundBasedAmountTooHigh` / `VirtualAssetsTooLow`）。漏配 → 注册路径 `MemeverseLaunchImpl.sol::registerMemeverse` 在 `fundMetaData.minTotalFund/fundBasedAmount` 为 0 时 revert `ZeroInput`，注册事务注册前 fail-fast。
 2. POLendUpgradeable 面：`POLendUpgradeable.sol::setMaxSettlementDustReserve`（onlyOwner；`maxReserve == 0` 被 setter 以 `ZeroInput` 拒绝，其"未配置"哨兵语义由 `POLendUpgradeable.sol::registerLendMarket` / `_debtCapacity` / `fundSettlementDustReserve` 复用，不存在"已配置但禁用"状态）。漏配 → `POLendUpgradeable.sol::registerLendMarket` revert `InvalidConfig`，该调用发生在 `MemeverseLaunchImpl.sol::registerMemeverse` 内 token 部署之后、同一条注册事务里，注册事务本身（含已部署 token 克隆）原子回滚成立，但后果分两支——本链分支（`MemeverseRegistrationCenterUpgradeable.sol::_omnichainSend` 的 eid==0 同步回调 `MemeverseRegistrarAtLocal.sol::localRegistration`，与 center 侧 symbol/nonce 写同事务）任一 revert 整笔回滚、零残留、可干净重试；远端 fan-out 分支 center 事务已独立提交（nonce 已消耗、symbol 锁定至 endTime、该目标链 fan-out native 费已付且 LayerZero `refundAddress` 为 center 自身），远端投递 revert `InvalidConfig` 不属 spoke 重打名单——投递即吸收：emit `MemeverseReplicationFailed`、包清除，无重试落地路径，补配只惠及后续新注册（恢复路由详见下方远端注册失败恢复 runbook）。
 3. 可选 credit 面：`GenesisCreditRegistry.sol::deployCredit`（onlyOwner，per-uAsset CREATE3，同 uAsset 重复部署 revert）——仅启用 credit path 时执行。漏配 → `POLendUpgradeable.sol::leveragedGenesisWithCredit` revert `NoCreditForUAsset`，普通 genesis 路径不受影响。
 4. center 面（**最后**开启，完成标志）：`MemeverseRegistrationCenterUpgradeable.sol::setSupportedUAsset(uAsset, true)`（onlyOwner）。漏配 → 注册参数校验 `MemeverseRegistrationCenterUpgradeable.sol::_registrationParamValidation` 在 `supportedUAssets[uAsset]` 未配置时 revert `InvalidUAsset`，注册直接被拒；前三步 readiness 断言通过前不得开启。
@@ -51,7 +51,7 @@
 - 远端注册失败恢复 runbook：远端 fan-out 落点（`MemeverseRegistrarOmnichainUpgradeable.sol::_lzReceive` 经仅合约自身可调用的外部自调用 `registerMemeverseFromLz` 调 `MemeverseLaunchImpl.sol::registerMemeverse`）revert 按选择性 catch 路由分两支。重打名单 `{EnforcedPause, LaunchImplNotSet, PermissionDenied, ZeroInput, InvalidOmnichainId}` 与空 reason（OOG 嫌疑）→ 原样上抛，失败以 LayerZero failed message 滞留、可重投救活：owner 补条件（unpause / `setLaunchImpl` 补接线 / launcher ACL 与 fundMetaData 补配置 / endpoint registry 补链映射）后，任何人可带足 gas/value 经 LayerZero 重试令该消息落地。其余错误（含 `InvalidConfig`、未知 selector、`Panic`）→ 默认吸收：emit `MemeverseReplicationFailed(bytes32 indexed guid, bytes reason, string symbol)`、包正常清除（fan-out 消息不附带 value，无退款），补配只惠及后续新注册。若送达时 `endTime <= block.timestamp`（已过或恰到期），`MemeverseLaunchImpl.sol::registerMemeverse` revert `RegistrationExpired`（endTime 冻结在 `MemeverseParam`），该错误属 spoke 吸收集——吸收发事件、包正常清除，无需 endpoint 侧 clear/nilify 清账，该链不注册该 verse（部分部署，fail-closed），也不产出「注册即过期」的退化 Genesis verse；endTime 后该 symbol 可再注册（`MemeverseRegistrationCenterUpgradeable.sol::registration` 以 nonce+1 生成新 uniqueId）。hub 侧对称吸收（`RegistrationFailed` + 退款）的监控：退款额 = 本次投递实际携带 value，注定吸收的包可被任何人以 0 value 前跑清包——`RegistrationFailed.refundAmount ≈ 0` 且无前置正常投递记录即为该形态，用户预付 native drop 不可追回，按事件监控告警。
 - 升级约束（fan-out 消息格式兼容）：任何改动 `MemeverseRegistrationCenterUpgradeable.sol::_omnichainSend` 消息格式（`MemeverseParam` 布局或编码方式）的 UUPS 升级，必须与 spoke 侧 `MemeverseRegistrarOmnichainUpgradeable` 的协调升级同批评估——spoke 侧 `_lzReceive` 的 decode 在 try 之外，decode 失败整包上抛而非吸收，格式不兼容的 fan-out 消息会在 spoke 侧永久滞留（只能 clear/nilify 逐条清账）；spoke registrar 自身已 UUPS 化（原地升级、家族地址不变），格式变更必须同批升级两侧或保持向后兼容，不得单侧先行。
 - credit 面（`deployCredit`）与费分发 revert 无因果：费分发要求的是治理 incentivizer 的 treasury token 登记（`GovernanceCycleIncentivizerUpgradeable.sol::recordTreasuryIncome` revert `NonTreasuryToken`），属独立第五个登记面，不在本 checklist 顺序内。
-- 18-dec 约束：credit path 只支持 `uAsset.decimals() == 18`（`deployCredit` revert `InvalidUAssetDecimals`）。
+- 18-dec 约束：Launcher 在 `MemeverseLauncherUpgradeable.sol::setFundMetaData` 处（所有 `uAsset` 的必经配置入口）强制 `uAsset.decimals() == 18`（revert `IMemeverseLauncher.InvalidUAssetDecimals(uint8 actual, uint8 expected)`）；`GenesisCreditRegistry.sol::deployCredit`（`InvalidUAssetDecimals`）与 `POLendUpgradeable.sol::leveragedGenesisWithCredit`（`CreditDecimalsMismatch`）保留各自 18-decimal 校验作为纵深防御（见 [docs/spec/verse/config-matrix.md §2](spec/verse/config-matrix.md)）。
 - `setFundMetaData` 为全局活读配置：owner 调整立即影响 Genesis 期 verse 的启动门槛、铸币比、V 缓冲与杠杆上限（已 `Locked` verse 不受影响）；四处决策点与方向性影响见 [docs/spec/verse/config-matrix.md §2 注](spec/verse/config-matrix.md)。
 
 #### 3.1.2 registrar 指针更换与 inbound 解锁 runbook
@@ -818,7 +818,7 @@ Registry 侧错误（鉴权、参数校验等）以 [spec/referral/README.md §1
 
 #### 3.11.3 返佣记账（`onReferredSwap`）只在 swap unlock session 内执行
 
-- 返佣记账即 hook 在 swap 结算内调 Registry `onReferredSwap(principal, referrerHint, currency, P)`（第二位入参 `referrerHint` 是这一笔 `hookData` 前 20 字节解码出的推荐人地址：有效时这一笔按该地址算，无效时按用户绑定的推荐人算；该调用不写绑定），只在普通 swap 路径发生，是 swap 路径上唯一的 Registry 记账入口。
+- 返佣记账即 hook 在 swap 结算内调 Registry `onReferredSwap(principal, referrerHint, currency, P)`（第二位入参 `referrerHint` 是这一笔 `hookData` 经 `SwapFacet.sol::_decodeReferrer` 解码出的版本化 v1 推荐人地址，编码格式 `abi.encodePacked(uint8(1), referrer)`，见 [spec/referral/README.md §5.1](spec/referral/README.md)：有效时这一笔按该地址算，无效时按用户绑定的推荐人算；该调用不写绑定），只在普通 swap 路径发生，是 swap 路径上唯一的 Registry 记账入口。
 - swap 回调调用面：`onFirstSwap` / `onReferredSwap` 的调用点全部位于 PoolManager unlock session 内，`SwapFacet` logic 函数开头检查 `address(this) != __self` 防直接 CALL。
 - CEI 顺序：Registry 记账（effect）→ 国库 take → 返佣 custody take → `ProtocolFeeCollected`；`ProtocolFeeCollected.amount` = 国库实收（经 `SwapFacet.sol::_takeToTreasury` 转出）。对账式：`ProtocolFeeCollected.amount + ReferralRebateAccrued.amount + RefereeDiscountApplied.amount = protocolFee`（即折扣前毛协议费 `P`；后两项在该笔金额为 0 时不发事件，按 0 计）。推荐返佣的 CEI 时序、守恒与对账式唯一权威见 [spec/referral/README.md §9.3](spec/referral/README.md)；swap 四路径结算本体见 [spec/swap/uniswap-v4.md](spec/swap/uniswap-v4.md)。
 
@@ -826,7 +826,7 @@ Registry 侧错误（鉴权、参数校验等）以 [spec/referral/README.md §1
 
 GenesisCredit 是 per-uAsset ERC20+OFT 凭证，固定 18 decimals，与某个 18-dec `uAsset` raw-unit 1:1 对应（符号约定 `cr` + uAsset symbol，如 `crUUSD`）。`leveragedGenesisWithCredit` 用它抵扣杠杆利息，等价"免费借贷参与创世"。
 
-> 精度约束：（描述性背景（context/rationale）：当前 credit path 只支持 `uAsset.decimals() == 18`）。非 18-dec `uAsset`（如 6-dec 稳定币）可走普通 `genesis` / `leveragedGenesis`，但不得部署 GenesisCredit、不得启用 `leveragedGenesisWithCredit`；否则 `1e18` raw credit 会被当作 `1e18` raw uAsset 利息，导致 debt / launch gate / YT / residual 按错误数量级计算。
+> 精度约束：（描述性背景（context/rationale）：Launcher 在 `MemeverseLauncherUpgradeable.sol::setFundMetaData` 处（所有 `uAsset` 的必经配置入口）强制 `uAsset.decimals() == 18`，revert `IMemeverseLauncher.InvalidUAssetDecimals(uint8 actual, uint8 expected)`，使所有协议支持的 `uAsset` 与固定 18 decimals 的 GenesisCredit 统一 raw-unit 标度；`GenesisCreditRegistry.sol::deployCredit` 的 `InvalidUAssetDecimals` 与 `POLendUpgradeable.sol::leveragedGenesisWithCredit` 的 `CreditDecimalsMismatch` 保留作为纵深防御，避免不同精度 `uAsset` 与 `1e18` raw credit 混栏导致 debt / launch gate / YT / residual 数量级错算）。
 
 #### 部署时序
 
@@ -838,7 +838,7 @@ GenesisCredit 是 per-uAsset ERC20+OFT 凭证，固定 18 decimals，与某个 1
 
 - owner-only；`uAsset != address(0)`。
 - `delegate != address(0)`：delegate 是 GenesisCredit 初始 owner / LayerZero admin delegate；零值调 `deployCredit` 直接 revert `ZeroDelegate()`（描述性背景（context/rationale）：零 delegate 时构造链由 OZ Ownable v5 构造器零地址校验先于 OAppCore 触发 revert，入口校验保证 fail-fast 与清晰错误）。
-- `uAsset.decimals() == 18`：GenesisCredit 固定 18 decimals，credit path 要求 credit 与 `uAsset` 同 raw-unit 口径；非 18-dec `uAsset` 调 `deployCredit` 直接 revert `InvalidUAssetDecimals`，部署前运维必须核验该 `uAsset` decimals。
+- `uAsset.decimals() == 18`：Launcher 已在 `MemeverseLauncherUpgradeable.sol::setFundMetaData` 处（所有 `uAsset` 的必经配置入口）强制 `uAsset.decimals() == 18`（`IMemeverseLauncher.InvalidUAssetDecimals(uint8 actual, uint8 expected)`），`deployCredit` 保留 `InvalidUAssetDecimals` 作为纵深防御，对 `decimals() != 18` 的 `uAsset` 直接 revert，部署前运维必须核验该 `uAsset` decimals。
 - CREATE3 部署 GenesisCredit（ERC20+OFT），初始化 `name / symbol / delegate`。
 - 成功后返回（或可经 `creditOf(uAsset)` 读到）GenesisCredit 地址；同 `uAsset` 重复部署 revert（salt consumed）。
 - 部署后须把目标链设为 peer（OFT `setPeer`），否则跨链桥 revert。
@@ -849,8 +849,8 @@ GenesisCredit 是 per-uAsset ERC20+OFT 凭证，固定 18 decimals，与某个 1
 ```bash
 # 1) 按需部署 per-uAsset GenesisCredit（GenesisCreditRegistry owner 私钥）
 #    $CREDIT_FACTORY = 脚本部署输出，或 cast call $POLEND_PROXY "creditFactory()(address)" 读回
-#    name/symbol 取值：符号约定 "cr" + uAsset symbol（如 crUUSD）；$UASSET 必须 18-dec，
-#    非 18-dec revert InvalidUAssetDecimals；$DELEGATE = credit 初始 owner / LZ admin delegate
+#    name/symbol 取值：符号约定 "cr" + uAsset symbol（如 crUUSD）；$UASSET 必须为 18 decimals，
+#    decimals() != 18 时 revert InvalidUAssetDecimals；$DELEGATE = credit 初始 owner / LZ admin delegate
 #    （$DELEGATE 须非零：零地址由 deployCredit 入口以 ZeroDelegate() 拒绝；home 链上它就是 setMerkleRoot 操作方）
 cast send $CREDIT_FACTORY "deployCredit(address,string,string,address)" \
   $UASSET "cr<SYMBOL>" "cr<SYMBOL>" $DELEGATE \

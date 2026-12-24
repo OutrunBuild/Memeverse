@@ -1011,7 +1011,7 @@ contract ReferralSwapInvariantHandler is Test {
         vm.revertToState(snapshot);
 
         r.real = _measure(
-            trader, s.poolIndex, params, s.hint == address(0) ? bytes("") : abi.encodePacked(s.hint), limitX96
+            trader, s.poolIndex, params, s.hint == address(0) ? bytes("") : abi.encodePacked(uint8(1), s.hint), limitX96
         );
 
         // P is what the treasury received when nobody was referred: the whole protocol fee of the request.

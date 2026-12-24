@@ -26,9 +26,9 @@ import {
 
 /// @title MemeverseYTFlashSwapRouterTest
 /// @notice Task 3 unit tests cover every public entry guard and one-shot callback guard; Task 4 adds the real buy
-///         settlement coverage (positive flow, cost/delta/split/residual guards, dust, packed referrer, single swap,
+///         settlement coverage (positive flow, cost/delta/split/residual guards, dust, v1 referrer, single swap,
 ///         and both currency-ordering mappings). Task 5 adds the real exact YT -> POL sell coverage (positive flow,
-///         debt/delta/merge/min guards, dust, packed referrer, single swap).
+///         debt/delta/merge/min guards, dust, v1 referrer, single swap).
 contract MemeverseYTFlashSwapRouterTest is Test {
     uint256 internal constant VERSE_ID = 42;
     uint256 internal constant VERSE_ID_B = 43;
@@ -853,10 +853,10 @@ contract MemeverseYTFlashSwapRouterTest is Test {
         assertEq(pol.balanceOf(address(router)), 1);
     }
 
-    /// @dev A non-zero referrer is forwarded as packed bytes; a zero referrer is forwarded as empty hookData.
-    function test_BuyUsesPackedReferrer() public {
+    /// @dev A non-zero referrer is forwarded in a v1 envelope; a zero referrer is forwarded as empty hookData.
+    function test_BuyUsesV1Referrer() public {
         _doSuccessfulBuy(BUY_Y, BUY_R, referrer);
-        assertEq(manager.lastHookData(), abi.encodePacked(referrer));
+        assertEq(manager.lastHookData(), abi.encodePacked(hex"01", referrer));
 
         _doSuccessfulBuy(BUY_Y, BUY_R, address(0));
         assertEq(manager.lastHookData(), bytes(""));
@@ -1376,10 +1376,10 @@ contract MemeverseYTFlashSwapRouterTest is Test {
         assertEq(pol.balanceOf(address(router)), 1);
     }
 
-    /// @dev A non-zero referrer is forwarded as packed bytes; a zero referrer is forwarded as empty hookData.
-    function test_SellUsesPackedReferrer() public {
+    /// @dev A non-zero referrer is forwarded in a v1 envelope; a zero referrer is forwarded as empty hookData.
+    function test_SellUsesV1Referrer() public {
         _doSuccessfulSell(SELL_Y, SELL_Q, referrer);
-        assertEq(manager.lastHookData(), abi.encodePacked(referrer));
+        assertEq(manager.lastHookData(), abi.encodePacked(hex"01", referrer));
 
         _doSuccessfulSell(SELL_Y, SELL_Q, address(0));
         assertEq(manager.lastHookData(), bytes(""));

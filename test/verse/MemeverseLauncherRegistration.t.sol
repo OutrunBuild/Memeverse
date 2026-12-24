@@ -168,6 +168,7 @@ contract MemeverseLauncherRegistrationTest is Test, MemeverseLauncherTestHelper 
         );
         launcher = IMemeverseLauncher(launcherProxy);
 
+        vm.mockCall(address(0x7777), abi.encodeWithSignature("decimals()"), abi.encode(uint8(18)));
         proxyDeployer.setNextDeployments(address(memecoin), address(pol));
 
         vm.startPrank(OWNER);

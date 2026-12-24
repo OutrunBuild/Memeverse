@@ -604,6 +604,11 @@ contract MemeverseUniswapHookIntegrationTest is RealisticSwapIntegrationBase {
         );
         assertEq(afterQuote.shortImpactPpm, beforeQuote.shortImpactPpm, string.concat(caller, " short impact"));
         assertEq(afterQuote.shortLastTs, beforeQuote.shortLastTs, string.concat(caller, " short timestamp"));
+        assertEq(
+            afterQuote.volLastRefreshTs,
+            beforeQuote.volLastRefreshTs,
+            string.concat(caller, " volatility refresh timestamp")
+        );
     }
 
     function _assertLensBridgeAndExecutionAgree(bool zeroForOne, int256 amountSpecified, bool protocolFeeOnInput)
@@ -669,7 +674,7 @@ contract MemeverseUniswapHookIntegrationTest is RealisticSwapIntegrationBase {
         emit IMemeverseUniswapHook.LPFeeCollected(
             poolId, lpFeeCurrency, lensQuote.estimatedLpFeeAmount, expectedCumulativeFeePerShare
         );
-        BalanceDelta delta = integrator.swap(key, params, address(this), abi.encodePacked(referrer));
+        BalanceDelta delta = integrator.swap(key, params, address(this), abi.encodePacked(hex"01", referrer));
         hook.endAccountSession();
         ExecutionAccountingSnapshot memory afterSwap = _executionAccountingSnapshot();
 

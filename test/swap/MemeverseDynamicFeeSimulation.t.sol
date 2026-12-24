@@ -11,6 +11,7 @@ contract MemeverseDynamicFeeSimulation is Test {
     uint256 internal constant PRECISION = 1e18;
     uint256 internal constant BPS_BASE = 10_000;
     uint256 internal constant PPM_BASE = 1_000_000;
+    uint256 internal constant PIF_DECAY_REF_PPM = 10_000;
     uint256 internal constant Q96 = 1 << 96;
     uint256 internal constant U = 1e18;
 
@@ -59,6 +60,7 @@ contract MemeverseDynamicFeeSimulation is Test {
         uint256 volDeviationAccumulator;
         uint256 volCarryAccumulator;
         uint256 volLastMoveTs;
+        uint256 volLastRefreshTs;
         uint256 shortImpactPpm;
         uint256 shortLastTs;
     }
@@ -157,6 +159,7 @@ contract MemeverseDynamicFeeSimulation is Test {
             volDeviationAccumulator: 0,
             volCarryAccumulator: 0,
             volLastMoveTs: 0,
+            volLastRefreshTs: 0,
             shortImpactPpm: 0,
             shortLastTs: 0
         });
@@ -197,7 +200,15 @@ contract MemeverseDynamicFeeSimulation is Test {
         }
 
         uint256 elapsed = block.timestamp > ewState.volLastMoveTs ? block.timestamp - ewState.volLastMoveTs : 0;
-        if (elapsed < cfg.volFilterPeriodSec) return;
+        bool fullDecay =
+            ewState.volLastMoveTs != 0 && elapsed >= cfg.volDecayPeriodSec && ewState.volDeviationAccumulator != 0;
+        // Full decay is measured from the last movement even if the filter window just restarted.
+        if (
+            !fullDecay
+                && (elapsed < cfg.volFilterPeriodSec
+                    || block.timestamp < ewState.volLastRefreshTs + cfg.volFilterPeriodSec)
+        ) return;
+        ewState.volLastRefreshTs = block.timestamp;
 
         ewState.volAnchorSqrtPriceX96 = prePrice;
         if (ewState.volLastMoveTs != 0 && elapsed < cfg.volDecayPeriodSec) {
@@ -339,6 +350,7 @@ contract MemeverseDynamicFeeSimulation is Test {
 
         uint256 spotX18 = _spotX18FromSqrtPrice(postPrice);
         uint256 priceVolume = (volume0 * spotX18) / PRECISION;
+        if (pifPpm == 0 || priceVolume == 0) return;
 
         if (ewState.weightedVolume0 == 0) {
             ewState.weightedVolume0 = volume0;
@@ -346,10 +358,15 @@ contract MemeverseDynamicFeeSimulation is Test {
             ewState.ewVWAPX18 = spotX18;
         } else {
             uint256 alpha = cfg.alpha;
-            uint256 alphaR = PPM_BASE - alpha;
-            ewState.weightedVolume0 = (alpha * volume0 + alphaR * ewState.weightedVolume0) / PPM_BASE;
-            ewState.weightedPriceVolume0 = (alpha * priceVolume + alphaR * ewState.weightedPriceVolume0) / PPM_BASE;
-            ewState.ewVWAPX18 = (ewState.weightedPriceVolume0 * PRECISION) / ewState.weightedVolume0;
+            uint256 decay = pifPpm >= PIF_DECAY_REF_PPM ? alpha : alpha * pifPpm / PIF_DECAY_REF_PPM;
+            uint256 retain = PPM_BASE - decay;
+            // Round the new contribution and the retained history separately.
+            ewState.weightedVolume0 = alpha * volume0 / PPM_BASE + retain * ewState.weightedVolume0 / PPM_BASE;
+            ewState.weightedPriceVolume0 =
+                alpha * priceVolume / PPM_BASE + retain * ewState.weightedPriceVolume0 / PPM_BASE;
+            if (ewState.weightedVolume0 != 0) {
+                ewState.ewVWAPX18 = (ewState.weightedPriceVolume0 * PRECISION) / ewState.weightedVolume0;
+            }
         }
     }
 

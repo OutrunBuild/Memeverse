@@ -241,10 +241,10 @@ contract MemeverseYTFlashSwapRouter is SafeCallback, ReentrancyGuardTransient, I
         }
     }
 
-    /// @dev Encodes the referrer for the single underlying PT/POL swap. Zero referrer means empty hookData; a non-zero
-    ///      referrer is packed (not abi-encoded).
+    /// @dev Encodes the referrer for the single underlying PT/POL swap using the version-1 hookData envelope
+    ///      (`0x01 || bytes20(referrer)`). Zero referrer means empty hookData.
     function _hookData(address referrer) internal pure returns (bytes memory) {
-        return referrer == address(0) ? bytes("") : abi.encodePacked(referrer);
+        return referrer == address(0) ? bytes("") : abi.encodePacked(uint8(1), referrer);
     }
 
     /// @dev Approves `spender` for exactly `amount` in a single call. The buy uses one approve(y) before split; the

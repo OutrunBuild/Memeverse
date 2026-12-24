@@ -338,6 +338,8 @@ contract MemeverseScriptLauncherDeploymentTest is Test {
     address internal readySwapHook;
 
     function setUp() external {
+        vm.mockCall(UETH, abi.encodeWithSignature("decimals()"), abi.encode(uint8(18)));
+        vm.mockCall(UUSD, abi.encodeWithSignature("decimals()"), abi.encode(uint8(18)));
         scriptHarness = new TestableMemeverseScript();
         productionHarness = new ProductionFaithfulMemeverseScript();
         outrunDeployer = new MockScriptOutrunDeployer();

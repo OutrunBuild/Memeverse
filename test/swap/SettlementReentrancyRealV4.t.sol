@@ -138,12 +138,12 @@ contract SettlementReentrancyRealV4Test is Test, HookStorageHelper {
         ReferralRegistryMock registry = referralRegistryOf(address(hook));
         registry.setSplitBps(REBATE_BPS, 0);
 
-        _executeReentrantSettlement(abi.encodePacked(referrer), true);
+        _executeReentrantSettlement(abi.encodePacked(hex"01", referrer), true);
 
         uint256 rebateCustody = hook.rebateCustodyOf(publicPoolKey.currency0);
         assertTrue(callbackToken.reentrySwapExecuted(), "reentrant swap completed");
         // The reentrant swap ran under this contract's session, so it was that principal's first public
-        // swap: the packed referrer bound, and the same settlement asked the Registry for the split.
+        // swap: the v1 referrer bound, and the same settlement asked the Registry for the split.
         (address boundReferrer,,) = hook.referralCacheOf(address(this));
         assertEq(boundReferrer, referrer, "referrer bound by the reentrant swap");
         assertEq(registry.referredSwapCallCount(), 1, "reentrant swap accounted with the Registry once");

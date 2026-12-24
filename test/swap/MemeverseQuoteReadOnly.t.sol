@@ -78,7 +78,7 @@ contract MemeverseQuoteReadOnlyInvariantTest is Test, HookStorageHelper {
     /// @dev Captures all `DynamicFeeState` fields into a flat uint256 array so two snapshots can be
     ///      compared field-by-field. Comparing the struct memory pointer is not possible in Solidity, and
     ///      a single packed hash would hide which field drifted; per-field assertEq pinpoints regressions.
-    function _snapshotFeeState(PoolId id) internal view returns (uint256[9] memory snap) {
+    function _snapshotFeeState(PoolId id) internal view returns (uint256[10] memory snap) {
         IDynamicFeeFacet.DynamicFeeState memory s = hook.dynamicFeeStateOf(id);
         snap[0] = s.weightedVolume0;
         snap[1] = s.weightedPriceVolume0;
@@ -89,9 +89,10 @@ contract MemeverseQuoteReadOnlyInvariantTest is Test, HookStorageHelper {
         snap[6] = uint256(s.volCarryAccumulator);
         snap[7] = uint256(s.shortImpactPpm);
         snap[8] = uint256(s.shortLastTs);
+        snap[9] = uint256(s.volLastRefreshTs);
     }
 
-    function _assertFeeStateUnchanged(uint256[9] memory pre, uint256[9] memory post) internal pure {
+    function _assertFeeStateUnchanged(uint256[10] memory pre, uint256[10] memory post) internal pure {
         // On the first-ever quote the storage state is all-zero, so `quote` hits the
         // `volAnchorSqrtPriceX96 == 0 -> params.preSqrtPriceX96` branch on a memory copy. If that refresh
         // were ever redirected to storage, `volAnchorSqrtPriceX96` would flip from 0 to preSqrtPriceX96
@@ -105,6 +106,7 @@ contract MemeverseQuoteReadOnlyInvariantTest is Test, HookStorageHelper {
         assertEq(post[6], pre[6], "volCarryAccumulator mutated");
         assertEq(post[7], pre[7], "shortImpactPpm mutated");
         assertEq(post[8], pre[8], "shortLastTs mutated");
+        assertEq(post[9], pre[9], "volLastRefreshTs mutated");
     }
 
     /// @notice A direct ordinary CALL to `quoteSwapFeeWithContext` must not mutate any dynamic fee state.
@@ -114,7 +116,7 @@ contract MemeverseQuoteReadOnlyInvariantTest is Test, HookStorageHelper {
         SwapParams memory params =
             SwapParams({zeroForOne: true, amountSpecified: -100 ether, sqrtPriceLimitX96: TickMath.MIN_SQRT_PRICE + 1});
 
-        uint256[9] memory pre = _snapshotFeeState(poolId);
+        uint256[10] memory pre = _snapshotFeeState(poolId);
 
         // Ordinary CALL — NOT routed through the Lens STATICCALL. This exercises the exact path that the
         // EIP-214 static flag does NOT protect. `quoteSwapFeeWithContext` is non-view (delegatecall) so a
@@ -125,7 +127,7 @@ contract MemeverseQuoteReadOnlyInvariantTest is Test, HookStorageHelper {
         // The quote must still return a sane value — read-only does not mean no-op.
         assertGt(quote.feeBps, 0, "quote returned zero fee");
 
-        uint256[9] memory post = _snapshotFeeState(poolId);
+        uint256[10] memory post = _snapshotFeeState(poolId);
         _assertFeeStateUnchanged(pre, post);
     }
 
@@ -137,7 +139,7 @@ contract MemeverseQuoteReadOnlyInvariantTest is Test, HookStorageHelper {
         SwapParams memory params =
             SwapParams({zeroForOne: true, amountSpecified: -100 ether, sqrtPriceLimitX96: TickMath.MIN_SQRT_PRICE + 1});
 
-        uint256[9] memory beforeFirst = _snapshotFeeState(poolId);
+        uint256[10] memory beforeFirst = _snapshotFeeState(poolId);
         IMemeverseUniswapHook(address(hook))
             .quoteSwapFeeWithContext(poolId, params, address(this), SQRT_PRICE_1_1, 1_000_000 ether, true);
         _assertFeeStateUnchanged(beforeFirst, _snapshotFeeState(poolId));
@@ -145,7 +147,7 @@ contract MemeverseQuoteReadOnlyInvariantTest is Test, HookStorageHelper {
         // Warp past the volatility refresh window so the next quote takes the `shouldRefresh` branch.
         vm.warp(block.timestamp + 1 days);
 
-        uint256[9] memory beforeSecond = _snapshotFeeState(poolId);
+        uint256[10] memory beforeSecond = _snapshotFeeState(poolId);
         IMemeverseUniswapHook(address(hook))
             .quoteSwapFeeWithContext(poolId, params, address(this), SQRT_PRICE_1_1, 1_000_000 ether, true);
         _assertFeeStateUnchanged(beforeSecond, _snapshotFeeState(poolId));
@@ -205,7 +207,7 @@ contract MemeverseQuoteReadOnlyInvariantTest is Test, HookStorageHelper {
     function testQuoteSwapFeeWithContext_ZeroAmountAllowsZeroContext() external {
         hook.setPublicSwapResumeTime(address(token0), address(token1), uint40(block.timestamp + 1 hours));
         SwapParams memory params = SwapParams({zeroForOne: true, amountSpecified: 0, sqrtPriceLimitX96: 0});
-        uint256[9] memory beforeQuote = _snapshotFeeState(poolId);
+        uint256[10] memory beforeQuote = _snapshotFeeState(poolId);
 
         IDynamicFeeFacet.PreparedSwapFee memory quote =
             IMemeverseUniswapHook(address(hook)).quoteSwapFeeWithContext(poolId, params, address(this), 0, 0, true);

@@ -48,7 +48,8 @@ contract DynamicFeeMathTest is Test {
             volDeviationAccumulator: 0,
             volCarryAccumulator: 0,
             shortImpactPpm: 0,
-            shortLastTs: 0
+            shortLastTs: 0,
+            volLastRefreshTs: 0
         });
     }
 
@@ -372,50 +373,70 @@ contract DynamicFeeMathTest is Test {
         uint24 halfDecayed = uint24(FullMath.mulDiv(acc, DynamicFeeMath.VOL_DECAY_FACTOR_BPS, FeeMath.BPS_BASE));
 
         // 1. elapsed < 10 (filter period) → no refresh, zero carry.
-        (bool shouldRefresh, uint24 refreshedCarry) = DynamicFeeMath.volatilityRefreshPlan(995, acc);
+        (bool shouldRefresh, uint24 refreshedCarry) = DynamicFeeMath.volatilityRefreshPlan(995, 0, acc);
         assertFalse(shouldRefresh, "elapsed 5 no refresh");
         assertEq(refreshedCarry, 0, "elapsed 5 zero carry");
 
         // 2. elapsed == 10 (filter boundary) → refresh, half-decayed carry.
-        (shouldRefresh, refreshedCarry) = DynamicFeeMath.volatilityRefreshPlan(990, acc);
+        (shouldRefresh, refreshedCarry) = DynamicFeeMath.volatilityRefreshPlan(990, 0, acc);
         assertTrue(shouldRefresh, "elapsed 10 refresh");
         assertEq(refreshedCarry, halfDecayed, "elapsed 10 half-decayed carry");
         assertEq(refreshedCarry, 500, "elapsed 10 carry value");
 
         // 3. elapsed == 59 (decay branch end) → refresh, half-decayed carry.
-        (shouldRefresh, refreshedCarry) = DynamicFeeMath.volatilityRefreshPlan(941, acc);
+        (shouldRefresh, refreshedCarry) = DynamicFeeMath.volatilityRefreshPlan(941, 0, acc);
         assertTrue(shouldRefresh, "elapsed 59 refresh");
         assertEq(refreshedCarry, halfDecayed, "elapsed 59 half-decayed carry");
 
         // 4. elapsed == 60 (reset boundary) → refresh, zero carry (60 < 60 is false).
-        (shouldRefresh, refreshedCarry) = DynamicFeeMath.volatilityRefreshPlan(940, acc);
+        (shouldRefresh, refreshedCarry) = DynamicFeeMath.volatilityRefreshPlan(940, 0, acc);
         assertTrue(shouldRefresh, "elapsed 60 refresh");
         assertEq(refreshedCarry, 0, "elapsed 60 zero carry");
 
         // 5. elapsed > 60 → refresh, zero carry.
-        (shouldRefresh, refreshedCarry) = DynamicFeeMath.volatilityRefreshPlan(939, acc);
+        (shouldRefresh, refreshedCarry) = DynamicFeeMath.volatilityRefreshPlan(939, 0, acc);
         assertTrue(shouldRefresh, "elapsed 61 refresh");
         assertEq(refreshedCarry, 0, "elapsed 61 zero carry");
 
         // 6. lastMoveTs == 0 → refresh (elapsed >= 10), zero carry (lastMoveTs != 0 short-circuit).
-        (shouldRefresh, refreshedCarry) = DynamicFeeMath.volatilityRefreshPlan(0, acc);
+        (shouldRefresh, refreshedCarry) = DynamicFeeMath.volatilityRefreshPlan(0, 0, acc);
         assertTrue(shouldRefresh, "zero lastMoveTs refresh");
         assertEq(refreshedCarry, 0, "zero lastMoveTs zero carry");
 
         // 7. block.timestamp == lastMoveTs (elapsed 0) → no refresh.
-        (shouldRefresh, refreshedCarry) = DynamicFeeMath.volatilityRefreshPlan(uint40(block.timestamp), acc);
+        (shouldRefresh, refreshedCarry) = DynamicFeeMath.volatilityRefreshPlan(uint40(block.timestamp), 0, acc);
         assertFalse(shouldRefresh, "same ts no refresh");
         assertEq(refreshedCarry, 0, "same ts zero carry");
 
         // 8. block.timestamp < lastMoveTs (future lastMoveTs, elapsed 0) → no refresh.
-        (shouldRefresh, refreshedCarry) = DynamicFeeMath.volatilityRefreshPlan(uint40(block.timestamp) + 5, acc);
+        (shouldRefresh, refreshedCarry) = DynamicFeeMath.volatilityRefreshPlan(uint40(block.timestamp) + 5, 0, acc);
         assertFalse(shouldRefresh, "future lastMoveTs no refresh");
         assertEq(refreshedCarry, 0, "future lastMoveTs zero carry");
 
         // 9. volDeviationAccumulator == 0 (decay branch) → refresh, zero carry.
-        (shouldRefresh, refreshedCarry) = DynamicFeeMath.volatilityRefreshPlan(990, 0);
+        (shouldRefresh, refreshedCarry) = DynamicFeeMath.volatilityRefreshPlan(990, 0, 0);
         assertTrue(shouldRefresh, "zero accumulator refresh");
         assertEq(refreshedCarry, 0, "zero accumulator zero carry");
+    }
+
+    /// @notice The latest move or refresh starts a new filter window, except at hard expiry.
+    function test_VolatilityRefreshUsesBothClocks() external {
+        vm.warp(1000);
+        (bool refresh, uint24 carry) = DynamicFeeMath.volatilityRefreshPlan(950, 991, 1001);
+        assertFalse(refresh);
+        assertEq(carry, 0);
+        (refresh, carry) = DynamicFeeMath.volatilityRefreshPlan(991, 950, 1001);
+        assertFalse(refresh);
+        assertEq(carry, 0);
+        (refresh, carry) = DynamicFeeMath.volatilityRefreshPlan(950, 990, 1001);
+        assertTrue(refresh);
+        assertEq(carry, 500);
+        (refresh, carry) = DynamicFeeMath.volatilityRefreshPlan(940, 999, 1001);
+        assertTrue(refresh);
+        assertEq(carry, 0);
+        (refresh, carry) = DynamicFeeMath.volatilityRefreshPlan(940, 999, 0);
+        assertFalse(refresh);
+        assertEq(carry, 0);
     }
 
     /// @notice `normalizedLaunchDecayWad` is exactly 1e18 at elapsed=0, exactly 0 at elapsed=duration, and

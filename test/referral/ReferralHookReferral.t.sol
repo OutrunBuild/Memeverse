@@ -7,6 +7,9 @@ import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol
 import {Initializable} from "@openzeppelin/contracts/proxy/utils/Initializable.sol";
 
 import {IPoolManager, SwapParams} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
+import {IHooks} from "@uniswap/v4-core/src/interfaces/IHooks.sol";
+import {Hooks} from "@uniswap/v4-core/src/libraries/Hooks.sol";
+import {CustomRevert} from "@uniswap/v4-core/src/libraries/CustomRevert.sol";
 import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
 import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
 
@@ -74,21 +77,21 @@ contract ReferralHookReferralTest is ReferralSwapTestBase {
     // First-swap binding
     // -----------------------------------------------------------------
 
-    /// @notice A principal's first public swap asks the Registry with the hint decoded from the first 20
-    ///         hookData bytes and mirrors the answer into the cache.
+    /// @notice A principal's first public swap asks the Registry with the hint decoded from the v1
+    ///         envelope and mirrors the answer into the cache.
     function test_FirstSwap_AsksRegistryWithDecodedHintAndWritesCache() public {
         (address referrerBefore, uint64 firstTradeAtBefore, bool resolvedBefore) = hook.referralCacheOf(address(this));
         assertEq(referrerBefore, address(0), "no referrer before the first swap");
         assertEq(uint256(firstTradeAtBefore), 0, "trade clock not started before the first swap");
         assertFalse(resolvedBefore, "cache unresolved before the first swap");
 
-        // Hint followed by unrelated trailing bytes: only the first 20 bytes are the referrer.
-        _swapAs(address(this), _oneEtherIn(), bytes.concat(abi.encodePacked(REFERRER), hex"deadbeef"));
+        // Hint followed by unrelated trailing bytes: only the 20 bytes after the version are the referrer.
+        _swapAs(address(this), _oneEtherIn(), bytes.concat(abi.encodePacked(uint8(1), REFERRER), hex"deadbeef"));
 
         assertEq(registry.firstSwapCallCount(), 1, "Registry asked once");
         ReferralRegistryMock.FirstSwapCall memory call = registry.firstSwapCall(0);
         assertEq(call.referee, address(this), "referee is the session principal");
-        assertEq(call.referrerHint, REFERRER, "hint decoded from the first 20 hookData bytes");
+        assertEq(call.referrerHint, REFERRER, "hint decoded after the version byte");
         assertEq(call.referrer, REFERRER, "Registry bound the hint");
         assertEq(uint256(call.firstTradeAt), block.timestamp, "trade clock starts at the first swap");
 
@@ -103,11 +106,11 @@ contract ReferralHookReferralTest is ReferralSwapTestBase {
     /// @notice After the first swap the hook reads the cache only: the Registry is never asked again, the
     ///         binding never changes, and a later referrer in hookData attributes that one swap.
     function test_LaterSwaps_DoNotAskRegistryAgainAndKeepTheBinding() public {
-        _swapAs(address(this), _oneEtherIn(), abi.encodePacked(REFERRER));
+        _swapAs(address(this), _oneEtherIn(), abi.encodePacked(uint8(1), REFERRER));
         uint256 referredCallsAfterFirstSwap = registry.referredSwapCallCount();
         assertEq(referredCallsAfterFirstSwap, 1, "bound first swap is reported in the same settlement");
 
-        _swapAs(address(this), _oneEtherIn(), abi.encodePacked(OTHER_REFERRER));
+        _swapAs(address(this), _oneEtherIn(), abi.encodePacked(uint8(1), OTHER_REFERRER));
 
         assertEq(registry.firstSwapCallCount(), 1, "Registry asked about the first swap only");
         (address referrer, uint64 firstTradeAt,) = hook.referralCacheOf(address(this));
@@ -120,7 +123,7 @@ contract ReferralHookReferralTest is ReferralSwapTestBase {
         assertEq(registry.referrerOf(address(this)), REFERRER, "Registry binding unchanged");
     }
 
-    /// @notice An invalid hint (equal to the principal, or no 20-byte address in hookData) binds nothing;
+    /// @notice Self and zero hints, empty data, and unknown versions bind nothing;
     ///         the trade clock still starts and the cache is marked resolved.
     /// @dev Invalid hints are not errors: such a principal stays unbound, and an address-less swap of that
     ///      principal is never reported.
@@ -128,20 +131,20 @@ contract ReferralHookReferralTest is ReferralSwapTestBase {
         AtomicSessionAccount selfReferrer = _newFundedAccount();
         AtomicSessionAccount shortData = _newFundedAccount();
         AtomicSessionAccount zeroHint = _newFundedAccount();
-        AtomicSessionAccount zeroWord = _newFundedAccount();
+        AtomicSessionAccount emptyData = _newFundedAccount();
 
-        _swapAs(address(selfReferrer), _oneEtherIn(), abi.encodePacked(address(selfReferrer)));
+        _swapAs(address(selfReferrer), _oneEtherIn(), abi.encodePacked(uint8(1), address(selfReferrer)));
         _swapAs(address(shortData), _oneEtherIn(), hex"112233445566778899aabbccddeeff");
-        _swapAs(address(zeroHint), _oneEtherIn(), abi.encodePacked(address(0)));
-        _swapAs(address(zeroWord), _oneEtherIn(), abi.encode(uint256(0)));
+        _swapAs(address(zeroHint), _oneEtherIn(), abi.encodePacked(uint8(1), address(0)));
+        _swapAs(address(emptyData), _oneEtherIn(), bytes(""));
 
         assertEq(registry.firstSwapCallCount(), 4, "each first swap asks the Registry");
         assertEq(registry.firstSwapCall(0).referrerHint, address(selfReferrer), "self hint forwarded as is");
-        assertEq(registry.firstSwapCall(1).referrerHint, address(0), "hookData under 20 bytes decodes to zero");
+        assertEq(registry.firstSwapCall(1).referrerHint, address(0), "unknown version decodes to zero");
         assertEq(registry.firstSwapCall(2).referrerHint, address(0), "packed zero address decodes to zero");
-        assertEq(registry.firstSwapCall(3).referrerHint, address(0), "left-padded word decodes to zero");
+        assertEq(registry.firstSwapCall(3).referrerHint, address(0), "empty data decodes to zero");
 
-        address[4] memory accounts = [address(selfReferrer), address(shortData), address(zeroHint), address(zeroWord)];
+        address[4] memory accounts = [address(selfReferrer), address(shortData), address(zeroHint), address(emptyData)];
         for (uint256 i = 0; i < accounts.length; i++) {
             (address referrer, uint64 firstTradeAt, bool resolved) = hook.referralCacheOf(accounts[i]);
             assertEq(referrer, address(0), "invalid hint binds nothing");
@@ -153,6 +156,49 @@ contract ReferralHookReferralTest is ReferralSwapTestBase {
         assertEq(registry.referredSwapCallCount(), 0, "unbound principals are never reported");
         assertEq(hook.rebateCustodyOf(key.currency0), 0, "no custody in currency0");
         assertEq(hook.rebateCustodyOf(key.currency1), 0, "no custody in currency1");
+    }
+
+    /// @notice Non-empty `hookData` with a zero leading byte (such as ABI-encoded `abi.encode(referrer)`)
+    ///         or a truncated v1 payload must revert `InvalidHookData` instead of silently binding garbage.
+    function test_HookData_ZeroLeadingByteAndTruncatedV1RevertInvalidHookData() public {
+        AtomicSessionAccount account = _newFundedAccount();
+        bytes memory expectedRevert = abi.encodeWithSelector(
+            CustomRevert.WrappedError.selector,
+            address(hook),
+            IHooks.beforeSwap.selector,
+            abi.encodeWithSelector(IMemeverseUniswapHook.InvalidHookData.selector),
+            abi.encodePacked(Hooks.HookCallFailed.selector)
+        );
+
+        bytes[6] memory malformed = [
+            abi.encode(REFERRER),
+            abi.encode(address(0)),
+            bytes(hex"00"),
+            bytes(hex"01"),
+            bytes(hex"01deadbeef"),
+            abi.encodePacked(uint8(1), bytes19(0))
+        ];
+        for (uint256 i; i < malformed.length; ++i) {
+            vm.expectRevert(expectedRevert);
+            _swapAs(address(account), _oneEtherIn(), malformed[i]);
+        }
+        (,, bool resolved) = hook.referralCacheOf(address(account));
+        assertFalse(resolved, "invalid data leaves the cache unresolved");
+        assertEq(registry.firstSwapCallCount(), 0, "trade clock never started");
+        assertEq(registry.referredSwapCallCount(), 0, "no referral settled");
+    }
+
+    /// @notice Other hook payloads cannot bind a referrer even when a full address follows the tag.
+    function test_HookData_UnknownVersionsSkipAttribution() public {
+        bytes[3] memory payloads =
+            [bytes("regular"), abi.encodePacked(uint8(2), REFERRER), abi.encodePacked(uint8(255), REFERRER)];
+        for (uint256 i; i < payloads.length; ++i) {
+            AtomicSessionAccount account = _newFundedAccount();
+            _swapAs(address(account), _oneEtherIn(), payloads[i]);
+            assertEq(registry.firstSwapCall(i).referrerHint, address(0));
+            assertEq(registry.referrerOf(address(account)), address(0));
+        }
+        assertEq(registry.referredSwapCallCount(), 0);
     }
 
     // -----------------------------------------------------------------
@@ -367,7 +413,7 @@ contract ReferralHookReferralTest is ReferralSwapTestBase {
     ///         also after an implementation upgrade, and leaves every binding it would overwrite untouched.
     function test_Initialize_CannotRunTwice() public {
         // Referral state a second `initialize` must not disturb.
-        _swapAs(address(this), _oneEtherIn(), abi.encodePacked(REFERRER));
+        _swapAs(address(this), _oneEtherIn(), abi.encodePacked(uint8(1), REFERRER));
         seedRebateCustodyForTest(address(hook), _payoutCurrency(), 3 ether);
         ReferralRegistryMock otherRegistry = new ReferralRegistryMock();
 
@@ -522,7 +568,7 @@ contract ReferralHookReferralTest is ReferralSwapTestBase {
         );
 
         // referralCache slot after a real first swap: referrer | firstTradeAt | resolved packed in one slot.
-        _swapAs(address(this), _oneEtherIn(), abi.encodePacked(REFERRER));
+        _swapAs(address(this), _oneEtherIn(), abi.encodePacked(uint8(1), REFERRER));
         bytes32 cacheSlot = keccak256(abi.encode(address(this), bytes32(uint256(base) + OFF_REFERRAL_CACHE)));
         assertEq(
             vm.load(address(hook), cacheSlot),
@@ -543,7 +589,7 @@ contract ReferralHookReferralTest is ReferralSwapTestBase {
     /// @notice An implementation upgrade keeps the Registry pointer, the referral cache, and the rebate
     ///         custody.
     function test_UpgradeKeepsRegistryPointerCacheAndCustody() public {
-        _swapAs(address(this), _oneEtherIn(), abi.encodePacked(REFERRER));
+        _swapAs(address(this), _oneEtherIn(), abi.encodePacked(uint8(1), REFERRER));
         seedRebateCustodyForTest(address(hook), _payoutCurrency(), 3 ether);
 
         MemeverseUniswapHookUpgradeable nextImplementation = new MemeverseUniswapHookUpgradeable(manager);

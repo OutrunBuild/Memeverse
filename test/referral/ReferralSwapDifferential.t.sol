@@ -418,13 +418,15 @@ abstract contract ReferralSwapDifferentialFixture is ReferralSwapTestBase {
             // swap binds and takes the discount.
             trader = address(_newFundedAccount());
             plainTrader = trader;
-            hookData = abi.encodePacked(REFERRER);
+            hookData = abi.encodePacked(uint8(1), REFERRER);
         } else {
             // This contract is bound by an earlier swap; the never-bound twin is the no-referral run.
             trader = address(this);
             plainTrader = address(_newFundedAccount());
             _swapAs(
-                trader, _params(exactIn, s.zeroForOne, exactIn ? 1 ether : 0.5 ether, 0), abi.encodePacked(REFERRER)
+                trader,
+                _params(exactIn, s.zeroForOne, exactIn ? 1 ether : 0.5 ether, 0),
+                abi.encodePacked(uint8(1), REFERRER)
             );
         }
         vm.warp(block.timestamp + s.elapsed);
@@ -886,7 +888,9 @@ abstract contract ReferralSwapDifferentialFixture is ReferralSwapTestBase {
         _setFlatLaunchFee(1_000);
         registry.setSplitBps(0, 0);
         _swapAs(
-            address(this), _params(exactIn, zeroForOne, exactIn ? 1 ether : 0.5 ether, 0), abi.encodePacked(REFERRER)
+            address(this),
+            _params(exactIn, zeroForOne, exactIn ? 1 ether : 0.5 ether, 0),
+            abi.encodePacked(uint8(1), REFERRER)
         );
         vm.warp(block.timestamp + DynamicFeeMath.ADDRESS_BATCH_WINDOW_SEC + 1);
 
@@ -1152,7 +1156,7 @@ contract ReferralSwapDifferentialTest is ReferralSwapDifferentialFixture {
         _configureFeeLegForDirection(false, true);
         _setFlatLaunchFee(1_000);
         registry.setSplitBps(0, 0);
-        _swapAs(address(this), _params(false, true, 0.5 ether, 0), abi.encodePacked(REFERRER));
+        _swapAs(address(this), _params(false, true, 0.5 ether, 0), abi.encodePacked(uint8(1), REFERRER));
         vm.warp(block.timestamp + DynamicFeeMath.ADDRESS_BATCH_WINDOW_SEC + 1);
 
         (uint128 liquidity, uint160 preSqrtPriceX96) = _poolState();
@@ -1283,7 +1287,9 @@ contract ReferralSwapWordEdgeTest is ReferralSwapDifferentialFixture {
         _configureFeeLegForDirection(false, c.zeroForOne);
         _setFlatLaunchFee(1_000);
         registry.setSplitBps(0, 0);
-        _swapAs(address(this), _params(true, !c.zeroForOne, c.positioningInput, 0), abi.encodePacked(REFERRER));
+        _swapAs(
+            address(this), _params(true, !c.zeroForOne, c.positioningInput, 0), abi.encodePacked(uint8(1), REFERRER)
+        );
         vm.warp(block.timestamp + DynamicFeeMath.ADDRESS_BATCH_WINDOW_SEC + 1);
 
         SwapParams memory params = _params(false, c.zeroForOne, c.requestedNetOutput, 0);

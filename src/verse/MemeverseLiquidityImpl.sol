@@ -62,10 +62,8 @@ contract MemeverseLiquidityImpl layout at erc7201("outrun.storage.MemeverseLaunc
         _safeApprove(uAsset, swapRouter, totalGenesisFunds);
         // Compute the memecoin bootstrap budget once here and forward it; the main-pool helper would otherwise
         // re-derive it via the same MUL on the (warm) fundBasedAmount slot, costing one redundant product.
-        // `fundBasedAmount` is memecoins per raw unit of `uAsset` (bakes decimals scale — see
-        // `MemeverseLauncherUpgradeable.sol:setFundMetaData`);
-        // non-credit genesis intentionally supports arbitrary decimals, correct per-raw-unit calibration
-        // is operator responsibility.
+        // `fundBasedAmount` is memecoins per raw unit of `uAsset`; `setFundMetaData` enforces that every
+        // configured `uAsset` uses 18 decimals, matching the 18-decimal memecoin scale.
         uint256 mainPoolMemecoinBudget =
             mainPoolUAssetBudget * memeverseLauncherStorage.fundMetaDatas[uAsset].fundBasedAmount;
         _safeApprove(memecoin, swapRouter, mainPoolMemecoinBudget);

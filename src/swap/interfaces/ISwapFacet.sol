@@ -23,7 +23,9 @@ interface ISwapFacet {
     /// @param sender Original caller forwarded by PoolManager.
     /// @param key Pool key of the swap.
     /// @param params Uniswap v4 swap parameters.
-    /// @param hookData Opaque hook data forwarded by PoolManager; the first 20 bytes optionally encode a referrer.
+    /// @param hookData Opaque hook data forwarded by PoolManager; version 1 (`0x01 || bytes20(referrer)`) encodes
+    ///        a referrer, leading `0x00` or truncated version 1 reverts `InvalidHookData`, and other non-zero
+    ///        leading bytes decode to no referrer.
     /// @return selector The `beforeSwap` selector expected by PoolManager.
     /// @return delta Hook delta used to reserve input/output-side fees.
     /// @return lpFeeBps Always 0, with no fee-override flag set: the hook never overrides the pool LP fee, the

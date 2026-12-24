@@ -3433,6 +3433,20 @@ EOF
     [ "$status" -eq 1 ]
     jq -e '.ok == false and ([.violations[] | select(.rule == "doc_no_audit_refs" and .file == "PRODUCT.md")] | length) == 1' \
         "$hygiene_tmp/case-policy-compat.json" >/dev/null
+
+    # 3v. Leading/trailing whitespace policy path entries are rejected rather than silently trimmed.
+    local case_policy_ws="$hygiene_tmp/case-policy-ws"
+    cp -R "$clean_root" "$case_policy_ws"
+    mkdir -p "$case_policy_ws/.harness"
+    cat >"$case_policy_ws/.harness/policy.json" <<'EOF'
+{"orchestration_rules": {"spec_anchors": {"product_truth_root_docs": [" docs/spec/foo.md", "PRODUCT.md"]}}}
+EOF
+    set +e
+    bash "$repo_root/script/harness/check-repo-hygiene.sh" --root "$case_policy_ws" --json >"$hygiene_tmp/case-policy-ws.json" 2>"$hygiene_tmp/case-policy-ws.err"
+    status=$?
+    set -e
+    [ "$status" -eq 2 ]
+    grep -q 'must be a repository-relative path' "$hygiene_tmp/case-policy-ws.err"
 }
 
 assert_repo_hygiene_checker

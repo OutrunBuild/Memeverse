@@ -101,7 +101,8 @@ const SOL_LINE_NUM_RE = /\b[A-Za-z0-9_]+\.sol:\d+\b/;
 const defaultRoot = process.env.REPO_HYGIENE_DEFAULT_ROOT || root;
 
 function normalizeRepoRelativePolicyPath(value) {
-  if (typeof value !== 'string' || value.length === 0) return null;
+  if (typeof value !== 'string') return null;
+  if (value.trim() !== value || value.length === 0) return null;
   if (value.includes('\0')) return null;
   const slashed = value.replace(/\\/g, '/');
   if (slashed.startsWith('/')) return null;

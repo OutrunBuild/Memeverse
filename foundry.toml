@@ -62,6 +62,8 @@ severity = ["high", "med", "low"]
 # FOUNDRY_PROFILE=t<N> compiles at that tier (inheriting all defaults set above in this file).
 # The deploy wrapper, verify-contracts.sh and gen-verify-rows.sh all resolve tiers from here —
 # no more sed-editing the toml.
+[profile.t200]
+optimizer_runs = 200
 [profile.t500]
 optimizer_runs = 500
 [profile.t10000]

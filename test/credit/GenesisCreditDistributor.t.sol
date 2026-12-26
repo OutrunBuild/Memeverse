@@ -121,6 +121,8 @@ contract GenesisCreditDistributorTest is Test {
     /// @dev secp256k1 curve order used to derive a high-s malleable counterpart of a valid signature.
     uint256 internal constant SECP256K1_N = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141;
 
+    address internal constant DUMMY_SINK = address(0x516C);
+
     address internal owner = makeAddr("owner");
     address internal creditOwner = makeAddr("creditOwner");
     address internal alice = makeAddr("alice");
@@ -156,6 +158,10 @@ contract GenesisCreditDistributorTest is Test {
         vm.startPrank(creditOwner);
         crUUSD.setMintCap(address(distributor), 10_000 ether);
         crUETH.setMintCap(address(distributor), 100 ether);
+        // Claims mint fresh credit, which requires only a non-empty sink set; register a dummy
+        // sink (not the distributor itself, which would also enable user<->distributor transfers).
+        crUUSD.setCreditSink(DUMMY_SINK, true);
+        crUETH.setCreditSink(DUMMY_SINK, true);
         vm.stopPrank();
 
         // Build a 2-leaf sorted-pair StandardMerkleTree for (alice, 300e18) and (bob, 150e18).
@@ -242,18 +248,18 @@ contract GenesisCreditDistributorTest is Test {
 
     // ===== Channel A: Pure-Merkle Mode =====
 
-    function test_ClaimMerkle_PureModeIgnoresDeadlineAndSignatureAndMintsToCustomRecipient() external {
+    function test_ClaimMerkle_PureModeIgnoresDeadlineAndSignatureAndMintsToCaller() external {
         vm.prank(owner);
         distributor.createMerkleCampaign(1, address(crUUSD), merkleRoot, false, address(0), 0, 0, 1_000 ether);
 
         vm.expectEmit(true, true, true, true);
-        emit IGenesisCreditDistributor.MerkleClaimed(1, address(crUUSD), alice, recipient, ALICE_ALLOC);
+        emit IGenesisCreditDistributor.MerkleClaimed(1, address(crUUSD), alice, alice, ALICE_ALLOC);
 
         vm.prank(alice);
-        distributor.claimMerkle(1, ALICE_ALLOC, aliceProof, recipient, 0, bytes(""));
+        distributor.claimMerkle(1, ALICE_ALLOC, aliceProof, alice, 0, bytes(""));
 
-        assertEq(crUUSD.balanceOf(recipient), ALICE_ALLOC);
-        assertEq(crUUSD.balanceOf(alice), 0);
+        assertEq(crUUSD.balanceOf(alice), ALICE_ALLOC);
+        assertEq(crUUSD.balanceOf(recipient), 0);
         assertEq(distributor.claimed(1, alice), ALICE_ALLOC);
         assertEq(distributor.remainingMerkleCampaignCap(1), 700 ether);
 
@@ -264,6 +270,20 @@ contract GenesisCreditDistributorTest is Test {
         vm.prank(alice);
         vm.expectRevert(abi.encodeWithSelector(IGenesisCreditDistributor.AlreadyClaimed.selector, 1, alice));
         distributor.claimMerkle(1, ALICE_ALLOC * 2, new bytes32[](0), alice, 0, bytes(""));
+    }
+
+    function test_RevertWhen_ClaimMerkleRecipientNotCaller() external {
+        vm.prank(owner);
+        distributor.createMerkleCampaign(1, address(crUUSD), merkleRoot, false, address(0), 0, 0, 1_000 ether);
+
+        vm.startPrank(alice);
+        vm.expectRevert(abi.encodeWithSelector(IGenesisCreditDistributor.RecipientMismatch.selector, alice, recipient));
+        distributor.claimMerkle(1, ALICE_ALLOC, aliceProof, recipient, 0, bytes(""));
+        vm.stopPrank();
+
+        assertEq(distributor.claimed(1, alice), 0);
+        assertEq(crUUSD.balanceOf(alice), 0);
+        assertEq(crUUSD.balanceOf(recipient), 0);
     }
 
     function test_RevertWhen_ClaimMerkleZeroRootOrBadProofOrNotFound() external {
@@ -304,8 +324,8 @@ contract GenesisCreditDistributorTest is Test {
         // Exactly at startTime succeeds.
         vm.warp(start);
         vm.prank(alice);
-        distributor.claimMerkle(1, ALICE_ALLOC, aliceProof, recipient, end, sigAlice);
-        assertEq(crUUSD.balanceOf(recipient), ALICE_ALLOC);
+        distributor.claimMerkle(1, ALICE_ALLOC, aliceProof, alice, end, sigAlice);
+        assertEq(crUUSD.balanceOf(alice), ALICE_ALLOC);
 
         // Wrong credit bound in signature reverts InvalidSignature (prevents cUUSD -> cUETH confusion).
         bytes memory wrongCreditSig = _signMerkle(SIGNER_A_PK, 1, address(crUETH), bob, end);
@@ -396,12 +416,13 @@ contract GenesisCreditDistributorTest is Test {
 
         bytes memory sig1 = _signVoucher(SIGNER_B_PK, 1, v1, address(crUUSD), alice, 300 ether, deadline);
         vm.expectEmit(true, true, true, true);
-        emit IGenesisCreditDistributor.VoucherClaimed(1, v1, address(crUUSD), alice, recipient, 300 ether);
+        emit IGenesisCreditDistributor.VoucherClaimed(1, v1, address(crUUSD), alice, alice, 300 ether);
 
         vm.prank(alice);
-        distributor.claimVoucher(1, v1, 300 ether, recipient, deadline, sig1);
+        distributor.claimVoucher(1, v1, 300 ether, alice, deadline, sig1);
 
-        assertEq(crUUSD.balanceOf(recipient), 300 ether);
+        assertEq(crUUSD.balanceOf(alice), 300 ether);
+        assertEq(crUUSD.balanceOf(recipient), 0);
         assertTrue(distributor.usedVoucher(1, v1));
         assertEq(distributor.remainingVoucherPoolCap(1), 700 ether);
 
@@ -409,12 +430,30 @@ contract GenesisCreditDistributorTest is Test {
         bytes memory sig2 = _signVoucher(SIGNER_B_PK, 1, v2, address(crUUSD), alice, 150 ether, deadline);
         vm.prank(alice);
         distributor.claimVoucher(1, v2, 150 ether, alice, deadline, sig2);
-        assertEq(crUUSD.balanceOf(alice), 150 ether);
+        assertEq(crUUSD.balanceOf(alice), 450 ether);
 
         // Replaying v1 reverts VoucherAlreadyUsed.
         vm.prank(alice);
         vm.expectRevert(abi.encodeWithSelector(IGenesisCreditDistributor.VoucherAlreadyUsed.selector, 1, v1));
+        distributor.claimVoucher(1, v1, 300 ether, alice, deadline, sig1);
+    }
+
+    function test_RevertWhen_ClaimVoucherRecipientNotCaller() external {
+        vm.prank(owner);
+        distributor.createVoucherPool(1, address(crUUSD), signerB, 0, 0, 1_000 ether, 300 ether);
+
+        bytes32 v1 = keccak256("v1");
+        uint256 deadline = block.timestamp + 1 hours;
+        bytes memory sig1 = _signVoucher(SIGNER_B_PK, 1, v1, address(crUUSD), alice, 300 ether, deadline);
+
+        vm.startPrank(alice);
+        vm.expectRevert(abi.encodeWithSelector(IGenesisCreditDistributor.RecipientMismatch.selector, alice, recipient));
         distributor.claimVoucher(1, v1, 300 ether, recipient, deadline, sig1);
+        vm.stopPrank();
+
+        assertFalse(distributor.usedVoucher(1, v1));
+        assertEq(crUUSD.balanceOf(alice), 0);
+        assertEq(crUUSD.balanceOf(recipient), 0);
     }
 
     function test_RevertWhen_ClaimVoucherViolatesBoundsOrSignature() external {
@@ -587,7 +626,8 @@ contract GenesisCreditDistributorTest is Test {
         distributor.claimMerkle(1, BOB_ALLOC, bobProof, bob, deadline, sigBob);
         assertEq(crUUSD.balanceOf(bob), BOB_ALLOC);
 
-        // 2) Global distributor pause blocks claims, DOES NOT block circulating crUUSD transfers/burns,
+        // 2) Global distributor pause blocks claims, DOES NOT block circulating crUUSD burns
+        //    (user-to-user transfers are always blocked by the sink gate),
         //    and DOES NOT block owner rotating compromised signer while paused.
         vm.prank(owner);
         distributor.pause();
@@ -596,13 +636,11 @@ contract GenesisCreditDistributorTest is Test {
         vm.expectRevert(Pausable.EnforcedPause.selector);
         distributor.claimVoucher(1, v1, 100 ether, alice, deadline, sigV1);
 
-        // Circulating crUUSD remains fully usable while distributor is paused.
+        // Circulating crUUSD remains burnable while distributor is paused.
         vm.prank(alice);
-        crUUSD.transfer(recipient, 50 ether);
-        assertEq(crUUSD.balanceOf(recipient), 50 ether);
-        vm.prank(recipient);
         crUUSD.burn(20 ether);
-        assertEq(crUUSD.balanceOf(recipient), 30 ether);
+        assertEq(crUUSD.balanceOf(alice), ALICE_ALLOC - 20 ether);
+        assertEq(crUUSD.balanceOf(recipient), 0);
 
         // Rotate compromised signerB -> newSigner AND unpause pool WHILE globally paused, then lift global pause.
         vm.startPrank(owner);
@@ -620,7 +658,7 @@ contract GenesisCreditDistributorTest is Test {
         bytes memory freshSig = _signVoucher(NEW_SIGNER_PK, 1, v1, address(crUUSD), alice, 100 ether, deadline);
         vm.prank(alice);
         distributor.claimVoucher(1, v1, 100 ether, alice, deadline, freshSig);
-        assertEq(crUUSD.balanceOf(alice), 350 ether);
+        assertEq(crUUSD.balanceOf(alice), 380 ether);
 
         // 3) Token-level pause (INV-27) still blocks distributor minting.
         vm.prank(creditOwner);

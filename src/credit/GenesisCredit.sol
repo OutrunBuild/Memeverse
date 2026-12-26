@@ -1,6 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0
 pragma solidity ^0.8.35;
 
+import {AddressCast} from "@layerzerolabs/lz-evm-protocol-v2/contracts/libs/AddressCast.sol";
+import {
+    MessagingFee,
+    MessagingReceipt,
+    OFTReceipt,
+    SendParam
+} from "@layerzerolabs/oft-evm/contracts/interfaces/IOFT.sol";
 import {OFT} from "@layerzerolabs/oft-evm/contracts/OFT.sol";
 import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 import {ERC20} from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
@@ -24,6 +31,9 @@ import {IGenesisCredit} from "./interfaces/IGenesisCredit.sol";
  *      endpoint configuration.
  */
 contract GenesisCredit is OFT, ERC20Pausable, IGenesisCredit {
+    using AddressCast for address;
+    using AddressCast for bytes32;
+
     /// @notice Per-minter cumulative cap and minted accounting.
     struct MinterData {
         uint256 cap;
@@ -33,6 +43,13 @@ contract GenesisCredit is OFT, ERC20Pausable, IGenesisCredit {
     /// @notice Per-minter accounting grouped under one mapping base slot so mint-cap reads avoid
     ///         hashing a second mapping for the same minter.
     mapping(address minter => MinterData data) private _minters;
+
+    /// @notice Registered credit sinks: addresses allowed on either side of a credit transfer.
+    /// @dev Minting is impossible until at least one sink is registered.
+    mapping(address sink => bool enabled) public override isCreditSink;
+
+    /// @notice Number of currently registered credit sinks.
+    uint256 public override creditSinkCount;
 
     /// @notice Reverts when ownership renunciation is attempted.
     /// @dev Repo invariant: ownership is never renounceable.
@@ -65,6 +82,22 @@ contract GenesisCredit is OFT, ERC20Pausable, IGenesisCredit {
     }
 
     /// @inheritdoc IGenesisCredit
+    /// @dev Owner-only and intentionally NOT gated by `whenNotPaused` so the owner can fix sink
+    ///      configuration while the token is paused, mirroring `setMintCap`. Count and event move
+    ///      only on an actual flag change.
+    function setCreditSink(address sink, bool enabled) external override onlyOwner {
+        require(sink != address(0), ZeroAddress());
+        if (isCreditSink[sink] == enabled) return;
+        isCreditSink[sink] = enabled;
+        if (enabled) {
+            ++creditSinkCount;
+        } else {
+            --creditSinkCount;
+        }
+        emit CreditSinkUpdated(sink, enabled);
+    }
+
+    /// @inheritdoc IGenesisCredit
     /// @dev Computes saturating remaining allowance before comparing `amount` so lowering `mintCap`
     ///      below `minted` or requesting an extreme `amount` reverts with `MintCapExceeded` instead
     ///      of an arithmetic panic. Updates `minted` before `_mint` (CEI); `_mint` funnels through
@@ -91,6 +124,30 @@ contract GenesisCredit is OFT, ERC20Pausable, IGenesisCredit {
     function burn(uint256 amount) external override {
         require(amount != 0, ZeroInput());
         _burn(msg.sender, amount);
+    }
+
+    /// @notice Bridges credit to another chain, restricted to self-recipient sends.
+    /// @dev Reverts `EnforcedPause` while paused before any other check, then reverts
+    ///      `OFTRecipientMismatch` unless the named recipient equals the caller, before any
+    ///      balance is debited. The check lives only here on the source chain: it is the only
+    ///      point that knows the original sender (the destination sees the peer contract as
+    ///      the message origin), so every peered chain must run this same restriction.
+    /// @param _sendParam Bridge parameters; `to` must encode `msg.sender`.
+    /// @param _fee LayerZero messaging fee paid by the caller.
+    /// @param _refundAddress Recipient of any excess native fee refund.
+    /// @return msgReceipt LayerZero messaging receipt.
+    /// @return oftReceipt Amounts actually sent and received.
+    function send(SendParam calldata _sendParam, MessagingFee calldata _fee, address _refundAddress)
+        external
+        payable
+        override
+        returns (MessagingReceipt memory msgReceipt, OFTReceipt memory oftReceipt)
+    {
+        if (paused()) revert Pausable.EnforcedPause();
+        require(_sendParam.to == msg.sender.toBytes32(), OFTRecipientMismatch(msg.sender, _sendParam.to.toAddress()));
+        // `send` is external in the base OFT and cannot be reached via `super`; its body only
+        // forwards to the internal `_send`, which preserves `msg.sender` as the debited account.
+        return _send(_sendParam, _fee, _refundAddress);
     }
 
     /// @inheritdoc IGenesisCredit
@@ -151,12 +208,29 @@ contract GenesisCredit is OFT, ERC20Pausable, IGenesisCredit {
     }
 
     /// @dev Solidity requires an explicit disambiguation because `ERC20._update` is reachable via
-    ///      both the OFT branch and ERC20Pausable. `super` dispatches to ERC20Pausable's override
-    ///      (the pause gate) which then runs ERC20's `_update`. This makes pause a total block:
-    ///      `_transfer`, `_mint` (`mint` / OFT receive), and `_burn` (self-burn / OFT send) all
-    ///      funnel through `_update`.
+    ///      both the OFT branch and ERC20Pausable. This makes pause a total block: `_transfer`,
+    ///      `_mint` (`mint` / OFT receive), and `_burn` (self-burn / OFT send) all funnel through
+    ///      `_update`. The pause check runs once, here, before the sink gate; the body then calls
+    ///      `ERC20._update` directly so the identical pause check inside `ERC20Pausable._update`
+    ///      is not executed a second time. The sink gate also runs here: non-zero mints require at
+    ///      least one registered sink and every non-zero non-mint/non-burn move requires a sink
+    ///      on either side, so credit cannot move directly between users. Zero-value moves
+    ///      (including zero-value mints) transfer nothing and pass both branches freely; pause
+    ///      still runs first.
     function _update(address from, address to, uint256 value) internal override(ERC20Pausable, ERC20) {
-        super._update(from, to, value);
+        // Pause outranks every other revert so a paused token always reports `EnforcedPause`.
+        if (paused()) revert Pausable.EnforcedPause();
+        if (from == address(0)) {
+            // Fresh issuance (mint and OFT receive) requires a registered sink, except that a
+            // zero-value mint transfers nothing and passes without one.
+            require(value == 0 || creditSinkCount != 0, CreditSinksNotConfigured());
+        } else if (to != address(0) && value != 0) {
+            // Burns (`to == address(0)`) and zero-value moves pass freely; every other move needs
+            // a sink on either side.
+            require(isCreditSink[from] || isCreditSink[to], NonSinkTransfer(from, to));
+        }
+        // Pause already checked above; bypass ERC20Pausable's duplicate check.
+        ERC20._update(from, to, value);
     }
 
     /// @dev Returns saturating remaining allowance (`0` when `cap <= currentMinted`).

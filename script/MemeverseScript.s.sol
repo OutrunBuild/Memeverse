@@ -29,6 +29,7 @@ import {POLendUpgradeable} from "../src/polend/POLendUpgradeable.sol";
 import {POLSplitterUpgradeable} from "../src/polend/POLSplitterUpgradeable.sol";
 import {GenesisCreditRegistry} from "../src/credit/GenesisCreditRegistry.sol";
 import {GenesisCreditDistributor} from "../src/credit/GenesisCreditDistributor.sol";
+import {IGenesisCredit} from "../src/credit/interfaces/IGenesisCredit.sol";
 import {OmnichainMemecoinStakerUpgradeable} from "../src/interoperation/OmnichainMemecoinStakerUpgradeable.sol";
 import {LzEndpointRegistry} from "../src/common/omnichain/LzEndpointRegistry.sol";
 import {ILzEndpointRegistry} from "../src/common/omnichain/interfaces/ILzEndpointRegistry.sol";
@@ -333,6 +334,9 @@ contract MemeverseScript is BaseScript {
         // load as address(0) and fail closed in _requireSwapReady.
         MEMEVERSE_SWAP_ROUTER = _optionalEnvAddress("MEMEVERSE_SWAP_ROUTER");
         MEMEVERSE_UNISWAP_HOOK = _optionalEnvAddress("MEMEVERSE_UNISWAP_HOOK");
+        // Credit factory pin: optional like POLEND; onboard step 3 and the per-chain readiness
+        // sink probe read the storage pin (absent env leaves the readiness probe skipped).
+        CREDIT_FACTORY = _optionalEnvAddress("CREDIT_FACTORY_PROXY");
     }
 
     /// @dev Center chain id: CENTER_CHAIN_ID env (chainid, NOT eid), falling back to BSC Testnet
@@ -1271,6 +1275,11 @@ contract MemeverseScript is BaseScript {
         // Referral Registry binding are not ready (same gate as the open path), so a new uAsset
         // cannot be onboarded into a swap-revoking or inoperable system.
         _requireSwapReady(MEMEVERSE_SWAP_ROUTER, MEMEVERSE_UNISWAP_HOOK);
+        // Bind the POLEND env pin to the launcher's wired POLend before any onboarding writes:
+        // step 2 and the step-3 sink registration act on the pin, so a stale pin would write a
+        // reserve cap and sink privilege into a contract the launcher never routes to.
+        require(_readAddress(MEMEVERSE_LAUNCHER, "polend()") == POLEND, "LAUNCHER_POLEND_NOT_READY");
+        require(_readAddress(POLEND, "launcher()") == MEMEVERSE_LAUNCHER, "POLEND_LAUNCHER_NOT_READY");
 
         // 1) Launcher fund metadata — registration reverts ZeroInput until this is set.
         IMemeverseLauncher(MEMEVERSE_LAUNCHER).setFundMetaData(uAsset, minTotalFund, fundBasedAmount);
@@ -1288,10 +1297,21 @@ contract MemeverseScript is BaseScript {
             address creditFactory =
                 CREDIT_FACTORY != address(0) ? CREDIT_FACTORY : vm.envOr("CREDIT_FACTORY_PROXY", address(0));
             require(_readAddress(creditFactory, "owner()") == owner, "CREDIT_FACTORY_OWNER_NOT_READY");
+            require(_readAddress(POLEND, "creditFactory()") == creditFactory, "POLEND_CREDIT_FACTORY_NOT_READY");
             if (_readCreditOf(creditFactory, uAsset) == address(0)) {
                 GenesisCreditRegistry(creditFactory).deployCredit(uAsset, creditName, creditSymbol, creditDelegate);
             }
-            require(_readCreditOf(creditFactory, uAsset) != address(0), "CREDIT_NOT_READY");
+            address credit = _readCreditOf(creditFactory, uAsset);
+            require(credit != address(0), "CREDIT_NOT_READY");
+            // Register POLend as the credit sink before the whitelist opens: minting is impossible
+            // until a sink exists, and user-to-user moves require a sink on either side. Skipped
+            // when already registered so a manually registered credit (owner != script owner) can
+            // still complete onboarding on re-run; the owner readback stays fail-closed otherwise.
+            if (!IGenesisCredit(credit).isCreditSink(POLEND)) {
+                require(_readAddress(credit, "owner()") == owner, "CREDIT_SINK_OWNER_NOT_READY");
+                IGenesisCredit(credit).setCreditSink(POLEND, true);
+            }
+            require(IGenesisCredit(credit).isCreditSink(POLEND), "CREDIT_SINK_NOT_READY");
         }
 
         // 4) RegistrationCenter whitelist LAST — completion marker; every surface above must
@@ -1336,7 +1356,9 @@ contract MemeverseScript is BaseScript {
     /// @dev Gate body behind `checkPerChainRegistrationReadiness` (the public entry loads the env
     ///      and chain pins first). Asserts the per-chain registration surface — the union of the
     ///      canonical UETH/UUSD pair and `uAssets` must have a configured settlement-dust reserve
-    ///      cap and usable launcher fund metadata — plus the deployment-shared probes this chain's
+    ///      cap and usable launcher fund metadata, and — when a credit factory pin is configured
+    ///      in this scope and a credit is deployed for the uAsset — a registered POLend credit
+    ///      sink (`_requireCreditSinkReady`) — plus the deployment-shared probes this chain's
     ///      own contracts must still satisfy: registry chain-pair content, the deployer's five
     ///      baked implementation pointers (code + identity against this run's pins), the launcher's
     ///      full wiring identity (the six registrar/proxyDeployer/yieldDispatcher/polend/polSplitter/
@@ -1368,11 +1390,45 @@ contract MemeverseScript is BaseScript {
         IMemeverseLauncher.LauncherContracts memory launcherContracts =
             IMemeverseLauncher(MEMEVERSE_LAUNCHER).getLauncherContracts();
         _requireLauncherWiringReady(launcherContracts);
+        // Credit-sink probes (canonical pair here, listed uAssets in the loop below): the factory
+        // is resolved from POLendUpgradeable's own pointer (the registry runtime resolution uses)
+        // and any configured env pin must agree with it; probing a stale or absent pin could
+        // report green while the real registry maps a credit with no POLend sink.
+        address creditFactory = _readCreditFactory();
+        if (creditFactory != address(0)) {
+            _requireCreditSinkReady(creditFactory, UETH);
+            _requireCreditSinkReady(creditFactory, UUSD);
+        }
         for (uint256 i = 0; i < uAssets.length; ++i) {
             address uAsset = uAssets[i];
             require(uAsset != address(0), "ZERO_UASSET");
             _requireReserveReady(uAsset, "RESERVE_NOT_READY");
             _requireFundMetaDataReady(uAsset, "FUND_METADATA_NOT_READY");
+            if (creditFactory != address(0)) {
+                _requireCreditSinkReady(creditFactory, uAsset);
+            }
+        }
+    }
+
+    /// @dev Resolves the credit factory from POLendUpgradeable's own `creditFactory()` pointer —
+    ///      the source runtime resolution actually uses — and requires any configured env pin to
+    ///      agree with it. A stale or absent environment pin would otherwise make the sink probes
+    ///      inspect the wrong registry and report green while the real credit has no POLend sink.
+    function _readCreditFactory() internal view returns (address creditFactory) {
+        creditFactory = _readAddress(POLEND, "creditFactory()");
+        require(CREDIT_FACTORY == address(0) || CREDIT_FACTORY == creditFactory, "POLEND_CREDIT_FACTORY_NOT_READY");
+    }
+
+    /// @dev Credit-sink probe shared by the readiness gates: when a credit is deployed for
+    ///      `uAsset` on the factory resolved via `_readCreditFactory`, the POLEND pin must be a
+    ///      registered credit sink, otherwise credit minting and bridging for that uAsset revert
+    ///      at runtime (onboarding registers the sink; see onboardUAsset step 3). Skipped when no
+    ///      credit is deployed (credit path is optional pre-onboard); callers skip it entirely when
+    ///      POLendUpgradeable reports no credit factory (zero pointer).
+    function _requireCreditSinkReady(address creditFactory, address uAsset) internal view {
+        address credit = _readCreditOf(creditFactory, uAsset);
+        if (credit != address(0)) {
+            require(IGenesisCredit(credit).isCreditSink(POLEND), "CREDIT_SINK_NOT_READY");
         }
     }
 
@@ -1451,6 +1507,14 @@ contract MemeverseScript is BaseScript {
         require(_readPolSplitterPolend() == POLEND, "POLSPLITTER_POLEND_NOT_READY");
 
         _requireCanonicalPairReady();
+        // Canonical credit-sink probe: a deployed UETH/UUSD credit whose POLend sink is missing
+        // would let the whitelist open while every credit path reverts. The factory is read from
+        // POLendUpgradeable itself (and any configured env pin must agree with it).
+        address creditFactory = _readCreditFactory();
+        if (creditFactory != address(0)) {
+            _requireCreditSinkReady(creditFactory, UETH);
+            _requireCreditSinkReady(creditFactory, UUSD);
+        }
         _requireSwapReady(swapRouter, hook);
     }
 

@@ -28,3 +28,11 @@ Multi-chain launch distribution requires:
 
 - **Positive**: `GenesisCredit` stays minimal and permanently reusable across seasons; new claim mechanics deploy a fresh distributor and rotate `mintCap` without migrating tokens or breaking `POLendUpgradeable` caches; pausing claims never traps existing `GenesisCredit` holders or `POLendUpgradeable` finalize/refund flows; creation-locked `requireSigner` eliminates silent downgrade to unsigned Merkle double-spend.
 - **Tradeoffs / Governance**: Removing `homeChainEid` grants local minting configuration to `GenesisCredit.owner` (`creditDelegate`) on every chain, so every target chain must use an equal-security multisig delegate; multi-chain rollout must follow fail-closed ordering (`setPeer` and distributor setup before `setMintCap > 0`), and mainnet non-zero `mintCap` activation depends on real-fund launch-gate readiness.
+
+## Amendment: sink-only transferability and claim pinning (ADR-0017)
+
+The distributor split decided above stands, but three aspects of its original wording are superseded by ADR-0017 and are historical, not current:
+
+- **Transferability:** `GenesisCredit` is no longer freely transferable between users. All non-zero non-mint/non-burn moves require a registered sink on at least one side (zero-value moves exempt), minting (including OFT inbound `_credit`) halts while the sink set is empty, and OFT bridging is self-recipient only at the source `send`.
+- **Claim routing:** distributor claims are pinned to the claimant (`to == msg.sender`); minting to a third party is not supported.
+- **Pause isolation wording:** the Context/Decision/Consequences phrasing above that distributor pause "does not affect circulating transfers" (and similar) is historical. Distributor-pause isolation is claim-mint-only: it blocks only `claimMerkle`/`claimVoucher` minting and does not affect POLend sink-side paths or self-recipient OFT bridging, while user-to-user transfers are sink-gated regardless of distributor pause state, governed by ADR-0017 and INV-27/INV-33.

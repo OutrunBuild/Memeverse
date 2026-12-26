@@ -24,6 +24,8 @@ import {ILzEndpointRegistry} from "../../src/common/omnichain/interfaces/ILzEndp
 import {MemeverseUniswapHookLens} from "../../src/swap/MemeverseUniswapHookLens.sol";
 import {POLendUpgradeable} from "../../src/polend/POLendUpgradeable.sol";
 import {GenesisCreditRegistry} from "../../src/credit/GenesisCreditRegistry.sol";
+import {IGenesisCredit} from "../../src/credit/interfaces/IGenesisCredit.sol";
+import {MockGenesisCreditEndpoint} from "../mocks/credit/MockGenesisCreditEndpoint.sol";
 import {GenesisCreditDistributor} from "../../src/credit/GenesisCreditDistributor.sol";
 import {LauncherReadinessMockBase} from "../mocks/verse/LauncherReadinessMockBase.sol";
 import {MockMessagingComposerEndpoint} from "../mocks/infrastructure/MockMessagingComposerEndpoint.sol";
@@ -155,6 +157,7 @@ contract MockScriptYieldDispatcher {
 contract MockScriptPOLend {
     address public launcher;
     address public splitter;
+    address public creditFactory;
     mapping(address => DustState) internal dustStates;
 
     struct DustState {
@@ -169,6 +172,10 @@ contract MockScriptPOLend {
 
     function setSplitter(address splitter_) external {
         splitter = splitter_;
+    }
+
+    function setCreditFactory(address creditFactory_) external {
+        creditFactory = creditFactory_;
     }
 
     function setSettlementDustState(address uAsset, uint128 reserve, uint128 maxReserve) external {
@@ -395,6 +402,10 @@ contract MemeverseScriptHarness is MemeverseScript {
 
     function creditFactoryForTest() external view returns (address) {
         return CREDIT_FACTORY;
+    }
+
+    function setCreditFactoryForTest(address creditFactory_) external {
+        CREDIT_FACTORY = creditFactory_;
     }
 
     function deployGenesisCreditRegistryForTest(uint256 nonce) external {
@@ -873,6 +884,28 @@ contract MemeverseScriptTest is Test {
         assertTrue(center.supportedUAssets(UUSD));
     }
 
+    // Open-path canonical credit-sink probe: a deployed UETH credit whose POLend sink is missing
+    // must block the whitelist write (the credit would revert on every claim/escrow path), and
+    // the factory is resolved from POLendUpgradeable's own pointer, not an env pin.
+    function testOpenSupportedUAssetsAfterReadinessRevertsWhenCanonicalCreditSinkMissing() external {
+        MockScriptRegistrationCenter center = new MockScriptRegistrationCenter();
+        center.setLzEndpointRegistry(LZ_ENDPOINT_REGISTRY);
+        (address readyRouter, address readyHook) = _configureReadySwap();
+        polend.setSettlementDustState(UETH, 0, 1);
+        polend.setSettlementDustState(UUSD, 0, 1);
+        MockGenesisCreditEndpoint creditEndpoint = new MockGenesisCreditEndpoint();
+        GenesisCreditRegistry creditFactory = new GenesisCreditRegistry(address(creditEndpoint), address(this));
+        vm.mockCall(UETH, abi.encodeWithSignature("decimals()"), abi.encode(uint8(18)));
+        creditFactory.deployCredit(UETH, "Credit", "CRD", address(this));
+        polend.setCreditFactory(address(creditFactory));
+
+        vm.expectRevert("CREDIT_SINK_NOT_READY");
+        script.openSupportedUAssetsAfterReadinessForTest(address(center), readyRouter, readyHook);
+
+        assertFalse(center.supportedUAssets(UETH));
+        assertFalse(center.supportedUAssets(UUSD));
+    }
+
     // Regression: the open path must reject a RegistrationCenter whose DAY() does not match the
     // expected deployment value (default production 86400), so the whitelist is never written for a
     // center configured for a non-prod day (the DAY() == expected-day check runs before the
@@ -977,6 +1010,229 @@ contract MemeverseScriptTest is Test {
         assertEq(fundBasedAmount, 0);
         (, uint128 maxReserve) = polend.settlementDustStates(newAsset);
         assertEq(maxReserve, 0);
+    }
+
+    // Step 3 sink registration, driven to completion through the production onboardUAsset:
+    // a real GenesisCreditRegistry (owner == script owner) deploys the credit with
+    // creditDelegate == owner, so the script registers POLend as sink before the whitelist
+    // opens. A second run exercises the already-deployed + already-registered idempotent path.
+    function testOnboardUAssetWithCreditRegistersPOLendSinkAndWhitelists() external {
+        script.setBroadcastSender(address(script));
+        address newAsset = address(0x1005);
+        MockScriptRegistrationCenter center = new MockScriptRegistrationCenter();
+        center.setLzEndpointRegistry(LZ_ENDPOINT_REGISTRY);
+        (address readyRouter, address readyHook) = _configureReadySwap();
+        MockGenesisCreditEndpoint creditEndpoint = new MockGenesisCreditEndpoint();
+        GenesisCreditRegistry creditFactory = new GenesisCreditRegistry(address(creditEndpoint), address(script));
+        vm.mockCall(newAsset, abi.encodeWithSignature("decimals()"), abi.encode(uint8(18)));
+
+        _setOnboardEnv(address(center), readyRouter, readyHook, LZ_ENDPOINT_REGISTRY);
+        vm.setEnv("CREDIT_FACTORY_PROXY", vm.toString(address(creditFactory)));
+        vm.mockCall(address(polend), abi.encodeWithSignature("creditFactory()"), abi.encode(address(creditFactory)));
+
+        script.onboardUAsset(
+            address(center),
+            newAsset,
+            MIN_GREEN_MIN_TOTAL_FUND,
+            MIN_GREEN_FUND_BASED_AMOUNT,
+            100,
+            true,
+            "Credit",
+            "CRD",
+            address(script)
+        );
+
+        address credit = creditFactory.creditOf(newAsset);
+        assertTrue(credit != address(0));
+        assertTrue(IGenesisCredit(credit).isCreditSink(address(polend)));
+        assertTrue(center.supportedUAssets(newAsset));
+
+        // Re-run: credit already deployed and sink already registered, so onboarding completes
+        // without the owner-gated registration call.
+        script.onboardUAsset(
+            address(center),
+            newAsset,
+            MIN_GREEN_MIN_TOTAL_FUND,
+            MIN_GREEN_FUND_BASED_AMOUNT,
+            100,
+            true,
+            "Credit",
+            "CRD",
+            address(script)
+        );
+        assertTrue(center.supportedUAssets(newAsset));
+    }
+
+    // Step 3 fail-closed owner check: credit pre-deployed with a delegate other than the script
+    // owner and no sink registered — onboarding reverts CREDIT_SINK_OWNER_NOT_READY before the
+    // whitelist opens.
+    function testOnboardUAssetWithCreditRevertsWhenCreditOwnerIsNotScriptOwner() external {
+        script.setBroadcastSender(address(script));
+        address newAsset = address(0x1006);
+        address otherDelegate = address(0xB0B);
+        MockScriptRegistrationCenter center = new MockScriptRegistrationCenter();
+        center.setLzEndpointRegistry(LZ_ENDPOINT_REGISTRY);
+        (address readyRouter, address readyHook) = _configureReadySwap();
+        MockGenesisCreditEndpoint creditEndpoint = new MockGenesisCreditEndpoint();
+        GenesisCreditRegistry creditFactory = new GenesisCreditRegistry(address(creditEndpoint), address(script));
+        vm.mockCall(newAsset, abi.encodeWithSignature("decimals()"), abi.encode(uint8(18)));
+        vm.prank(address(script));
+        address credit = creditFactory.deployCredit(newAsset, "Credit", "CRD", otherDelegate);
+        assertFalse(IGenesisCredit(credit).isCreditSink(address(polend)));
+
+        _setOnboardEnv(address(center), readyRouter, readyHook, LZ_ENDPOINT_REGISTRY);
+        vm.setEnv("CREDIT_FACTORY_PROXY", vm.toString(address(creditFactory)));
+        vm.mockCall(address(polend), abi.encodeWithSignature("creditFactory()"), abi.encode(address(creditFactory)));
+
+        vm.expectRevert("CREDIT_SINK_OWNER_NOT_READY");
+        script.onboardUAsset(
+            address(center),
+            newAsset,
+            MIN_GREEN_MIN_TOTAL_FUND,
+            MIN_GREEN_FUND_BASED_AMOUNT,
+            100,
+            true,
+            "Credit",
+            "CRD",
+            address(script)
+        );
+
+        assertFalse(center.supportedUAssets(newAsset));
+    }
+
+    // POLEND pin binding: launcher.polend() must equal the POLEND env pin before any onboarding
+    // write, so a stale-generation pin cannot receive the step-2 reserve or sink privilege.
+    function testOnboardUAssetRevertsWhenLauncherPolendDiffersFromPin() external {
+        script.setBroadcastSender(address(script));
+        address newAsset = address(0x1007);
+        MockScriptRegistrationCenter center = new MockScriptRegistrationCenter();
+        center.setLzEndpointRegistry(LZ_ENDPOINT_REGISTRY);
+        (address readyRouter, address readyHook) = _configureReadySwap();
+        launcher.setPolend(address(0xBAD));
+
+        _setOnboardEnv(address(center), readyRouter, readyHook, LZ_ENDPOINT_REGISTRY);
+
+        vm.expectRevert("LAUNCHER_POLEND_NOT_READY");
+        script.onboardUAsset(
+            address(center),
+            newAsset,
+            MIN_GREEN_MIN_TOTAL_FUND,
+            MIN_GREEN_FUND_BASED_AMOUNT,
+            100,
+            false,
+            "",
+            "",
+            address(0)
+        );
+
+        assertFalse(center.supportedUAssets(newAsset));
+        (uint256 minTotalFund, uint256 fundBasedAmount) = launcher.fundMetaDatas(newAsset);
+        assertEq(minTotalFund, 0);
+        assertEq(fundBasedAmount, 0);
+    }
+
+    // Manual-recovery completion: credit pre-deployed with delegate 0xB0B (credit owner != script
+    // owner) and POLend sink registered by that owner beforehand. Onboarding must complete via
+    // the isCreditSink short-circuit — an unconditional credit-owner check would revert
+    // CREDIT_SINK_OWNER_NOT_READY here.
+    function testOnboardUAssetWithCreditCompletesAfterManualSinkRegistration() external {
+        script.setBroadcastSender(address(script));
+        address newAsset = address(0x1008);
+        address otherDelegate = address(0xB0B);
+        MockScriptRegistrationCenter center = new MockScriptRegistrationCenter();
+        center.setLzEndpointRegistry(LZ_ENDPOINT_REGISTRY);
+        (address readyRouter, address readyHook) = _configureReadySwap();
+        MockGenesisCreditEndpoint creditEndpoint = new MockGenesisCreditEndpoint();
+        GenesisCreditRegistry creditFactory = new GenesisCreditRegistry(address(creditEndpoint), address(script));
+        vm.mockCall(newAsset, abi.encodeWithSignature("decimals()"), abi.encode(uint8(18)));
+        vm.prank(address(script));
+        address credit = creditFactory.deployCredit(newAsset, "Credit", "CRD", otherDelegate);
+        vm.prank(otherDelegate);
+        IGenesisCredit(credit).setCreditSink(address(polend), true);
+        assertTrue(IGenesisCredit(credit).isCreditSink(address(polend)));
+
+        _setOnboardEnv(address(center), readyRouter, readyHook, LZ_ENDPOINT_REGISTRY);
+        vm.setEnv("CREDIT_FACTORY_PROXY", vm.toString(address(creditFactory)));
+        vm.mockCall(address(polend), abi.encodeWithSignature("creditFactory()"), abi.encode(address(creditFactory)));
+
+        script.onboardUAsset(
+            address(center),
+            newAsset,
+            MIN_GREEN_MIN_TOTAL_FUND,
+            MIN_GREEN_FUND_BASED_AMOUNT,
+            100,
+            true,
+            "Credit",
+            "CRD",
+            otherDelegate
+        );
+
+        assertTrue(center.supportedUAssets(newAsset));
+        assertTrue(IGenesisCredit(credit).isCreditSink(address(polend)));
+    }
+
+    // Reverse POLEND binding: launcher.polend() equals the pin, but the pin's launcher() back-
+    // reference does not point at the launcher — onboarding reverts before any write.
+    function testOnboardUAssetRevertsWhenPolendLauncherDiffersFromLauncher() external {
+        script.setBroadcastSender(address(script));
+        address newAsset = address(0x1009);
+        MockScriptRegistrationCenter center = new MockScriptRegistrationCenter();
+        center.setLzEndpointRegistry(LZ_ENDPOINT_REGISTRY);
+        (address readyRouter, address readyHook) = _configureReadySwap();
+        vm.mockCall(address(polend), abi.encodeWithSignature("launcher()"), abi.encode(address(0xBAD)));
+
+        _setOnboardEnv(address(center), readyRouter, readyHook, LZ_ENDPOINT_REGISTRY);
+
+        vm.expectRevert("POLEND_LAUNCHER_NOT_READY");
+        script.onboardUAsset(
+            address(center),
+            newAsset,
+            MIN_GREEN_MIN_TOTAL_FUND,
+            MIN_GREEN_FUND_BASED_AMOUNT,
+            100,
+            false,
+            "",
+            "",
+            address(0)
+        );
+
+        assertFalse(center.supportedUAssets(newAsset));
+        (uint256 minTotalFund, uint256 fundBasedAmount) = launcher.fundMetaDatas(newAsset);
+        assertEq(minTotalFund, 0);
+        assertEq(fundBasedAmount, 0);
+    }
+
+    // Step 3 factory binding: POLend.creditFactory() must equal the resolved creditFactory
+    // before any credit deploy, so a stale same-owner factory cannot orphan a credit token
+    // the real POLend would reject with NoCreditForUAsset.
+    function testOnboardUAssetWithCreditRevertsWhenPolendCreditFactoryDiffers() external {
+        script.setBroadcastSender(address(script));
+        address newAsset = address(0x1010);
+        MockScriptRegistrationCenter center = new MockScriptRegistrationCenter();
+        center.setLzEndpointRegistry(LZ_ENDPOINT_REGISTRY);
+        (address readyRouter, address readyHook) = _configureReadySwap();
+        MockGenesisCreditEndpoint creditEndpoint = new MockGenesisCreditEndpoint();
+        GenesisCreditRegistry creditFactory = new GenesisCreditRegistry(address(creditEndpoint), address(script));
+        vm.mockCall(address(polend), abi.encodeWithSignature("creditFactory()"), abi.encode(address(0xFAC7)));
+
+        _setOnboardEnv(address(center), readyRouter, readyHook, LZ_ENDPOINT_REGISTRY);
+        vm.setEnv("CREDIT_FACTORY_PROXY", vm.toString(address(creditFactory)));
+
+        vm.expectRevert("POLEND_CREDIT_FACTORY_NOT_READY");
+        script.onboardUAsset(
+            address(center),
+            newAsset,
+            MIN_GREEN_MIN_TOTAL_FUND,
+            MIN_GREEN_FUND_BASED_AMOUNT,
+            100,
+            true,
+            "Credit",
+            "CRD",
+            address(script)
+        );
+
+        assertFalse(center.supportedUAssets(newAsset));
+        assertEq(creditFactory.creditOf(newAsset), address(0));
     }
 
     // Readiness gate: a codeless staker fails the localEndpoint() readback with
@@ -1240,6 +1496,46 @@ contract MemeverseScriptTest is Test {
         uAssets[0] = uAsset;
 
         vm.expectRevert("FUND_METADATA_NOT_READY");
+        script.checkPerChainRegistrationReadinessForTest(uAssets);
+    }
+
+    // Per-chain readiness gate: a deployed credit whose sink set does not include POLend must
+    // block with CREDIT_SINK_NOT_READY — minting/bridging for that uAsset would revert at
+    // runtime until the sink is registered (see onboardUAsset step 3).
+    function testCheckPerChainRegistrationReadinessRevertsWhenCreditSinkMissing() external {
+        address uAsset = address(0x2002);
+        polend.setSettlementDustState(UETH, 0, 1);
+        polend.setSettlementDustState(UUSD, 0, 1);
+        polend.setSettlementDustState(uAsset, 0, 1);
+        launcher.setFundMetaData(uAsset, MIN_GREEN_MIN_TOTAL_FUND, MIN_GREEN_FUND_BASED_AMOUNT);
+        MockGenesisCreditEndpoint creditEndpoint = new MockGenesisCreditEndpoint();
+        GenesisCreditRegistry creditFactory = new GenesisCreditRegistry(address(creditEndpoint), address(this));
+        vm.mockCall(uAsset, abi.encodeWithSignature("decimals()"), abi.encode(uint8(18)));
+        creditFactory.deployCredit(uAsset, "Credit", "CRD", address(this));
+        polend.setCreditFactory(address(creditFactory));
+        script.setCreditFactoryForTest(address(creditFactory));
+
+        address[] memory uAssets = new address[](1);
+        uAssets[0] = uAsset;
+
+        vm.expectRevert("CREDIT_SINK_NOT_READY");
+        script.checkPerChainRegistrationReadinessForTest(uAssets);
+    }
+
+    // Per-chain readiness gate: the credit factory is resolved from POLendUpgradeable's own
+    // pointer, and a configured env pin that disagrees with it must block — otherwise the sink
+    // probes would inspect a different registry and report green for the wrong credit.
+    function testCheckPerChainRegistrationReadinessRevertsWhenFactoryPinDiffersFromPolend() external {
+        polend.setSettlementDustState(UETH, 0, 1);
+        polend.setSettlementDustState(UUSD, 0, 1);
+        MockGenesisCreditEndpoint creditEndpoint = new MockGenesisCreditEndpoint();
+        GenesisCreditRegistry creditFactory = new GenesisCreditRegistry(address(creditEndpoint), address(this));
+        polend.setCreditFactory(address(creditFactory));
+        script.setCreditFactoryForTest(address(0xBAD));
+
+        address[] memory uAssets = new address[](0);
+
+        vm.expectRevert("POLEND_CREDIT_FACTORY_NOT_READY");
         script.checkPerChainRegistrationReadinessForTest(uAssets);
     }
 

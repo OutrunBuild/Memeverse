@@ -39,7 +39,7 @@
 
 1. launcher 面：`MemeverseLauncherUpgradeable.sol::setFundMetaData`（onlyOwner，先校验 `_uAsset != address(0)` 否则 `ZeroInput`，再调用 `IERC20Metadata(_uAsset).decimals() == 18` 否则 `IMemeverseLauncher.InvalidUAssetDecimals(uint8 actual, uint8 expected)`，无代码地址在 `decimals()` 外调处 fail closed；并校验 `minTotalFund` / `fundBasedAmount` 的 `ZeroInput` / `FundBasedAmountTooHigh` / `VirtualAssetsTooLow`）。漏配 → 注册路径 `MemeverseLaunchImpl.sol::registerMemeverse` 在 `fundMetaData.minTotalFund/fundBasedAmount` 为 0 时 revert `ZeroInput`，注册事务注册前 fail-fast。
 2. POLendUpgradeable 面：`POLendUpgradeable.sol::setMaxSettlementDustReserve`（onlyOwner；`maxReserve == 0` 被 setter 以 `ZeroInput` 拒绝，其"未配置"哨兵语义由 `POLendUpgradeable.sol::registerLendMarket` / `_debtCapacity` / `fundSettlementDustReserve` 复用，不存在"已配置但禁用"状态）。漏配 → `POLendUpgradeable.sol::registerLendMarket` revert `InvalidConfig`，该调用发生在 `MemeverseLaunchImpl.sol::registerMemeverse` 内 token 部署之后、同一条注册事务里，注册事务本身（含已部署 token 克隆）原子回滚成立，但后果分两支——本链分支（`MemeverseRegistrationCenterUpgradeable.sol::_omnichainSend` 的 eid==0 同步回调 `MemeverseRegistrarAtLocal.sol::localRegistration`，与 center 侧 symbol/nonce 写同事务）任一 revert 整笔回滚、零残留、可干净重试；远端 fan-out 分支 center 事务已独立提交（nonce 已消耗、symbol 锁定至 endTime、该目标链 fan-out native 费已付且 LayerZero `refundAddress` 为 center 自身），远端投递 revert `InvalidConfig` 不属 spoke 重打名单——投递即吸收：emit `MemeverseReplicationFailed`、包清除，无重试落地路径，补配只惠及后续新注册（恢复路由详见下方远端注册失败恢复 runbook）。
-3. 可选 credit 面：`GenesisCreditRegistry.sol::deployCredit`（onlyOwner，per-uAsset CREATE3，同 uAsset 重复部署 revert）——仅启用 credit path 时执行。漏配 → `POLendUpgradeable.sol::leveragedGenesisWithCredit` revert `NoCreditForUAsset`，普通 genesis 路径不受影响。
+3. 可选 credit 面：`GenesisCreditRegistry.sol::deployCredit`（onlyOwner，per-uAsset CREATE3，同 uAsset 重复部署 revert）——仅启用 credit path 时执行；`deployCredit` 后同一步内须注册 `POLendUpgradeable` 为该 credit 的 sink（`GenesisCredit.sol::setCreditSink(POLEND, true)`，owner-only）并读回断言（`isCreditSink(POLEND) == true` 且 `creditSinkCount > 0`）。脚本路径前置条件：credit owner（`deployCredit` 的 `delegate` / 后续 owner）必须等于脚本 broadcaster（`owner`），不等时 fail-closed（`CREDIT_SINK_OWNER_NOT_READY`），由 credit owner 手动补注册 sink 后重跑 `onboardUAsset`（该步幂等：重复注册同一标志不发事件、计数不变）。漏配后果分两层：未部署 credit 时 `leveragedGenesisWithCredit` revert `NoCreditForUAsset`（普通 genesis 路径不受影响）；已部署但未注册 sink 时空 sink 集使一切 mint（含分发领券与 OFT 入站）revert `CreditSinksNotConfigured`，credit 路径整体停机直至补注册。
 4. center 面（**最后**开启，完成标志）：`MemeverseRegistrationCenterUpgradeable.sol::setSupportedUAsset(uAsset, true)`（onlyOwner）。漏配 → 注册参数校验 `MemeverseRegistrationCenterUpgradeable.sol::_registrationParamValidation` 在 `supportedUAssets[uAsset]` 未配置时 revert `InvalidUAsset`，注册直接被拒；前三步 readiness 断言通过前不得开启。
 
 补充说明：
@@ -841,7 +841,7 @@ GenesisCredit 是 per-uAsset ERC20+OFT 凭证，固定 18 decimals，与某个 1
 - **多链 Fail-Closed 激活顺序**（默认 `mintCap == 0` 保证配置期间零铸造）：
   1. 各目标链经 `MemeverseScript.s.sol` 部署 `GenesisCreditRegistry`（早于 `POLendUpgradeable`）与 `GenesisCreditDistributor`；
   2. 各目标链调用 `GenesisCreditRegistry.deployCredit(localUAsset, name, symbol, creditDelegate)` 部署 `GenesisCredit`（**所有目标链的 `creditDelegate` 必须统一配置同级多签**，禁止任一链使用弱 EOA）；
-  3. 各目标链完成全网 `GenesisCredit.setPeer` 跨链配对接线；
+  3. 各目标链完成全网 `GenesisCredit.setPeer` 跨链配对接线；前置条件（两项均须先满足，任一未满足不得配置 peer / 不得桥接）：(a) 全部目标链均已运行新版 `GenesisCredit` 字节码后再配置 credit OFT peer——自桥强制（收款人必须等于发送人）只在源端 `GenesisCredit.sol::send` 校验，混合版本不得桥接（未升级链不配 peer 即不可桥，不做目的端兜底校验）；(b) 两端链的 credit 均已注册 `POLendUpgradeable` 为 sink（`GenesisCredit.sol::setCreditSink`）后才可桥接 / 跑 smoke——手动 `deployCredit` 不注册任何 sink，空 sink 集时一切 mint（含 OFT 入站）revert，须由 credit owner 补注册（onboarding 路径见 §3.1.1，手动 `deployCredit` 单独执行时须补此注册）；就绪探针联动：`MemeverseScript.s.sol::checkPerChainRegistrationReadiness` 在本链配置了 `CREDIT_FACTORY_PROXY` pin 时，逐 canonical 对（UETH/UUSD）与入参 `uAssets` 列表项探针 `isCreditSink(POLEND)`（该 uAsset 已部署 credit 时要求 POLend 为已注册 sink、未部署时跳过，不配 pin 时整体跳过），未就绪以 `CREDIT_SINK_NOT_READY` 阻断开闸——与本步 register-before-issue 前置条件同源，探针绿不替代手动路径的 sink 注册本身；
   4. 各目标链 `GenesisCreditDistributor` 执行 `createMerkleCampaign` / `createVoucherPool`（通道 A 与不同风险等级的通道 B 池使用独立热签 `signer`），并在 `OutrunBackend` 登记每链 `(verifyingContract, credit, campaignId/poolId)`；
   5. **最后**执行 `GenesisCredit.setMintCap(distributor, chainCap)` 开闸放行铸造；主网向任何分发器授予任意非零 `mintCap` 前，必须确认 `docs/requirements/genesis-credit-real-fund-requirement.md` 的真实资金成盘约束已定稿并在主网生效（默认 `mintCap == 0` 在该约束生效前阻断铸造；见 ADR-0015（`docs/adr/0015-genesis-credit-multichain-distributor.md`）与 `docs/requirements/genesis-credit-multichain-claim-requirement.md` §4 第 8 条/§5.1，以及 `docs/requirements/genesis-credit-real-fund-requirement.md`）。
 
@@ -878,6 +878,17 @@ cast send $CREDIT_FACTORY "deployCredit(address,string,string,address)" \
 
 # 部署后核验：creditOf(uAsset) 返回 GenesisCredit 地址（同 uAsset 重复部署 revert，salt consumed）
 cast call $CREDIT_FACTORY "creditOf(address)(address)" $UASSET --rpc-url $RPC
+
+# 1b) 注册 POLend 为本链 credit 的 sink（GenesisCredit owner 私钥；须在 setPeer / 桥接 / mintCap 开闸前完成）
+#     手动 deployCredit 不注册任何 sink——空 sink 集时一切 mint（含分发领券与 OFT 入站）revert
+#     CreditSinksNotConfigured，漏此步后续开闸静默无铸造/桥接恒失败；
+#     $CREDIT_ADDR = 上一步 creditOf(localUAsset) 返回值；$POLEND_PROXY = 本链 POLendUpgradeable proxy 地址
+cast send $CREDIT_ADDR "setCreditSink(address,bool)" $POLEND_PROXY true \
+  --rpc-url $RPC --private-key $CREDIT_OWNER_KEY
+
+# 部署后核验：isCreditSink(POLEND) == true 且 creditSinkCount >= 1，否则不得进入步骤 2
+cast call $CREDIT_ADDR "isCreditSink(address)(bool)" $POLEND_PROXY --rpc-url $RPC
+cast call $CREDIT_ADDR "creditSinkCount()(uint256)" --rpc-url $RPC
 
 # 2) 各链把本链 credit 的对端 peer 指向目标链实际 creditOf(localUAsset)（credit owner 多签）
 #    $CREDIT_ADDR = 上一步本链 creditOf(localUAsset) 返回值；$REMOTE_EID = 目标链 LayerZero
@@ -925,7 +936,7 @@ cast send $CREDIT_ADDR "setMintCap(address,uint256)" $GENESIS_CREDIT_DISTRIBUTOR
 `createMerkleCampaign` / `setMerkleCampaignRoot` 写入的 `merkleRoot` 必须满足 `GenesisCreditDistributor.sol::claimMerkle` 的链上校验格式；链下建树不按本节契约构造时，root 上链后所有 claim 恒 revert `InvalidProof`（可恢复：owner 重新发布正确格式的 root 即可）：
 
 - leaf 公式（双哈希，second-preimage 防御）：`keccak256(bytes.concat(keccak256(abi.encode(account, amount))))`。
-  - `account` 必须是领取者本人（`msg.sender`）的地址，领取时可另指定非零收款地址 `to`；
+  - `account` 必须是领取者本人（`msg.sender`）的地址，领取时 `to` 必须等于领取者本人（`msg.sender`），指定他人收款 revert `RecipientMismatch`、`to == address(0)` revert `ZeroAddress()`；
   - 编码顺序固定 `(address, uint256)`，标准 ABI 编码；`amount` 为该地址的分配额。
 - 内部节点：排序对哈希（等价 OpenZeppelin `Hashes.commutativeKeccak256` / `StandardMerkleTree`，与 `MerkleProof.verifyCalldata` 兼容）。
 - 活动与凭证池运维规则：
@@ -939,7 +950,7 @@ cast send $CREDIT_ADDR "setMintCap(address,uint256)" $GENESIS_CREDIT_DISTRIBUTOR
 
 #### 两级领券暂停与代币级全挡暂停
 
-- **分发器两级领券暂停（首选日常/热签事故止损）**：`GenesisCreditDistributor.sol::setMerkleCampaignPaused` / `::setVoucherPoolPaused`（单活动/单池隔离）与 `::pause` / `::unpause`（本链全量领券暂停，OZ `Pausable`）均为 `onlyOwner`，仅门控 `claimMerkle` / `claimVoucher`——**不阻断**管理员修复操作（轮换热签、封顶），也**不影响**用户钱包内已有 `GenesisCredit` 的转账、POLend 创世/退款/finalize 与 OFT 跨链。
+- **分发器两级领券暂停（首选日常/热签事故止损）**：`GenesisCreditDistributor.sol::setMerkleCampaignPaused` / `::setVoucherPoolPaused`（单活动/单池隔离）与 `::pause` / `::unpause`（本链全量领券暂停，OZ `Pausable`）均为 `onlyOwner`，仅门控 `claimMerkle` / `claimVoucher`——**不阻断**管理员修复操作（轮换热签、封顶）；隔离范围仅覆盖领券 mint（claim-mint only），不影响 POLend sink 一侧路径（托管/退回/finalize burn）与 self-recipient OFT 跨链；用户↔用户 credit 转账恒被 sink gate 阻断、与分发器暂停无关（分发器未暂停时同样不可转）。
 - **代币级全挡暂停（`GenesisCredit.sol::pause` / `::unpause`，仅极端代币级事故）**：`owner-only`（与 `setMintCap` 同一权限面，继承 OZ `ERC20Pausable`），pause 期间全挡所有 ERC20 状态变更路径（`transfer` / `transferFrom` / `mint` / `burn` / OFT 双向桥接 / POLend credit 路径，全部 revert `EnforcedPause`），但 `setMintCap` 不受 pause 阻断；单链 pause 期间 LayerZero 消息 delivery 失败转 retryable/storeable、不丢失，各链 pause 状态独立；`unpause()` 后全部路径立即恢复（不清空账本、不动余额）。分支细节见 [docs/spec/polend/genesis.md §4.1](spec/polend/genesis.md) 与 [docs/spec/invariants.md INV-27/INV-33](spec/invariants.md)。
 
 ### 3.13 跨链 compose 失败的人工重试（YieldDispatcherUpgradeable）

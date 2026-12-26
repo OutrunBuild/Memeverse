@@ -171,6 +171,9 @@ interface IGenesisCreditDistributor {
     /// @notice Reverts when an EIP-712 signature does not recover to the configured signer.
     error InvalidSignature();
 
+    /// @notice Reverts when a claim recipient differs from the caller claiming for themselves.
+    error RecipientMismatch(address account, address recipient);
+
     /// @notice Creates a new Channel A Merkle campaign under caller-supplied `campaignId`.
     function createMerkleCampaign(
         uint256 campaignId,
@@ -254,7 +257,8 @@ interface IGenesisCreditDistributor {
     function unpause() external;
 
     /// @notice Claims a Channel A Merkle allocation for `msg.sender`, minting credit to `to`.
-    /// @dev When `requireSigner` is false, `deadline` and `signature` are ignored.
+    /// @dev `to` must equal `msg.sender`; claims route credit only to the caller.
+    ///      When `requireSigner` is false, `deadline` and `signature` are ignored.
     function claimMerkle(
         uint256 campaignId,
         uint256 amount,
@@ -265,6 +269,7 @@ interface IGenesisCreditDistributor {
     ) external;
 
     /// @notice Claims a Channel B signed voucher for `msg.sender`, minting credit to `to`.
+    /// @dev `to` must equal `msg.sender`; claims route credit only to the caller.
     function claimVoucher(
         uint256 poolId,
         bytes32 voucherId,

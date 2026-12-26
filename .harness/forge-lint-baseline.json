@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "generated_at": "2026-12-26T06:43:14Z",
-  "finding_count": 370,
+  "generated_at": "2026-12-26T12:05:32Z",
+  "finding_count": 372,
   "notes": "Snapshot of forge-lint findings verified site-by-site as false positives or accepted patterns: encode-packed-collision hits are creationCode||abi.encode initcode assembly (fixed-length tail, injective); missing-events-access-control cannot associate erc7201 namespaced-struct writes with the emit in the same function or public caller; uninitialized-local hits are intentional zero-default idiom; reentrancy-events misfires on namespaced-storage setters with no external call; boolean-cst hits are early-return constant defaults; unused-return hits are deliberate void protocol calls (transfer return-value enforcement lives in OutrunSafeERC20). Any NEW finding beyond this set fails the gate. Regenerate: bash script/harness/forge-lint-baseline.sh regen. Style detectors (unsafe-typecast, block-timestamp) were re-enabled from exclude_lints; their pre-existing hits were snapshotted here so only new occurrences are reported. Regen intentionally re-snapshots: it is an explicit, git-reviewed acceptance decision.",
   "findings": [
     {
@@ -464,6 +464,9 @@
       "key": "reentrancy-events|src/polend/POLendUpgradeable.sol|a60b9cc52675ecf4"
     },
     {
+      "key": "reentrancy-events|src/polend/POLendUpgradeable.sol|afadb5360461bc6b"
+    },
+    {
       "key": "reentrancy-events|src/polend/POLendUpgradeable.sol|b1056bb3e7ed3bdb"
     },
     {
@@ -477,6 +480,9 @@
     },
     {
       "key": "reentrancy-events|src/polend/POLendUpgradeable.sol|ece11a533b2117cc"
+    },
+    {
+      "key": "reentrancy-events|src/polend/POLendUpgradeable.sol|faa9ce4a6cd9d65d"
     },
     {
       "key": "reentrancy-events|src/swap/MemeverseSwapFeeBase.sol|b446dc99b1950898"

@@ -11,6 +11,11 @@ pragma solidity ^0.8.35;
 ///         NOTE: GenesisCredit uses the canonical OFT ABI (quoteSend/send), not the OutrunOFT
 ///         `quote` interface; options MUST be built via OptionsBuilder (0x0003 layout) — a
 ///         hand-rolled 0x0001 prefix is rejected by the executor.
+///         Precondition: both this chain's and the destination chain's credit must have a
+///         credit sink registered (for example the POLend contract) before this run; minting
+///         and inbound bridging revert while the sink set is empty, and a bare credit
+///         deployment registers none. The bridge recipient is always the broadcasting account
+///         itself (self-recipient sends only).
 import {BaseScript} from "./BaseScript.s.sol";
 import {console2} from "forge-std/console2.sol";
 import {OptionsBuilder} from "@layerzerolabs/oapp-evm/contracts/oapp/libs/OptionsBuilder.sol";
@@ -30,6 +35,10 @@ interface IFaucetLite {
     function claimHeld(address) external;
 }
 
+interface IGenesisCreditLite {
+    function isCreditSink(address) external view returns (bool);
+}
+
 interface IOAppCoreLite {
     function endpoint() external view returns (address);
     function peers(uint32) external view returns (bytes32);
@@ -46,11 +55,10 @@ contract LzCreditSmoke is BaseScript {
     uint32[4] internal ALL_EIDS = [uint32(40102), uint32(40245), uint32(40231), uint32(40161)];
 
     function run() external {
-        address owner = vm.envAddress("OWNER");
         // deploy.sh broadcasts with `--private-key PRIVATE_KEY`, so `deployer` (resolved from
         // PRIVATE_KEY in BaseScript.setUp) is the account that signs and pays. OFT.send burns from
-        // msg.sender, so balance checks, faucet top-up, and approval must target the broadcaster,
-        // while `OWNER` is only the destination recipient and may differ from the broadcaster.
+        // msg.sender and the credit token only allows self-recipient sends, so the broadcaster is
+        // also the bridge recipient; balance checks, faucet top-up, and approval target it.
         address broadcaster = deployer;
         address registry = vm.envAddress("CREDIT_FACTORY_PROXY");
         address ueth = vm.envAddress("UETH");
@@ -77,6 +85,18 @@ contract LzCreditSmoke is BaseScript {
         uint256 amount = 1e12; // 1 SD: sharedDecimals=6 -> conversion rate 10^(18-6)=1e12;
         bool needClaim = IERC20Lite(credit).balanceOf(broadcaster) < amount;
         address faucet = needClaim ? vm.envAddress("FAUCET") : address(0);
+        // Preflight (staticcalls only, before broadcast): claimHeld transfers the faucet's held
+        // balance, and the sink gate allows that move when either side is a registered sink —
+        // the faucet itself or the broadcaster (the recipient). Destination sink state cannot be
+        // read from this chain (the peer credit lives on the remote chain), so the header
+        // precondition applies there instead.
+        if (needClaim) {
+            require(
+                IGenesisCreditLite(credit).isCreditSink(faucet) || IGenesisCreditLite(credit).isCreditSink(broadcaster),
+                "SMOKE_FAUCET_NOT_SINK"
+            );
+        }
+        console2.log("LZ_SMOKE_DEST_PRECONDITION destEid=%d requires dest credit sink registered", destEid);
         vm.startBroadcast(broadcaster);
         // claimHeld must run INSIDE the broadcast block: pre-broadcast calls in a forge script
         // are simulations only and never land.
@@ -87,7 +107,7 @@ contract LzCreditSmoke is BaseScript {
         IERC20Lite(credit).approve(credit, amount);
         SendParam memory sp = SendParam({
             dstEid: destEid,
-            to: bytes32(uint256(uint160(owner))),
+            to: bytes32(uint256(uint160(broadcaster))),
             amountLD: amount,
             minAmountLD: amount,
             extraOptions: OptionsBuilder.newOptions().addExecutorLzReceiveOption(300000, 0),
@@ -101,7 +121,7 @@ contract LzCreditSmoke is BaseScript {
         // solhint-disable-next-line check-send-result
         (MessagingReceipt memory receipt,) = IOFT(credit).send{value: fee.nativeFee}(sp, fee, broadcaster);
         vm.stopBroadcast();
-        console2.log("LZ_SMOKE_SENT credit=%s destEid=%d to=%s", credit, destEid, owner);
+        console2.log("LZ_SMOKE_SENT credit=%s destEid=%d to=%s", credit, destEid, broadcaster);
         console2.log("LZ_SMOKE_SENT amount=%d nativeFee=%d", amount, fee.nativeFee);
         console2.log("LZ_SMOKE_SENT guid=%s", vm.toString(receipt.guid));
     }

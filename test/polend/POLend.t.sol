@@ -481,17 +481,19 @@ contract POLendTest is Test, POLendStorageHelper {
         polend.leveragedGenesisWithCredit(VERSE_ID, 0, ALICE);
     }
 
-    /// @notice The credit ledger is keyed by `user`, not by the payer: credit escrowed by a payer
-    ///         distinct from `user` accrues the position to `user` only.
-    function testLeveragedGenesisWithCredit_CreditsUserWhenPayerDiffers() external {
+    /// @notice Credit entry is self-only: a payer distinct from `user` reverts
+    ///         `CreditPayerMismatch` and no credit ledger is accrued to anyone.
+    function test_RevertWhen_LeveragedGenesisWithCreditPayerDiffers() external {
         (BurnableMockERC20 credit,) = _setupCreditPath(ALICE, 5 ether);
 
         vm.prank(ALICE);
+        vm.expectRevert(abi.encodeWithSelector(IPOLend.CreditPayerMismatch.selector, ALICE, BOB));
         polend.leveragedGenesisWithCredit(VERSE_ID, 5 ether, BOB);
 
-        assertEq(polend.getUserLeveragedDebt(VERSE_ID, BOB), 50 ether, "credit ledger keyed by user");
+        assertEq(polend.getUserLeveragedDebt(VERSE_ID, BOB), 0, "no credit ledger keyed by user");
         assertEq(polend.getUserLeveragedDebt(VERSE_ID, ALICE), 0, "payer carries no credit ledger");
-        assertEq(credit.balanceOf(address(polend)), 5 ether, "credit escrowed from payer");
+        assertEq(credit.balanceOf(address(polend)), 0, "no credit escrowed from payer");
+        assertEq(credit.balanceOf(ALICE), 5 ether, "payer credit balance unchanged");
     }
 
     function testLeveragedGenesisWithCredit_RevertsWhenUserZero() external {
@@ -1170,13 +1172,14 @@ contract POLendTest is Test, POLendStorageHelper {
         vm.expectEmit(true, true, true, true);
         emit ClaimRefund(VERSE_ID, ALICE, CAROL, 100 ether);
         vm.expectEmit(true, true, true, true);
-        emit CreditRefunded(VERSE_ID, ALICE, CAROL, 50 ether);
+        emit CreditRefunded(VERSE_ID, ALICE, ALICE, 50 ether);
         vm.prank(ALICE);
         uint256 refunded = _claimRefund(VERSE_ID, CAROL);
 
         assertEq(refunded, 100 ether, "returns real-uAsset amount only");
         assertEq(uAsset.balanceOf(CAROL), 100 ether, "uAsset refunded");
-        assertEq(credit.balanceOf(CAROL), 50 ether, "credit refunded");
+        assertEq(credit.balanceOf(ALICE), 50 ether, "credit refunded to caller");
+        assertEq(credit.balanceOf(CAROL), 0, "no credit sent to recipient argument");
     }
 
     /// @notice Refund pays the credit token cached at entry even if the factory mapping changes.
@@ -1200,7 +1203,8 @@ contract POLendTest is Test, POLendStorageHelper {
         vm.prank(ALICE);
         _claimRefund(VERSE_ID, CAROL);
 
-        assertEq(creditA.balanceOf(CAROL), 10 ether, "carol got creditA");
+        assertEq(creditA.balanceOf(ALICE), 10 ether, "caller got creditA");
+        assertEq(creditA.balanceOf(CAROL), 0, "carol got no creditA");
         assertEq(creditB.balanceOf(CAROL), 0, "carol got no creditB");
         assertEq(creditA.balanceOf(address(polend)), 0, "creditA escrow cleared");
         assertEq(creditB.balanceOf(address(polend)), polendCreditBBefore, "creditB decoy unchanged");
@@ -1223,7 +1227,8 @@ contract POLendTest is Test, POLendStorageHelper {
 
         assertEq(refunded, 0, "no real-uAsset refunded");
         assertEq(uAsset.balanceOf(CAROL), 0, "no uAsset transferred");
-        assertEq(credit.balanceOf(CAROL), 50 ether, "credit refunded");
+        assertEq(credit.balanceOf(ALICE), 50 ether, "credit refunded to caller");
+        assertEq(credit.balanceOf(CAROL), 0, "no credit sent to recipient argument");
 
         // No `ClaimRefund` event should fire when realPaid == 0; `CreditRefunded` must fire exactly once.
         Vm.Log[] memory logs = vm.getRecordedLogs();
@@ -2704,7 +2709,8 @@ contract POLendTest is Test, POLendStorageHelper {
         polend.markRefundable(VERSE_ID);
         vm.prank(ALICE);
         assertEq(_claimRefund(VERSE_ID, CAROL), 0, "no real refund");
-        assertEq(credit.balanceOf(CAROL), 600 ether, "full credit refunded after lowering ratio");
+        assertEq(credit.balanceOf(ALICE), 600 ether, "full credit refunded to caller after lowering ratio");
+        assertEq(credit.balanceOf(CAROL), 0, "no credit sent to recipient argument");
         assertEq(credit.balanceOf(address(polend)), 0, "escrow cleared for lowered ratio verse");
 
         // Verse 2: ratio set to 0 after credit is already escrowed.
@@ -2726,7 +2732,9 @@ contract POLendTest is Test, POLendStorageHelper {
         polend.markRefundable(verseZero);
         vm.prank(BOB);
         assertEq(_claimRefund(verseZero, CAROL), 0, "no real refund at zero ratio");
-        assertEq(credit.balanceOf(CAROL), 850 ether, "full credit refunded after ratio zeroed");
+        assertEq(credit.balanceOf(BOB), 250 ether, "full credit refunded to caller after ratio zeroed");
+        assertEq(credit.balanceOf(ALICE), 600 ether, "first caller credit already returned");
+        assertEq(credit.balanceOf(CAROL), 0, "no credit sent to recipient argument");
         assertEq(credit.balanceOf(address(polend)), 0, "escrow cleared for zero ratio verse");
     }
 
@@ -3488,7 +3496,8 @@ contract POLendTest is Test, POLendStorageHelper {
         vm.prank(BOB);
         uint256 refunded = polend.claimRefund(OTHER_VERSE_ID, CAROL);
         assertEq(refunded, 0, "credit-only refund returns no real uAsset");
-        assertEq(credit2.balanceOf(CAROL), 5 ether, "refund paid via cached credit token");
+        assertEq(credit2.balanceOf(BOB), 5 ether, "refund paid to caller via cached credit token");
+        assertEq(credit2.balanceOf(CAROL), 0, "no credit sent to recipient argument");
         assertEq(credit2.balanceOf(address(polend)), 0, "escrow drained");
     }
 

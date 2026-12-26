@@ -2,18 +2,22 @@
 pragma solidity ^0.8.35;
 
 import {Test} from "forge-std/Test.sol";
+import {Vm} from "forge-std/Vm.sol";
 import {MockERC20} from "solmate/test/utils/mocks/MockERC20.sol";
 import {ERC1967Proxy} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol";
 import {Pausable} from "@openzeppelin/contracts/utils/Pausable.sol";
 
 // File placement: the system under test is POLendUpgradeable's credit path (GenesisCredit itself is
-// exercised only through a pausable burnable mock ERC20 stand-in), so this suite lives under test/polend/.
+// exercised through a pausable burnable mock ERC20 stand-in, plus one real-token composition test),
+// so this suite lives under test/polend/.
 import {POLendUpgradeable} from "../../src/polend/POLendUpgradeable.sol";
+import {GenesisCredit} from "../../src/credit/GenesisCredit.sol";
 import {IPOLend} from "../../src/polend/interfaces/IPOLend.sol";
 import {IMemeverseLauncher} from "../../src/verse/interfaces/IMemeverseLauncher.sol";
 import {MintableToken, BurnableMockERC20} from "../mocks/polend/POLendMocks.sol";
 import {MockPOL} from "../mocks/polend/MockPOL.sol";
 import {MockGenesisCreditRegistry} from "../mocks/credit/MockGenesisCreditRegistry.sol";
+import {MockGenesisCreditEndpoint} from "../mocks/credit/MockGenesisCreditEndpoint.sol";
 import {PausableBurnableMockERC20} from "../mocks/credit/PausableBurnableMockERC20.sol";
 
 /// @notice Launcher mock that drives a verse through Genesis -> Locked -> Settled for the
@@ -202,6 +206,7 @@ contract GenesisCreditPOLendIntegration is Test {
     // Credit-token admin: distinct from the POLend owner (the test contract) so pause prank sites
     // read as the credit token's own emergency switch, not a POLend-owner action.
     address internal constant CREDIT_OWNER = address(0xC0DE17);
+    address internal constant DUMMY_SINK = address(0x516C);
 
     BurnableMockERC20 internal uAsset;
     PausableBurnableMockERC20 internal credit;
@@ -212,6 +217,10 @@ contract GenesisCreditPOLendIntegration is Test {
     IntegrationSplitter internal splitter;
     MockGenesisCreditRegistry internal creditFactory;
     POLendUpgradeable internal polend;
+
+    event ClaimRefund(uint256 indexed verseId, address indexed user, address indexed to, uint256 refundedAmount);
+    event CreditRefunded(uint256 indexed verseId, address indexed user, address indexed to, uint256 amount);
+    event CreditRefundPending(uint256 indexed verseId, address indexed user, uint256 amount);
 
     function setUp() external {
         uAsset = new BurnableMockERC20("UASSET", "UASSET");
@@ -495,14 +504,16 @@ contract GenesisCreditPOLendIntegration is Test {
         vm.prank(BOB);
         uint256 bobRealRefund = polend.claimRefund(VERSE_ID, BOB_REC);
         assertEq(bobRealRefund, 0, "bob real refund is zero");
-        assertEq(credit.balanceOf(BOB_REC), 50 ether, "bob reclaimed full credit");
+        assertEq(credit.balanceOf(BOB), 50 ether, "bob reclaimed full credit");
+        assertEq(credit.balanceOf(BOB_REC), 0, "no credit sent to bob recipient");
         assertEq(uAsset.balanceOf(BOB_REC), bobUAssetBefore, "no uAsset materialized for bob");
 
         uint256 aliceUAssetBefore = uAsset.balanceOf(ALICE_REC);
         vm.prank(ALICE);
         uint256 aliceRealRefund = polend.claimRefund(VERSE_ID, ALICE_REC);
         assertEq(aliceRealRefund, 0, "alice real refund is zero");
-        assertEq(credit.balanceOf(ALICE_REC), 100 ether, "alice reclaimed full credit");
+        assertEq(credit.balanceOf(ALICE), 100 ether, "alice reclaimed full credit");
+        assertEq(credit.balanceOf(ALICE_REC), 0, "no credit sent to alice recipient");
         assertEq(uAsset.balanceOf(ALICE_REC), aliceUAssetBefore, "no uAsset materialized for alice");
 
         assertEq(credit.balanceOf(address(polend)), 0, "polend credit escrow drained");
@@ -653,11 +664,12 @@ contract GenesisCreditPOLendIntegration is Test {
         polend.markRefundable(verseB);
         assertEq(uint256(polend.getLendMarket(verseB).state), uint256(IPOLend.MarketState.Refund), "verse B refund");
 
-        uint256 bobRecBefore = credit.balanceOf(BOB_REC);
+        uint256 bobBefore = credit.balanceOf(BOB);
         vm.prank(BOB);
         polend.claimRefund(verseB, BOB_REC);
 
-        assertEq(credit.balanceOf(BOB_REC) - bobRecBefore, bobCredit, "bob refunded B's credit");
+        assertEq(credit.balanceOf(BOB) - bobBefore, bobCredit, "bob refunded B's credit");
+        assertEq(credit.balanceOf(BOB_REC), 0, "no credit sent to bob recipient");
         assertEq(credit.balanceOf(address(polend)), 0, "mixed-pool escrow drained to zero");
         // A's burn is not reversed by B's refund; B's refund is a transfer, not a burn.
         assertEq(credit.burnedAmount(), aliceCredit, "A burn persists after B refund");
@@ -713,12 +725,12 @@ contract GenesisCreditPOLendIntegration is Test {
         assertEq(uAsset.balanceOf(address(polend)), 12 ether, "real escrow grew");
     }
 
-    /// @dev Refund terminal state under credit pause: `claimRefund` executes each payout branch
-    ///      conditionally, so a real-only participant (`creditInterestPaid == 0`) never touches the
-    ///      paused token and withdraws uAsset normally, while a mixed participant (both ledgers
-    ///      non-zero) has the real leg rolled back by the credit leg's `EnforcedPause` — including
-    ///      `_consumeClaimFlag`, so the retry-after-unpause is not eaten by InvalidClaim. After
-    ///      unpause the mixed participant receives both legs in a single call.
+    /// @dev Refund terminal state under credit pause: the `claimRefund` legs are independent, so a
+    ///      real-only participant (`creditInterestPaid == 0`) never touches the paused token and
+    ///      withdraws uAsset normally, while a mixed participant's credit leg defers
+    ///      (`CreditRefundPending`, credit still escrowed) without rolling back the real leg. A
+    ///      retry while still paused re-emits pending and pays nothing twice; after unpause the
+    ///      retry pays the credit leg only (zero return, no second `ClaimRefund`).
     function test_CreditPaused_RefundClaim_RealOnlyUnblockedMixedDelayedUntilUnpause() external {
         // Real-only participant: only `leveragedInterestPaid` is non-zero.
         uAsset.mint(ALICE, 10 ether);
@@ -755,33 +767,59 @@ contract GenesisCreditPOLendIntegration is Test {
         assertEq(aliceRefunded, 10 ether, "alice refund amount");
         assertEq(uAsset.balanceOf(ALICE_REC), 10 ether, "alice recipient uAsset while paused");
 
-        // Mixed claim: the real leg would transfer, but the credit leg reverts EnforcedPause and the
-        // whole call (real leg + claim flag) rolls back.
-        vm.prank(BOB);
-        vm.expectRevert(Pausable.EnforcedPause.selector);
-        polend.claimRefund(VERSE_ID, BOB_REC);
-        assertEq(uAsset.balanceOf(BOB_REC), 0, "mixed real leg rolled back");
-        assertEq(credit.balanceOf(BOB_REC), 0, "mixed credit leg rolled back");
-        assertEq(uAsset.balanceOf(address(polend)), 10 ether, "bob real escrow intact");
-        assertEq(credit.balanceOf(address(polend)), 5 ether, "bob credit escrow intact");
-
-        // Claim flag NOT consumed: retrying while paused hits EnforcedPause again, not InvalidClaim —
-        // proving `_consumeClaimFlag` was rolled back with the call.
-        vm.prank(BOB);
-        vm.expectRevert(Pausable.EnforcedPause.selector);
-        polend.claimRefund(VERSE_ID, BOB_REC);
-
-        // Unpause releases the mixed participant: both legs settle in one call.
-        vm.prank(CREDIT_OWNER);
-        credit.unpause();
-
+        // Mixed claim while paused: the real leg pays `to` normally; only the credit leg defers.
+        vm.expectEmit(true, true, true, true);
+        emit ClaimRefund(VERSE_ID, BOB, BOB_REC, 10 ether);
+        vm.expectEmit(true, true, true, true);
+        emit CreditRefundPending(VERSE_ID, BOB, 5 ether);
         vm.prank(BOB);
         uint256 bobRefunded = polend.claimRefund(VERSE_ID, BOB_REC);
         assertEq(bobRefunded, 10 ether, "bob refund amount is the real slice");
-        assertEq(uAsset.balanceOf(BOB_REC), 10 ether, "bob recipient uAsset");
-        assertEq(credit.balanceOf(BOB_REC), 5 ether, "bob recipient credit");
-        assertEq(uAsset.balanceOf(address(polend)), 0, "uAsset escrow drained");
-        assertEq(credit.balanceOf(address(polend)), 0, "credit escrow drained");
+        assertEq(uAsset.balanceOf(BOB_REC), 10 ether, "mixed real leg paid while paused");
+        assertEq(credit.balanceOf(BOB), 0, "mixed credit leg deferred");
+        assertEq(credit.balanceOf(BOB_REC), 0, "no credit sent to bob recipient");
+        assertEq(uAsset.balanceOf(address(polend)), 0, "bob real escrow drained");
+        assertEq(credit.balanceOf(address(polend)), 5 ether, "bob credit still escrowed");
+
+        // Retry while still paused: credit leg only, re-emits pending, pays nothing twice.
+        vm.expectEmit(true, true, true, true);
+        emit CreditRefundPending(VERSE_ID, BOB, 5 ether);
+        vm.prank(BOB);
+        assertEq(polend.claimRefund(VERSE_ID, BOB_REC), 0, "paused retry refunds no real amount");
+        assertEq(uAsset.balanceOf(BOB_REC), 10 ether, "real leg not paid twice");
+        assertEq(credit.balanceOf(address(polend)), 5 ether, "credit still escrowed after retry");
+
+        // Unpause releases the deferred credit leg: the retry pays credit only, with no second
+        // `ClaimRefund` for the already-claimed real leg.
+        vm.prank(CREDIT_OWNER);
+        credit.unpause();
+
+        vm.recordLogs();
+        vm.prank(BOB);
+        uint256 bobRetryRefunded = polend.claimRefund(VERSE_ID, BOB_REC);
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        bytes32 claimRefundSig = keccak256("ClaimRefund(uint256,address,address,uint256)");
+        bytes32 creditRefundedSig = keccak256("CreditRefunded(uint256,address,address,uint256)");
+        uint256 claimRefundCount;
+        uint256 creditRefundedCount;
+        for (uint256 i; i < logs.length; ++i) {
+            if (logs[i].emitter != address(polend)) continue;
+            if (logs[i].topics.length == 0) continue;
+            if (logs[i].topics[0] == claimRefundSig) ++claimRefundCount;
+            else if (logs[i].topics[0] == creditRefundedSig) ++creditRefundedCount;
+        }
+        assertEq(bobRetryRefunded, 0, "retry returns no real amount");
+        assertEq(claimRefundCount, 0, "no second ClaimRefund on credit retry");
+        assertEq(creditRefundedCount, 1, "one CreditRefunded on retry");
+        assertEq(uAsset.balanceOf(BOB_REC), 10 ether, "bob recipient uAsset unchanged by retry");
+        assertEq(credit.balanceOf(BOB), 5 ether, "bob caller credit after retry");
+        assertEq(credit.balanceOf(BOB_REC), 0, "no credit sent to bob recipient");
+        assertEq(credit.balanceOf(address(polend)), 0, "credit escrow drained by retry");
+
+        // Both legs claimed: a further call reverts InvalidClaim (double-claim guard preserved).
+        vm.prank(BOB);
+        vm.expectRevert(IPOLend.InvalidClaim.selector);
+        polend.claimRefund(VERSE_ID, BOB_REC);
     }
 
     /// @dev Finalize skips the credit burn entirely for a real-only market (`totalCreditInterest == 0`
@@ -819,5 +857,234 @@ contract GenesisCreditPOLendIntegration is Test {
         assertEq(uAsset.balanceOf(address(this)) - treasuryBefore, 10 ether, "treasury real sweep");
         assertEq(credit.burnedAmount(), 0, "no credit burn attempted");
         assertEq(credit.totalSupply(), creditSupplyBefore, "credit supply unchanged");
+    }
+
+    // ===== Credit entry pinning (payer == user) and credit refund routing =====
+
+    /// @dev The credit path is self-only: a payer funding another user's position reverts
+    ///      `CreditPayerMismatch` with no ledger or escrow movement. The real-uAsset path keeps its
+    ///      sponsor semantics (pinned unmodified in the mixed lifecycle tests above).
+    function test_RevertWhen_LeveragedGenesisWithCreditPayerNotUser() external {
+        credit.mint(BOB, 5 ether);
+        vm.prank(BOB);
+        credit.approve(address(polend), 5 ether);
+
+        vm.prank(BOB);
+        vm.expectRevert(abi.encodeWithSelector(IPOLend.CreditPayerMismatch.selector, BOB, ALICE));
+        polend.leveragedGenesisWithCredit(VERSE_ID, 5 ether, ALICE);
+
+        assertEq(polend.getTotalCreditInterest(VERSE_ID), 0, "no credit interest recorded");
+        assertEq(polend.getUserLeveragedDebt(VERSE_ID, ALICE), 0, "no ledger credited to user");
+        assertEq(credit.balanceOf(BOB), 5 ether, "payer credit balance unchanged");
+        assertEq(credit.balanceOf(address(polend)), 0, "no credit escrowed");
+    }
+
+    /// @dev Revert precedence: `CreditPayerMismatch` fires before both the per-verse credit
+    ///      sub-cap check and the launcher-stage state check, so a mismatched payer never
+    ///      surfaces `CreditDebtCapExceeded` or `InvalidState`.
+    function test_RevertWhen_CreditPayerMismatchPrecedesStateAndCap() external {
+        launcher.setFlashGenesis(VERSE_ID, true);
+
+        // Saturate the credit sub-cap with a self entry (defaults: debtCap 10_000 ether at
+        // ratio 10000, interestRate 0.1e18 => max credit interest 1_000 ether).
+        credit.mint(BOB, 1_000 ether);
+        vm.prank(BOB);
+        credit.approve(address(polend), 1_000 ether);
+        vm.prank(BOB);
+        polend.leveragedGenesisWithCredit(VERSE_ID, 1_000 ether, BOB);
+        assertEq(polend.getLeveragedDebtInfo(VERSE_ID).remainingAdditionalCreditInterest, 0, "credit sub-cap saturated");
+
+        credit.mint(ALICE, 1);
+        vm.prank(ALICE);
+        credit.approve(address(polend), 1);
+
+        // Dual fault 1: payer != user AND sub-cap exhausted — mismatch reported, not the cap error.
+        vm.prank(ALICE);
+        vm.expectRevert(abi.encodeWithSelector(IPOLend.CreditPayerMismatch.selector, ALICE, BOB));
+        polend.leveragedGenesisWithCredit(VERSE_ID, 1, BOB);
+
+        // Dual fault 2: payer != user AND verse advanced out of Genesis — mismatch reported,
+        // not InvalidState.
+        assertEq(uint256(launcher.changeStage(VERSE_ID)), uint256(IMemeverseLauncher.Stage.Locked), "verse locked");
+        vm.prank(ALICE);
+        vm.expectRevert(abi.encodeWithSelector(IPOLend.CreditPayerMismatch.selector, ALICE, BOB));
+        polend.leveragedGenesisWithCredit(VERSE_ID, 1, BOB);
+
+        // Neither dual-fault call moved ledgers or escrow.
+        assertEq(polend.getTotalCreditInterest(VERSE_ID), 1_000 ether, "credit tally unchanged");
+        assertEq(credit.balanceOf(ALICE), 1, "mismatched payer balance unchanged");
+        assertEq(credit.balanceOf(address(polend)), 1_000 ether, "escrow unchanged");
+    }
+
+    /// @dev Mixed participant: the real leg pays the `to` argument while the credit leg always
+    ///      returns to the caller, and each event carries its actual recipient.
+    function test_ClaimRefund_CreditReturnsToSelfRealToArgument() external {
+        uAsset.mint(BOB, 10 ether);
+        vm.prank(BOB);
+        uAsset.approve(address(polend), 10 ether);
+        vm.prank(BOB);
+        polend.leveragedGenesis(VERSE_ID, 10 ether, BOB);
+
+        credit.mint(BOB, 5 ether);
+        vm.prank(BOB);
+        credit.approve(address(polend), 5 ether);
+        vm.prank(BOB);
+        polend.leveragedGenesisWithCredit(VERSE_ID, 5 ether, BOB);
+
+        vm.prank(address(launcher));
+        polend.markRefundable(VERSE_ID);
+
+        vm.expectEmit(true, true, true, true);
+        emit ClaimRefund(VERSE_ID, BOB, BOB_REC, 10 ether);
+        vm.expectEmit(true, true, true, true);
+        emit CreditRefunded(VERSE_ID, BOB, BOB, 5 ether);
+        vm.prank(BOB);
+        uint256 refunded = polend.claimRefund(VERSE_ID, BOB_REC);
+
+        assertEq(refunded, 10 ether, "return value is the real slice");
+        assertEq(uAsset.balanceOf(BOB_REC), 10 ether, "real leg paid to argument");
+        assertEq(credit.balanceOf(BOB), 5 ether, "credit leg returned to caller");
+        assertEq(credit.balanceOf(BOB_REC), 0, "no credit sent to argument");
+    }
+
+    /// @dev Credit-only participant: `to` receives nothing; the full credit amount returns to the
+    ///      caller and no `ClaimRefund` event fires (real leg skipped).
+    function test_ClaimRefund_CreditOnlyReturnsToSelf() external {
+        credit.mint(BOB, 5 ether);
+        vm.prank(BOB);
+        credit.approve(address(polend), 5 ether);
+        vm.prank(BOB);
+        polend.leveragedGenesisWithCredit(VERSE_ID, 5 ether, BOB);
+
+        vm.prank(address(launcher));
+        polend.markRefundable(VERSE_ID);
+
+        vm.recordLogs();
+        vm.prank(BOB);
+        uint256 refunded = polend.claimRefund(VERSE_ID, BOB_REC);
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        bytes32 claimRefundSig = keccak256("ClaimRefund(uint256,address,address,uint256)");
+        bytes32 creditRefundedSig = keccak256("CreditRefunded(uint256,address,address,uint256)");
+        uint256 claimRefundCount;
+        uint256 creditRefundedCount;
+        for (uint256 i; i < logs.length; ++i) {
+            if (logs[i].emitter != address(polend)) continue;
+            if (logs[i].topics.length == 0) continue;
+            if (logs[i].topics[0] == claimRefundSig) ++claimRefundCount;
+            else if (logs[i].topics[0] == creditRefundedSig) ++creditRefundedCount;
+        }
+
+        assertEq(refunded, 0, "no real amount refunded");
+        assertEq(credit.balanceOf(BOB), 5 ether, "credit returned to caller");
+        assertEq(credit.balanceOf(BOB_REC), 0, "no credit sent to argument");
+        assertEq(claimRefundCount, 0, "no ClaimRefund event");
+        assertEq(creditRefundedCount, 1, "one CreditRefunded event");
+    }
+
+    /// @dev Composition pin with the real GenesisCredit token: escrow-in and refund-out both pass
+    ///      the sink gate (POLendUpgradeable is the registered sink), and the credit refund lands
+    ///      back at the caller, not at the `to` argument.
+    function test_RealGenesisCredit_EscrowAndRefundRoundTrip() external {
+        MockGenesisCreditEndpoint endpoint = new MockGenesisCreditEndpoint();
+        GenesisCredit realCredit = new GenesisCredit("RealCredit", "RC", address(endpoint), address(this));
+        // Sink registration must precede the first mint (an empty sink set halts minting).
+        realCredit.setCreditSink(address(polend), true);
+        realCredit.setMintCap(address(this), type(uint256).max);
+
+        MockGenesisCreditRegistry realFactory = new MockGenesisCreditRegistry();
+        realFactory.setCreditOf(address(uAsset), address(realCredit));
+        polend.setCreditFactory(address(realFactory));
+
+        realCredit.mint(BOB, 5 ether);
+        vm.prank(BOB);
+        realCredit.approve(address(polend), 5 ether);
+        vm.prank(BOB);
+        polend.leveragedGenesisWithCredit(VERSE_ID, 5 ether, BOB);
+        assertEq(realCredit.balanceOf(address(polend)), 5 ether, "real credit escrowed via sink gate");
+        assertEq(realCredit.balanceOf(BOB), 0, "user credit escrowed");
+
+        vm.prank(address(launcher));
+        polend.markRefundable(VERSE_ID);
+
+        vm.prank(BOB);
+        uint256 refunded = polend.claimRefund(VERSE_ID, BOB_REC);
+        assertEq(refunded, 0, "no real uAsset in round trip");
+        assertEq(realCredit.balanceOf(BOB), 5 ether, "real credit returned to caller");
+        assertEq(realCredit.balanceOf(BOB_REC), 0, "no real credit sent to argument");
+        assertEq(realCredit.balanceOf(address(polend)), 0, "escrow drained");
+    }
+
+    /// @dev Sink-deregistration deferral with the real GenesisCredit token: once POLendUpgradeable
+    ///      is deregistered as a credit sink (a dummy sink keeps the sink set non-empty), the
+    ///      POLend -> caller credit transfer reverts the sink gate, so `claimRefund` pays the real
+    ///      leg, emits `CreditRefundPending`, and leaves the credit escrowed. Re-registering
+    ///      POLend as sink lets a second call pay the credit leg only.
+    function test_RealGenesisCredit_ClaimRefundDefersCreditWhenPOLendDeregisteredSink() external {
+        MockGenesisCreditEndpoint endpoint = new MockGenesisCreditEndpoint();
+        GenesisCredit realCredit = new GenesisCredit("RealCredit", "RC", address(endpoint), address(this));
+        realCredit.setCreditSink(address(polend), true);
+        realCredit.setMintCap(address(this), type(uint256).max);
+
+        MockGenesisCreditRegistry realFactory = new MockGenesisCreditRegistry();
+        realFactory.setCreditOf(address(uAsset), address(realCredit));
+        polend.setCreditFactory(address(realFactory));
+
+        // Mixed participant: 10 ether real interest + 5 ether real-credit interest.
+        uAsset.mint(BOB, 10 ether);
+        vm.prank(BOB);
+        uAsset.approve(address(polend), 10 ether);
+        vm.prank(BOB);
+        polend.leveragedGenesis(VERSE_ID, 10 ether, BOB);
+
+        realCredit.mint(BOB, 5 ether);
+        vm.prank(BOB);
+        realCredit.approve(address(polend), 5 ether);
+        vm.prank(BOB);
+        polend.leveragedGenesisWithCredit(VERSE_ID, 5 ether, BOB);
+        assertEq(realCredit.balanceOf(address(polend)), 5 ether, "real credit escrowed via sink gate");
+
+        vm.prank(address(launcher));
+        polend.markRefundable(VERSE_ID);
+
+        // Deregister POLend as sink (dummy sink registered first so the set stays non-empty):
+        // the POLend -> BOB credit leg now fails the sink gate (neither side is a sink).
+        realCredit.setCreditSink(DUMMY_SINK, true);
+        realCredit.setCreditSink(address(polend), false);
+        assertFalse(realCredit.isCreditSink(address(polend)), "polend deregistered as sink");
+        assertEq(realCredit.creditSinkCount(), 1, "dummy sink keeps set non-empty");
+
+        vm.expectEmit(true, true, true, true);
+        emit ClaimRefund(VERSE_ID, BOB, BOB_REC, 10 ether);
+        vm.expectEmit(true, true, true, true);
+        emit CreditRefundPending(VERSE_ID, BOB, 5 ether);
+        vm.prank(BOB);
+        uint256 refunded = polend.claimRefund(VERSE_ID, BOB_REC);
+        assertEq(refunded, 10 ether, "real leg paid despite deregistered sink");
+        assertEq(uAsset.balanceOf(BOB_REC), 10 ether, "real leg paid to argument");
+        assertEq(realCredit.balanceOf(BOB), 0, "credit leg deferred, caller not paid");
+        assertEq(realCredit.balanceOf(address(polend)), 5 ether, "credit escrow intact while deregistered");
+
+        // Re-register POLend as sink: the retry pays the credit leg only.
+        realCredit.setCreditSink(address(polend), true);
+        vm.recordLogs();
+        vm.prank(BOB);
+        uint256 retryRefunded = polend.claimRefund(VERSE_ID, BOB_REC);
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        bytes32 claimRefundSig = keccak256("ClaimRefund(uint256,address,address,uint256)");
+        bytes32 creditRefundedSig = keccak256("CreditRefunded(uint256,address,address,uint256)");
+        uint256 claimRefundCount;
+        uint256 creditRefundedCount;
+        for (uint256 i; i < logs.length; ++i) {
+            if (logs[i].emitter != address(polend)) continue;
+            if (logs[i].topics.length == 0) continue;
+            if (logs[i].topics[0] == claimRefundSig) ++claimRefundCount;
+            else if (logs[i].topics[0] == creditRefundedSig) ++creditRefundedCount;
+        }
+        assertEq(retryRefunded, 0, "retry refunds no real amount");
+        assertEq(claimRefundCount, 0, "no second ClaimRefund on credit retry");
+        assertEq(creditRefundedCount, 1, "one CreditRefunded on retry");
+        assertEq(realCredit.balanceOf(BOB), 5 ether, "credit paid to caller after re-registration");
+        assertEq(realCredit.balanceOf(BOB_REC), 0, "no real credit sent to argument");
+        assertEq(realCredit.balanceOf(address(polend)), 0, "credit escrow drained by retry");
     }
 }

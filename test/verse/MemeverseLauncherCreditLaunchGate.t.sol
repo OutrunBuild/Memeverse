@@ -151,6 +151,9 @@ contract MemeverseLauncherCreditLaunchGateTest is Test, MemeverseLauncherTestHel
             )
         );
 
+        // POLend is the credit sink: escrow and refund legs move credit through it.
+        credit.setCreditSink(address(polend), true);
+
         setPolendForTest(launcherProxy, address(polend));
         setPolSplitterForTest(launcherProxy, address(splitter));
         polend.setMaxSettlementDustReserve(address(uAsset), type(uint128).max);
@@ -204,12 +207,8 @@ contract MemeverseLauncherCreditLaunchGateTest is Test, MemeverseLauncherTestHel
     }
 
     function _claimAndEnterCredit(address user, uint256 amount) internal {
-        _enterCreditForUser(user, user, amount);
-    }
-
-    function _enterCreditForUser(address payer, address user, uint256 amount) internal {
-        credit.mint(payer, amount);
-        vm.startPrank(payer);
+        credit.mint(user, amount);
+        vm.startPrank(user);
         credit.approve(address(polend), amount);
         polend.leveragedGenesisWithCredit(VERSE_ID, amount, user);
         vm.stopPrank();
@@ -243,7 +242,8 @@ contract MemeverseLauncherCreditLaunchGateTest is Test, MemeverseLauncherTestHel
         uint256 realRefund = polend.claimRefund(VERSE_ID, CREDIT_REC);
         assertEq(realRefund, 0, "no real uAsset refunded");
         assertEq(uAsset.balanceOf(CREDIT_REC), 0, "no uAsset transferred");
-        assertEq(credit.balanceOf(CREDIT_REC), 1 ether, "full credit refunded");
+        assertEq(credit.balanceOf(CREDIT_USER), 1 ether, "full credit refunded to caller");
+        assertEq(credit.balanceOf(CREDIT_REC), 0, "no credit sent to recipient argument");
         assertEq(credit.balanceOf(address(polend)), 0, "credit escrow drained");
     }
 
@@ -284,7 +284,8 @@ contract MemeverseLauncherCreditLaunchGateTest is Test, MemeverseLauncherTestHel
         vm.prank(CREDIT_USER);
         uint256 creditUserRealRefund = polend.claimRefund(VERSE_ID, CREDIT_REC);
         assertEq(creditUserRealRefund, 0, "credit user real refund is zero");
-        assertEq(credit.balanceOf(CREDIT_REC), 0.2 ether, "credit refunded");
+        assertEq(credit.balanceOf(CREDIT_USER), 0.2 ether, "credit refunded to caller");
+        assertEq(credit.balanceOf(CREDIT_REC), 0, "no credit sent to recipient argument");
         assertEq(uAsset.balanceOf(CREDIT_REC), 0, "no uAsset sent to credit user");
 
         assertEq(uAsset.balanceOf(address(polend)), 0, "real escrow drained");
@@ -504,7 +505,8 @@ contract MemeverseLauncherCreditLaunchGateTest is Test, MemeverseLauncherTestHel
         vm.prank(CREDIT_USER);
         uint256 creditOnlyRefund = polend.claimRefund(VERSE_ID, CREDIT_REC);
         assertEq(creditOnlyRefund, 0, "credit-only refund returns no real uAsset");
-        assertEq(credit.balanceOf(CREDIT_REC), 1 ether, "credit participant refunded in full");
+        assertEq(credit.balanceOf(CREDIT_USER), 1 ether, "credit participant refunded in full to caller");
+        assertEq(credit.balanceOf(CREDIT_REC), 0, "no credit sent to recipient argument");
         assertEq(uAsset.balanceOf(address(launcherProxy)), 0, "launcher preorder escrow drained");
         assertEq(uAsset.balanceOf(address(polend)), 0, "polend real escrow empty");
         assertEq(credit.balanceOf(address(polend)), 0, "polend credit escrow drained");
@@ -555,13 +557,13 @@ contract MemeverseLauncherCreditLaunchGateTest is Test, MemeverseLauncherTestHel
         assertEq(afterLower.remainingAdditionalCreditInterest, 0.15 ether, "credit headroom at 0.5 ether base");
 
         // Fill exact live credit headroom, then +1 wei trips CreditDebtCapExceeded.
-        _enterCreditForUser(NORMAL_USER, CREDIT_USER, 0.15 ether);
+        _claimAndEnterCredit(CREDIT_USER, 0.15 ether);
         IPOLend.LeveragedDebtInfo memory filled = polend.getLeveragedDebtInfo(VERSE_ID);
         assertEq(filled.remainingAdditionalCreditInterest, 0, "credit headroom filled under live min");
         assertEq(filled.totalCreditInterest, 0.25 ether, "credit total updated");
 
-        credit.mint(REAL_USER, 1);
-        vm.startPrank(REAL_USER);
+        credit.mint(CREDIT_USER, 1);
+        vm.startPrank(CREDIT_USER);
         credit.approve(address(polend), 1);
         vm.expectRevert(IPOLend.CreditDebtCapExceeded.selector);
         polend.leveragedGenesisWithCredit(VERSE_ID, 1, CREDIT_USER);
@@ -574,7 +576,7 @@ contract MemeverseLauncherCreditLaunchGateTest is Test, MemeverseLauncherTestHel
         );
         assertEq(uAsset.balanceOf(TREASURY), 0.2 ether, "real leveraged interest swept to treasury");
         assertEq(credit.balanceOf(address(polend)), 0, "credit escrow burned");
-        assertEq(credit.balanceOf(REAL_USER), 1, "rejected +1 wei credit remains with payer");
+        assertEq(credit.balanceOf(CREDIT_USER), 1, "rejected +1 wei credit remains with payer");
         assertEq(credit.totalSupply(), 1, "escrowed credit burned and unspent rejected credit remains");
         assertEq(polend.getTotalLeveragedDebt(VERSE_ID), 4.5 ether, "debt minted for real + credit interest");
     }
@@ -624,7 +626,7 @@ contract MemeverseLauncherCreditLaunchGateTest is Test, MemeverseLauncherTestHel
         _enterNormalGenesis(NORMAL_USER, 0.2 ether);
         _enterRealInterest(REAL_USER, 0.2 ether);
         _enterRealInterest(MIXED_USER, 0.1 ether);
-        _enterCreditForUser(NORMAL_USER, MIXED_USER, 0.1 ether);
+        _claimAndEnterCredit(MIXED_USER, 0.1 ether);
         _claimAndEnterCredit(CREDIT_USER, 0.2 ether);
 
         // Real funds = 0.2 normal + 0.3 real interest = 0.5 ether < MIN_TOTAL_FUND -> Refund branch.
@@ -662,32 +664,39 @@ contract MemeverseLauncherCreditLaunchGateTest is Test, MemeverseLauncherTestHel
         assertEq(uAsset.balanceOf(REAL_REC), 0.2 ether, "real-only uAsset received");
         assertEq(credit.balanceOf(REAL_REC), 0, "real-only receives no credit");
 
-        // Mixed and pure-credit participants roll back atomically while paused.
-        vm.prank(MIXED_USER);
-        vm.expectRevert(Pausable.EnforcedPause.selector);
-        polend.claimRefund(VERSE_ID, MIXED_REC);
-        assertEq(uAsset.balanceOf(MIXED_REC), 0, "mixed real leg rolled back while paused");
-        assertEq(credit.balanceOf(MIXED_REC), 0, "mixed credit leg rolled back while paused");
-        assertEq(uAsset.balanceOf(address(polend)), 0.1 ether, "polend real escrow untouched by revert");
-        assertEq(credit.balanceOf(address(polend)), 0.3 ether, "polend credit escrow untouched by revert");
-
-        vm.prank(CREDIT_USER);
-        vm.expectRevert(Pausable.EnforcedPause.selector);
-        polend.claimRefund(VERSE_ID, CREDIT_REC);
-        assertEq(credit.balanceOf(CREDIT_REC), 0, "credit-only rolled back while paused");
-
-        // Unpause restores full mixed and credit-only claims; one-shot flags remain intact.
-        credit.unpause();
+        // Mixed participant while paused: the real leg pays normally and only the credit leg
+        // defers (stays escrowed for a retry) instead of rolling the whole call back.
         vm.prank(MIXED_USER);
         uint256 mixedRealRefund = polend.claimRefund(VERSE_ID, MIXED_REC);
-        assertEq(mixedRealRefund, 0.1 ether, "mixed real refund after unpause");
-        assertEq(uAsset.balanceOf(MIXED_REC), 0.1 ether, "mixed uAsset received");
-        assertEq(credit.balanceOf(MIXED_REC), 0.1 ether, "mixed credit received");
+        assertEq(mixedRealRefund, 0.1 ether, "mixed real leg paid while credit paused");
+        assertEq(uAsset.balanceOf(MIXED_REC), 0.1 ether, "mixed uAsset received while paused");
+        assertEq(credit.balanceOf(MIXED_USER), 0, "mixed credit leg deferred while paused");
+        assertEq(credit.balanceOf(MIXED_REC), 0, "no mixed credit sent to recipient argument while paused");
+        assertEq(uAsset.balanceOf(address(polend)), 0, "mixed real escrow drained while paused");
+        assertEq(credit.balanceOf(address(polend)), 0.3 ether, "credit escrow intact while paused");
+
+        // Pure-credit participant while paused: the call defers the credit leg and returns zero.
+        vm.prank(CREDIT_USER);
+        uint256 creditOnlyPausedRefund = polend.claimRefund(VERSE_ID, CREDIT_REC);
+        assertEq(creditOnlyPausedRefund, 0, "credit-only defers while paused, real return zero");
+        assertEq(credit.balanceOf(CREDIT_USER), 0, "credit-only leg deferred while paused");
+        assertEq(credit.balanceOf(CREDIT_REC), 0, "credit-only rolled back while paused");
+        assertEq(credit.balanceOf(address(polend)), 0.3 ether, "credit escrow still intact while paused");
+
+        // Unpause: retries pay the deferred credit legs only; one-shot flags remain intact.
+        credit.unpause();
+        vm.prank(MIXED_USER);
+        uint256 mixedRetryRefund = polend.claimRefund(VERSE_ID, MIXED_REC);
+        assertEq(mixedRetryRefund, 0, "mixed retry refunds no further real amount");
+        assertEq(uAsset.balanceOf(MIXED_REC), 0.1 ether, "mixed uAsset not paid twice");
+        assertEq(credit.balanceOf(MIXED_USER), 0.1 ether, "mixed credit received by caller on retry");
+        assertEq(credit.balanceOf(MIXED_REC), 0, "no mixed credit sent to recipient argument");
 
         vm.prank(CREDIT_USER);
         uint256 creditOnlyRealRefund = polend.claimRefund(VERSE_ID, CREDIT_REC);
         assertEq(creditOnlyRealRefund, 0, "credit-only real return zero");
-        assertEq(credit.balanceOf(CREDIT_REC), 0.2 ether, "credit-only refund after unpause");
+        assertEq(credit.balanceOf(CREDIT_USER), 0.2 ether, "credit-only refund after unpause");
+        assertEq(credit.balanceOf(CREDIT_REC), 0, "no credit-only credit sent to recipient argument");
 
         assertEq(uAsset.balanceOf(address(polend)), 0, "uAsset refund escrow drained");
         assertEq(credit.balanceOf(address(polend)), 0, "credit refund escrow drained");

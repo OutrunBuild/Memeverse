@@ -14,6 +14,8 @@ import {GenesisCreditEndpointStub} from "../mocks/credit/GenesisCreditEndpointSt
 /// @notice Verifies CREATE3-based deterministic deployment, registry lookup, access control, and
 ///         that contracts produced by the registry are functional GenesisCredit instances.
 contract GenesisCreditRegistryTest is Test {
+    address internal constant DUMMY_SINK = address(0x516C);
+
     GenesisCreditRegistry internal factory;
 
     MockERC20 internal uAsset;
@@ -131,6 +133,9 @@ contract GenesisCreditRegistryTest is Test {
 
         vm.prank(delegate);
         credit.setMintCap(minter, allocation);
+
+        vm.prank(delegate);
+        credit.setCreditSink(DUMMY_SINK, true);
 
         vm.prank(minter);
         credit.mint(alice, allocation);

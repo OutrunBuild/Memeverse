@@ -24,7 +24,7 @@
 - **职责解耦与长期可演进**：将极简不可升级的 OFT 代币层（`GenesisCredit`）与通用业务分发层（`GenesisCreditDistributor`）彻底拆分，避免领取规则焊死在代币合约中；分发器按通用双原语抽象，覆盖未来多种运营方案变化而无需重改合约。
 - **防跨链双花与防热签篡改**：EVM 静态空投由链上 `merkleRoot` 锁定 `(account, amount)`、由用户 EVM 离线签名授权选链锁并由后端签发 EIP-712 选链许可防跨链双花；动态赠金（非 Solana 池首次冻结出券同样校验 EVM 离线签名授权）与 Solana 绑定走独立分池的 EIP-712 凭证池，辅以永久冻结捆绑与确定性 `voucherId` 闭环防双花。
 - **双层硬顶与分级暂停隔离**：代币层按 `minter` 设链级总 `mintCap`，分发层按 `campaignId` / `poolId` 设细粒度 `cap` 与单笔上限 `maxClaimAmount`；暂停领券与代币级全局冻结物理分离，不中断已流通 `crUUSD` 的创世参与、退款与跨链。
-- **遵循仓内一致性**：沿用全仓 `NeverRenounceable` + `onlyOwner` 权限体系、OZ `StandardMerkleTree` 双哈希叶节点、`msg.sender` 校验权益 + 非零 `to` 收款接口风格，以及 `GenesisCreditRegistry` CREATE3 确定性部署规范。
+- **遵循仓内一致性**：沿用全仓 `NeverRenounceable` + `onlyOwner` 权限体系、OZ `StandardMerkleTree` 双哈希叶节点、`msg.sender` 校验权益 + `to` 必须等于 `msg.sender` 的自领收款接口风格，以及 `GenesisCreditRegistry` CREATE3 确定性部署规范。
 
 ## 3. 已定稿架构方案
 
@@ -49,6 +49,8 @@
   - 平时仅给分发合约配置 `mintCap`，`owner` / 运营地址默认额度为 `0`；
   - 未来若遇临时运营直发或超大额合作方发放需求，`owner` 多签可为自身或受限运营地址按需批精确增量额度（`setMintCap`）并直接调用 `mint(to, amount)`（多签可通过 MultiSend 打包为单笔原子交易，铸完即自动归零剩余额度），保持全合约非跨链增发走单一可审计入口、无无上限后门。
 - **LayerZero OFT 跨链不占用 `mintCap`**：跨链接收经 OFT `_credit` → `_mint` 执行（跨链总供给守恒，源端已 `_burn`），不计入 `minted[minter]`、不受 `mintCap` 限制。
+- **sink-only 转移门与空 sink 发行停机**：`setCreditSink(sink, enabled)`（owner-only、不受 pause 阻断、`sink == address(0)` revert `ZeroAddress()`、仅标志实际变更时调整计数并 emit `CreditSinkUpdated`）注册的 sink 至少须含 `POLendUpgradeable`；非零 `mint` 与 OFT 入站 `_credit` 要求 sink 集非空（`creditSinkCount > 0`），空 sink 集时非零发行 revert `CreditSinksNotConfigured`（零值发行与零值移动均豁免）；非 mint/burn 的非零移动（`transfer` / `transferFrom`）要求两侧至少一侧为已注册 sink，否则 revert `NonSinkTransfer`（用户↔用户含自转恒阻断；burn 豁免）
+- **OFT 仅限本人桥（source-side self-only `send`）**：`send` 要求收款人等于发送人（`SendParam.to == msg.sender`），否则在 burn 之前 revert `OFTRecipientMismatch`；暂停态下 `EnforcedPause` 优先于自桥校验与一切 sink 类错误
 - **所有权转移与 LayerZero delegate 同步**：`GenesisCredit.transferOwnership(address newOwner)` 覆盖 OZ `Ownable`：非 `owner` revert `OwnableUnauthorizedAccount`、`newOwner == address(0)` revert `OwnableInvalidOwner`；成功时除 `super.transferOwnership(newOwner)` 外原子调用 `endpoint.setDelegate(newOwner)`（LayerZero EndpointV2），使合约 `owner` 与 endpoint delegate 保持同步（owner == delegate）；每次所有权转移后须核验该一致性。
 
 ### 3.3 `GenesisCreditDistributor` 通道 A：通用 `MerkleCampaign`（静态快照池）
@@ -68,10 +70,10 @@
 - **防重、调用模型与事件**：
   - 防重映射：`claimed[campaignId][msg.sender]`（记录已领金额，非零即拒绝重复领取；`owner` 更新 `merkleRoot` 不清空已领记录）。
   - 领取入口：`claimMerkle(uint256 campaignId, uint256 amount, bytes32[] calldata merkleProof, address to, uint256 deadline, bytes calldata signature)`。
-  - **本人调用 + 可指定收款人 `to`**：校验 `msg.sender` 属于 Merkle 快照名单、`to != address(0)`、`amount != 0`，先写入 `claimed` 与 `minted` 再调用 `credit.mint(to, amount)`，并触发含 `(campaignId, credit, account = msg.sender, to, amount)` 的领券事件（配置变更触发活动创建/更新事件）。
+  - **本人调用 + 收款人绑定本人**：校验 `msg.sender` 属于 Merkle 快照名单、`to == msg.sender`（`to == address(0)` revert `ZeroAddress()`、指定他人收款 revert `RecipientMismatch`，任意收款人指定不受支持）、`amount != 0`，先写入 `claimed` 与 `minted` 再调用 `credit.mint(to, amount)`，并触发含 `(campaignId, credit, account = msg.sender, to, amount)` 的领券事件（配置变更触发活动创建/更新事件）。
   - **EIP-712 选链许可（仅 `requireSigner == true` 时校验）**：
     - Domain 绑定 `(name, version, block.chainid, address(this))`（精确 `name`/`version`/Typehash 字面量在实现期随 `docs/spec/**` 一并固化）；
-    - 签名结构体绑定 `(campaignId, credit = campaign.credit, account = msg.sender, deadline)`（显式绑定 `credit` 以在多币种单例下从密码学层面杜绝跨链 ID 错配导致的错币种铸造；金额由 `merkleRoot` 锁定，收款人 `to` 由本人 `msg.sender` 指定）；
+    - 签名结构体绑定 `(campaignId, credit = campaign.credit, account = msg.sender, deadline)`（显式绑定 `credit` 以在多币种单例下从密码学层面杜绝跨链 ID 错配导致的错币种铸造；金额由 `merkleRoot` 锁定，收款人 `to` 必须等于 `msg.sender` 本人（不在签名摘要内，链上强制））；
     - 校验 `block.timestamp <= deadline` 且 `ECDSA.recover(digest, signature) == campaign.signer`。
 - **配置可变性（`onlyOwner`）**：创建后 `credit` 与 `requireSigner` 均不可变；`merkleRoot`、`signer`（`requireSigner == true` 时须非零）、`startTime`、`endTime`、`cap`、`paused` 均支持按运营需要动态更新（含暂停态下执行运维修复）。
 
@@ -89,7 +91,7 @@
 - **防重、调用模型、重试冻结规范与大额拆分**：
   - 防重映射：`usedVoucher[poolId][bytes32 voucherId]`（按 `voucherId` 防重，同一地址可分批领取多笔不同来源赠金）。
   - 领取入口：`claimVoucher(uint256 poolId, bytes32 voucherId, uint256 amount, address to, uint256 deadline, bytes calldata signature)`。
-  - **与通道 A 对称的本人调用模型**：校验池存在、未暂停、在时间窗内、`to != address(0)`、`amount != 0`、`amount <= pool.maxClaimAmount`、`block.timestamp <= deadline`、`!usedVoucher[poolId][voucherId]`、`pool.minted + amount <= pool.cap`。
+  - **与通道 A 对称的本人调用模型**：校验池存在、未暂停、在时间窗内、`to == address(0)` 时 revert `ZeroAddress()`、`to != msg.sender` 时 revert `RecipientMismatch`（收款人绑定领券人本人，与通道 A 同口径）、`amount != 0`、`amount <= pool.maxClaimAmount`、`block.timestamp <= deadline`、`!usedVoucher[poolId][voucherId]`、`pool.minted + amount <= pool.cap`。
   - **EIP-712 凭证签名**：
     - Domain 绑定 `(name, version, block.chainid, address(this))`；
     - 签名结构体绑定 `(poolId, voucherId, credit = pool.credit, account = msg.sender, amount, deadline)`；
@@ -124,7 +126,7 @@
   2. `GenesisCreditDistributor` 层：单 `campaignId` / 单 `poolId` 各自独立的 `cap`（及通道 B 的 `maxClaimAmount`）。
 - **两级领券暂停 + 代币级核弹暂停隔离**：
   1. **单活动/单池暂停**（`GenesisCreditDistributor` 的 `campaign.paused` / `pool.paused`）：某一池热签疑似泄露时仅熔断该池，其余空投池与动态池照常运行；
-  2. **分发器全局暂停**（`GenesisCreditDistributor.pause()` / `unpause()`）：仅门控 `claimMerkle` / `claimVoucher` 领券入口（不阻断 `onlyOwner` 配置/轮换/单池暂停操作），一键冻结本链全部领券铸币，且**不影响**用户钱包内已有 `crUUSD` 的转账、POLend 杠杆创世/退款/finalize 销毁与 OFT 跨链；
+  2. **分发器全局暂停**（`GenesisCreditDistributor.pause()` / `unpause()`）：仅门控 `claimMerkle` / `claimVoucher` 领券入口（不阻断 `onlyOwner` 配置/轮换/单池暂停操作），一键冻结本链全部领券铸币；隔离范围仅覆盖领券 mint（claim-mint only），不影响 POLend sink 一侧路径（杠杆创世托管/退款/finalize 销毁）与 self-recipient OFT 跨链，用户↔用户转账恒被 sink gate 阻断、与分发器暂停无关；
   3. **代币级全挡暂停**（`GenesisCredit.pause()` / `unpause()`，沿用 `INV-27`）：极端代币级事故下全挡所有 ERC-20 状态变更（含 `transfer`、`mint`、`burn`、POLend 信用路径与 OFT 收发）。
 
 ## 4. 关键不变量与验收边界
@@ -136,7 +138,7 @@
    - `MerkleCampaign`：`credit` 与 `requireSigner` 创建后永久锁定；`requireSigner == true` 时强制 `signer != address(0)`，金额由 `merkleRoot` 硬锁定，`msg.sender` 由链上验签，`chainId`、`verifyingContract`、`campaignId`、`credit` 由 EIP-712 硬绑定，同一 `campaignId` 同链每地址仅可领一次；
    - `VoucherPool`：`credit` 创建后永久锁定，`signer != address(0)`，同一 `(poolId, voucherId)` 仅可使用一次，`chainId`、`verifyingContract`、`poolId`、`voucherId`、`credit`、`account`、`amount`、`deadline` 全部受 EIP-712 签名覆盖。
 5. **链下-链上防双花与重试闭环**：通道 A 锁链与通道 B 非 Solana 池首次冻结出券前均校验域隔离 EVM 离线签名授权（通道 B 绑定带有效期单次 `nonce`），锁链/冻结后支持无限同链重试且不开放公开自动改链；通道 B 出券永久冻结捆绑、重签复用原 `voucherId`，Solana 绑定采用 EVM 控制权验签 + 域隔离 Ed25519 签名 + 按 `(poolId, solanaAddress)` 原子锁定与确定性 `voucherId`。
-6. **暂停隔离不变量**：`GenesisCreditDistributor` 暂停只阻断领券、不阻断管理员修复操作，也不影响 `GenesisCredit` 流通与 `POLendUpgradeable` 路径；`GenesisCredit` 暂停沿用 `INV-27` 阻断全部 ERC-20 状态变更（含 `mint` 领券）。
+6. **暂停隔离不变量**：`GenesisCreditDistributor` 暂停只阻断领券 mint（claim-mint only）、不阻断管理员修复操作，不影响 `POLendUpgradeable` sink 一侧路径与 self-recipient OFT 跨链；用户↔用户转账恒被 sink gate 阻断，与分发器暂停无关；`GenesisCredit` 暂停沿用 `INV-27` 阻断全部 ERC-20 状态变更（含 `mint` 领券）。
 7. **所有权不可放弃与多签一致**：`GenesisCredit`、`GenesisCreditRegistry`、`GenesisCreditDistributor` 均强制禁用 `renounceOwnership`，且全链 `GenesisCredit` `delegate`/`owner` 统一使用同级别多签。
 8. **主网开闸硬前置门禁**：合约开发与测试网联调可与 `docs/requirements/genesis-credit-real-fund-requirement.md` 并行推进，但**主网向任何分发器授予非零 `mintCap`（开启领券）必须以真实资金成盘约束需求定稿并上线生效为硬前置条件**。
 9. **credit 创建期接口探针与永久不可变**：`GenesisCreditDistributor` 的 `createMerkleCampaign` / `createVoucherPool` 在锁定不可变 `credit` 前必须校验 `credit != address(0)`（`ZeroAddress()`）、`IERC20Metadata(credit).decimals() == 18`，并以 `IGenesisCredit(credit).mintCap(address(this))` / `minted(address(this))` / `remainingMintCap(address(this))` 接口探针匹配饱和公式 `remaining == (cap > minted ? cap - minted : 0)`；失败 revert `InvalidCredit()`（无代码/返空目标空数据 revert），通过后 `credit` 永久不可变。
@@ -153,10 +155,11 @@
   - 更新 `script/MemeverseScript.s.sol`（移除 `GENESIS_CREDIT_HOME_EID` 依赖，新增每链 `GenesisCreditDistributor` CREATE3 部署与 `predict` 支持），并同步更新依赖 `GENESIS_CREDIT_HOME_EID` 的 `script/LzCreditSmoke.s.sol` 与 `.env.example`（若为分发器新增独立部署 batch，同步更新 `script/deploy.sh`）。
 - **多链 Fail-Closed 激活顺序**（部署期无交叉初始化接线，由后置配置顺序保证安全）：
   1. 各链经 CREATE3 部署 `GenesisCreditRegistry`（早于 `POLendUpgradeable`）与 `GenesisCreditDistributor`；
-  2. 各链调用 `GenesisCreditRegistry.deployCredit` 部署 `GenesisCredit`（各链 `creditDelegate` 统一指向多签）；
-  3. 各链完成全网 `GenesisCredit.setPeer` 跨链配对接线；
-  4. 各链 `GenesisCreditDistributor` 执行 `createMerkleCampaign` / `createVoucherPool`，并在 `OutrunBackend` 登记每链 `(verifyingContract, credit, campaignId/poolId)`；
-  5. 确认 `docs/requirements/genesis-credit-real-fund-requirement.md` 已在主网生效后，**最后**执行 `GenesisCredit.setMintCap(distributor, chainCap)` 开闸（默认 `mintCap == 0` 保证配置期间零铸造）。
+  2. 各链调用 `GenesisCreditRegistry.deployCredit` 部署 `GenesisCredit`（各链 `creditDelegate` 统一指向多签；手动 `deployCredit` 不注册任何 sink）；
+  3. 各链调用 `GenesisCredit.setCreditSink(POLendUpgradeable, true)` 注册 `POLendUpgradeable` 为本链 credit 的 sink 并读回断言 `isCreditSink(POLendUpgradeable) == true`（空 sink 集时非零 mint 与 OFT 入站 revert `CreditSinksNotConfigured`，本步须在 `setPeer` / 活动创建与最后的 `setMintCap` 开闸之前完成）；
+  4. 各链完成全网 `GenesisCredit.setPeer` 跨链配对接线；
+  5. 各链 `GenesisCreditDistributor` 执行 `createMerkleCampaign` / `createVoucherPool`，并在 `OutrunBackend` 登记每链 `(verifyingContract, credit, campaignId/poolId)`；
+  6. 确认 `docs/requirements/genesis-credit-real-fund-requirement.md` 已在主网生效后，**最后**执行 `GenesisCredit.setMintCap(distributor, chainCap)` 开闸（默认 `mintCap == 0` 保证配置期间零铸造）。
 - **测试覆盖**：
   - 重写/扩展 `test/credit/` 单元测试、边界与 Fuzz 测试（双层 cap 边界、并发调 cap 与 `newCap <= minted` 防下溢、EIP-712 跨链/跨合约/错 `credit`/过期/错误签名重放、`requireSigner` 不可变与两种模式独立验证、`credit` 不可变、调用方指定 ID 防覆写、两级暂停隔离与暂停态管理员轮换、OFT 跨链不占 `mintCap`、POLend 集成兼容性）。
 - **生效规范同步（`docs/spec/**` 及根文档）**：
@@ -171,7 +174,7 @@
   - **Solana 绑定服务**：同步校验目标 EVM 钱包签名（控制权证明）与域隔离 Solana Ed25519 签名，按 `(poolId, solanaAddress) -> (evmAddress, chainId)` 原子锁定（每个 `poolId` 下限绑 1 次），按单 Solana 地址使用由 `(poolId, solanaAddress)` 确定性派生的 `voucherId` 签发专属 `poolId` 凭证；
   - **准入前额度拦截与全局预算台账**：锁链/出券前校验双层剩余 `cap` 及跨链全局预算（**扣除已锁/已冻结未领额度**），某链快满时提前通知前端临时置灰该链避免锁死新用户，同时配合多签小步上调 `cap` 与换季 `mintCap` 对账收口（链下金额统一量化为 `1e12` wei 整数倍，对齐 LayerZero OFT `sharedDecimals = 6`）。
 - **`OutrunDapp`（前端领取与绑定页）**：
-  - 追溯空投领取页：支持免签名查资格、展示各链预估 Gas 与「锁链后仅限该链领取、失败可同链重试」二次确认提示、触发 EVM 离线签名锁链并支持可选自定义收款地址 `to`，调用 `claimMerkle`，交易失败或过期提供一键「同链重试」；对后端标记临近满额的链自动置灰；
+  - 追溯空投领取页：支持免签名查资格、展示各链预估 Gas 与「锁链后仅限该链领取、失败可同链重试」二次确认提示、触发 EVM 离线签名锁链（收款地址 `to` 固定为领取人本人 `msg.sender`，不支持自定义收款地址），调用 `claimMerkle`，交易失败或过期提供一键「同链重试」；对后端标记临近满额的链自动置灰；
   - Solana 绑定页：集成 Phantom / Solflare 钱包与目标 EVM 钱包双连接（禁止纯手工输入 EVM 地址），引导完成 EVM 控制权签名 + Solana 离线绑定签名后调用 `claimVoucher`（支持失败同链重试）；
   - 动态奖励中心：展示待领动态赠金、目标链预估 Gas 与「冻结出券后仅限该链领取、失败可同链重试」确认提示，引导完成 EVM 离线签名授权冻结后调用 `claimVoucher`（对超 `maxClaimAmount` 的自动拆分多券引导依次领取，并支持失败同链重试）。
 - **`OutrunBook`（对外文档）**：

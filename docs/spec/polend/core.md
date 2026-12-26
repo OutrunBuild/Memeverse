@@ -448,7 +448,7 @@ remainingAdditionalCreditInterest = min(remainingAdditionalInterest, remainingCr
 
 - `registerLendMarket`：market 已注册；Launcher 返回的 verse `uAsset == address(0)` 时 `ZeroInput`
 - `leveragedGenesis`：market 未注册或非 None/Genesis，Launcher verse 非 Genesis，`interestAmount == 0 || user == address(0)` 时 `ZeroInput`
-- `leveragedGenesisWithCredit`：market 未注册或非 None/Genesis，Launcher verse 非 Genesis，`creditAmount == 0 || user == address(0)` 时 `ZeroInput`，该 `uAsset` 在 `GenesisCreditRegistry` 未部署对应 GenesisCredit（revert `NoCreditForUAsset`），或该 verse `uAsset` / 缓存的 GenesisCredit decimals 非 18（revert `CreditDecimalsMismatch`，仅在该 verse 首次解析 credit token 时触发）
+- `leveragedGenesisWithCredit`：POLendUpgradeable 自身 `whenNotPaused` 修饰器先于函数体执行——暂停态下本入口恒 revert POLend 侧 `EnforcedPause`，优先于 `ZeroInput` 与 `CreditPayerMismatch`；函数体内 market 未注册或非 None/Genesis，Launcher verse 非 Genesis，`creditAmount == 0 || user == address(0)` 时 `ZeroInput`，`msg.sender != user` 时 revert `CreditPayerMismatch`（在 `ZeroInput` 之后、状态与 credit 子上限校验之前优先），该 `uAsset` 在 `GenesisCreditRegistry` 未部署对应 GenesisCredit（revert `NoCreditForUAsset`），或该 verse `uAsset` / 缓存的 GenesisCredit decimals 非 18（revert `CreditDecimalsMismatch`，仅在该 verse 首次解析 credit token 时触发）
 - `markRefundable`：market 非 Genesis
 - `finalizeLeveragedGenesis`：market 非 Genesis
 - `recordLeveragedYT`：market 非 Locked 或已记录，`yt == address(0) || totalLeveragedYT == 0` 时 `ZeroInput`
@@ -496,10 +496,13 @@ remainingAdditionalCreditInterest = min(remainingAdditionalInterest, remainingCr
 
 GenesisCredit 侧（受限 `mint` + permissionless 自烧）：
 
-- `ZeroAddress()`：`setMintCap` 时 `minter == address(0)` 或 `mint` 时 `to == address(0)`。
+- `ZeroAddress()`：`setMintCap` 时 `minter == address(0)`、`setCreditSink` 时 `sink == address(0)`，或 `mint` 时 `to == address(0)`。
 - `ZeroInput()`：`mint(amount == 0)` 或 `burn(amount == 0)`。
 - `MintCapExceeded(address minter, uint256 requested, uint256 remaining)`：`mint` 请求额超过调用方当前剩余累计铸币额度（`mintCap[msg.sender] > minted[msg.sender] ? mintCap[msg.sender] - minted[msg.sender] : 0`）；支持 `mintCap == 0` 与 `newCap <= minted` 封顶且无下溢/溢出。
-- `EnforcedPause()`：GenesisCredit 处于 pause 状态时，所有 ERC20 状态变更路径（`transfer` / `transferFrom` / `mint` / `burn` / OFT send 侧 `_burn` 与 receive 侧 `_mint`，经 `_update` 全挡）revert；未 pause 时 `unpause` revert `ExpectedPause()`。`pause()` / `unpause()` 为 owner-only（继承 OZ `ERC20Pausable`，与 `setMintCap` 同一权限面；`setMintCap` 不受 pause 阻断），pause 期间对 POLend credit 路径（`leveragedGenesisWithCredit` 托管 / `claimRefund` 退 credit / `finalizeLeveragedGenesis` burn）的阻断见 [genesis.md §4.1](genesis.md)。
+- `EnforcedPause()`：GenesisCredit 处于 pause 状态时，所有 ERC20 状态变更路径（`transfer` / `transferFrom` / `mint` / `burn` / OFT send 侧 `_burn` 与 receive 侧 `_mint`，经 `_update` 全挡）revert；未 pause 时 `unpause` revert `ExpectedPause()`。`pause()` / `unpause()` 为 owner-only（继承 OZ `ERC20Pausable`，与 `setMintCap` / `setCreditSink` 同一权限面；`setMintCap` 与 `setCreditSink` 均不受 pause 阻断），pause 期间对 POLend credit 路径（`leveragedGenesisWithCredit` 托管 / `claimRefund` 退 credit / `finalizeLeveragedGenesis` burn）的阻断见 [genesis.md §4.1](genesis.md)。
+- `CreditSinksNotConfigured()`：mint（含 `mint` 与 OFT 入站 `_credit`）时 sink 集为空（`creditSinkCount == 0`）；部署须先注册 sink（register-before-issue），空 sink 集时一切发行停机。暂停态下该错误不出现（`EnforcedPause` 优先）。
+- `NonSinkTransfer(address from, address to)`：未暂停时，非 mint/burn 的非零移动两侧均非已注册 sink 时 revert（覆盖 `transfer` / `transferFrom`，含同地址自转）；零值移动与 burn（`to == address(0)`）豁免，POLend 托管/退回经 sink 一侧通过。
+- `OFTRecipientMismatch(address sender, address recipient)`：`GenesisCredit.sol::send` 时 `SendParam.to != msg.sender`（burn 之前 revert，源端余额不变；暂停态下 `EnforcedPause` 优先）。
 - `transferOwnership(address newOwner)`（覆盖 OZ `Ownable`）：非 `owner` 调用 revert `OwnableUnauthorizedAccount`，`newOwner == address(0)` revert `OwnableInvalidOwner`；成功时除调用 `super.transferOwnership(newOwner)` 外，同时原子执行 `endpoint.setDelegate(newOwner)`（LayerZero EndpointV2），使合约 `owner` 与该 endpoint delegate 保持一致（owner == delegate）。
 
 GenesisCreditRegistry 侧（owner-only 部署）：
@@ -514,6 +517,7 @@ GenesisCreditDistributor 侧（双原语分发 + 两级暂停）：
 
 - `createMerkleCampaign` / `createVoucherPool` 创建前均校验 `credit`：`credit != address(0)`（否则 `ZeroAddress()`）；`IERC20Metadata(credit).decimals() == 18`（否则 `InvalidCredit()`）；并以 `IGenesisCredit(credit).mintCap(address(this))`、`minted(address(this))`、`remainingMintCap(address(this))` 做接口探针，要求与饱和公式 `remaining == (cap > minted ? cap - minted : 0)` 一致（不一致 revert `InvalidCredit()`；无代码/返空目标在 `abi.decode` 处空数据 revert）。校验通过后 `credit` 永久锁定不可更改。
 - `ZeroAddress()`：创建活动/池时 `credit == address(0)`、或领券时 `to == address(0)`。
+- `RecipientMismatch(address account, address recipient)`：领券时 `to != msg.sender`（`to == address(0)` 先于本错误 revert `ZeroAddress()`）；两通道均适用，`to` 不在任一 EIP-712 签名摘要内。
 - `InvalidCredit()`：`createMerkleCampaign` / `createVoucherPool` 时 `credit` 的 `decimals() != 18`，或 `mintCap(address(this))` / `minted(address(this))` / `remainingMintCap(address(this))` 接口探针失败或与饱和公式 `remaining == (cap > minted ? cap - minted : 0)` 不一致（无代码目标或调用返空导致 `abi.decode` 失败时为空数据 revert）。
 - `ZeroInput()`：领券时 `amount == 0`、通道 B `voucherId == bytes32(0)`，或创建/更新通道 B 凭证池时 `maxClaimAmount == 0`。
 - `InvalidTimeWindow(uint64 startTime, uint64 endTime)`：`startTime != 0 && endTime != 0 && startTime > endTime`。

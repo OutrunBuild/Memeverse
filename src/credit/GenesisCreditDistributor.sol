@@ -282,6 +282,7 @@ contract GenesisCreditDistributor is IGenesisCreditDistributor, NeverRenounceabl
         if (endTime != 0 && block.timestamp > endTime) revert CampaignEnded(campaignId, endTime);
 
         require(to != address(0), ZeroAddress());
+        require(to == msg.sender, RecipientMismatch(msg.sender, to));
         require(amount != 0, ZeroInput());
 
         bytes32 root = campaign.merkleRoot;
@@ -334,6 +335,7 @@ contract GenesisCreditDistributor is IGenesisCreditDistributor, NeverRenounceabl
         if (endTime != 0 && block.timestamp > endTime) revert PoolEnded(poolId, endTime);
 
         require(to != address(0), ZeroAddress());
+        require(to == msg.sender, RecipientMismatch(msg.sender, to));
         require(amount != 0 && voucherId != bytes32(0), ZeroInput());
         require(amount <= pool.maxClaimAmount, ClaimAmountExceedsMax(amount, pool.maxClaimAmount));
         mapping(bytes32 => bool) storage poolUsed = usedVoucher[poolId];

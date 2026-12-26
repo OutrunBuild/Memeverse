@@ -312,15 +312,17 @@ contract CreditAccountingHandler is Test {
             } catch {}
         }
         if (state == IPOLend.MarketState.Refund) {
-            uint256 recipientCreditBefore = credit.balanceOf(recipient);
+            // Credit leg always returns to the caller (`actor`); `recipient` only receives the
+            // real-uAsset leg, so credit deltas are tracked on the actor.
+            uint256 actorCreditBefore = credit.balanceOf(actor);
             bool wasPaused = credit.paused();
             vm.prank(actor);
             try polend.claimRefund(verseId, recipient) {
-                uint256 delta = credit.balanceOf(recipient) - recipientCreditBefore;
+                uint256 delta = credit.balanceOf(actor) - actorCreditBefore;
                 if (wasPaused && delta != 0) pauseViolations++;
                 ghostCreditRefunded += delta;
             } catch {
-                if (credit.balanceOf(recipient) != recipientCreditBefore) pauseViolations++;
+                if (credit.balanceOf(actor) != actorCreditBefore) pauseViolations++;
             }
         }
     }

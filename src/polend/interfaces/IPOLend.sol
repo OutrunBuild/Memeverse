@@ -85,6 +85,14 @@ interface IPOLend {
     ///         GenesisCredit token registered on the configured factory.
     error NoCreditForUAsset();
 
+    /// @notice Reverts when `leveragedGenesisWithCredit` is called with `msg.sender` different
+    ///         from the credited `user`: GenesisCredit is sink-only, so a credit-funded position
+    ///         can only be opened by its holder for themselves (no sponsor-paid credit entries).
+    /// @dev Fires immediately after the `ZeroInput` check, before the market-state checks and
+    ///      the per-verse credit sub-cap check, so it takes precedence over `InvalidState`,
+    ///      `DebtCapExceeded`, and `CreditDebtCapExceeded` for a mismatched payer.
+    error CreditPayerMismatch(address payer, address user);
+
     /// @notice Reverts when the verse uAsset or its resolved GenesisCredit token is not 18 decimals.
     /// @dev GenesisCredit is fixed at 18 decimals, so credit-path raw-unit accounting only stays
     ///      correct when the verse uAsset is also 18 decimals. Checked once when a verse first
@@ -130,8 +138,17 @@ interface IPOLend {
     /// @notice Emitted in `claimRefund` when the caller's GenesisCredit interest is refunded.
     /// @dev Independent from `ClaimRefund` so credit-only participants still emit a signal even
     ///      though the real-uAsset branch is skipped (real interest == 0). Mixed participants emit
-    ///      both events in a single call.
+    ///      both events in a single call. The credit `to` is always the caller (`user`): the credit
+    ///      leg ignores `claimRefund`'s `to` argument, so the two events in one call can carry
+    ///      different actual recipients.
     event CreditRefunded(uint256 indexed verseId, address indexed user, address indexed to, uint256 amount);
+    /// @notice Emitted in `claimRefund` when the credit leg cannot be paid in this call (for
+    ///         example while the credit token is paused or POLendUpgradeable is no longer a
+    ///         registered credit sink).
+    /// @dev The credit amount stays escrowed in POLendUpgradeable and the credit claim flag
+    ///      stays unconsumed, so the caller can retry by calling `claimRefund` again once the
+    ///      credit token can move again; the retry pays the credit leg only.
+    event CreditRefundPending(uint256 indexed verseId, address indexed user, uint256 amount);
     event ClaimLeveragedYT(uint256 indexed verseId, address indexed user, address indexed to, uint256 amount);
     event ClaimResidual(
         uint256 indexed verseId, address indexed user, address indexed to, uint256 uAssetAmount, uint256 memecoinAmount
@@ -204,15 +221,18 @@ interface IPOLend {
 
     /// @notice Open or add to a leveraged-genesis position by paying interest in GenesisCredit
     ///         instead of the verse's uAsset. The credit token is escrowed (not burned) by POLendUpgradeable.
-    ///         Pulled from the payer (`msg.sender`); the position is credited to `user`.
-    /// @dev Reverts in strict precedence: aggregate genesis-funds ceiling `InvalidConfig()`, total debt
+    ///         Pulled from the payer (`msg.sender`); the position is credited to `user`, which must
+    ///         equal the payer.
+    /// @dev A paused POLend reverts `EnforcedPause()` before any check below. Reverts `CreditPayerMismatch(payer, user)` immediately after the zero-input check when
+    ///      `msg.sender != user`, before the state checks and the caps below. Caps then revert in
+    ///      strict precedence: aggregate genesis-funds ceiling `InvalidConfig()`, total debt
     ///      cap `DebtCapExceeded()`, then single-verse credit sub-cap `CreditDebtCapExceeded()` where
     ///      `previewCreditDebt > Math.mulDiv(effectiveDebtCap, creditDebtCapRatio, 10000)` (equivalently
     ///      `nextTotalCreditInterest > ((creditDebtCap + 1) * rate - 1) / 1e18`). Also reverts
     ///      `NoCreditForUAsset()` / `CreditDecimalsMismatch` when first resolving the verse credit token.
     /// @param verseId Memeverse identifier.
     /// @param creditAmount Amount of GenesisCredit to escrow as interest.
-    /// @param user Address credited with the leveraged position (may differ from the payer).
+    /// @param user Address credited with the leveraged position (must equal `msg.sender`).
     /// @return borrowedAmount uAsset-denominated debt minted against this interest.
     function leveragedGenesisWithCredit(uint256 verseId, uint256 creditAmount, address user)
         external
@@ -232,6 +252,19 @@ interface IPOLend {
 
     function burnPreRedeemedBacking(uint256 verseId, uint256 amount) external;
 
+    /// @notice Claim the caller's refunded leveraged interest for a Refund verse.
+    /// @dev The two legs are independent: the real-uAsset part is paid to `to`, while the
+    ///      GenesisCredit part is returned to the caller (`msg.sender`) regardless of `to`
+    ///      (see `CreditRefunded`). If the credit token cannot move in this call (paused, or
+    ///      POLendUpgradeable deregistered as a credit sink), the credit leg defers instead of
+    ///      reverting: the real leg still pays, `CreditRefundPending` is emitted, the credit
+    ///      stays escrowed, and a second `claimRefund` call retries the credit leg only once
+    ///      the token can move again. Reverts `InvalidClaim` when both legs are zero or
+    ///      already claimed.
+    /// @param verseId Verse identifier (must be in Refund state).
+    /// @param to Recipient of the real-uAsset refunded part (must not be zero).
+    /// @return refundedAmount Real-uAsset amount refunded in this call (zero for credit-only
+    ///         participants, on a credit-only retry, or when the real leg was already claimed).
     function claimRefund(uint256 verseId, address to) external returns (uint256 refundedAmount);
 
     function claimLeveragedYT(uint256 verseId, address to) external returns (uint256 amount);

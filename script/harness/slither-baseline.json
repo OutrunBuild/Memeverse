@@ -1,7 +1,7 @@
 {
   "version": 1,
   "tool": "slither",
-  "generated_at": "2026-12-24",
+  "generated_at": "2026-12-26",
   "target": "src",
   "findings": [
     {
@@ -383,13 +383,13 @@
       "key": "dead-code|src/polend/POLendUpgradeable.sol|POLendUpgradeable._authorizeUpgrade(address) is never used and should be removed"
     },
     {
-      "id": "6a36997108588fb922213804f2d8528dad0c4f3b7c9143aa62a4c15e016a2ee9",
+      "id": "f29fe34b0033cf3e9f1ef0d93b5a18a968ede52c809e0892f5a55aeda1fd0300",
       "check": "dead-code",
       "impact": "Informational",
       "confidence": "Medium",
-      "location": "src/swap/DynamicFeeFacet.sol#L233-L245",
-      "summary": "DynamicFeeFacet._copySelectedFee(IDynamicFeeFacet.PreparedSwapFee,DynamicFeeMath.DynamicFeeQuote) is never used and should be removed",
-      "key": "dead-code|src/swap/DynamicFeeFacet.sol|DynamicFeeFacet._copySelectedFee(IDynamicFeeFacet.PreparedSwapFee,DynamicFeeMath.DynamicFeeQuote) is never used and should be removed"
+      "location": "src/swap/DynamicFeeFacet.sol#L251-L270",
+      "summary": "DynamicFeeFacet._updateVolatilityDeviationAccumulatorAfterSwap(IDynamicFeeFacet.DynamicFeeState,uint160) is never used and should be removed",
+      "key": "dead-code|src/swap/DynamicFeeFacet.sol|DynamicFeeFacet._updateVolatilityDeviationAccumulatorAfterSwap(IDynamicFeeFacet.DynamicFeeState,uint160) is never used and should be removed"
     },
     {
       "id": "76074e6e4fdc9d00f1104541bd532614eb6507d34edca1b498653fd63cacf613",
@@ -761,7 +761,7 @@
       "key": "reentrancy-events|src/polend/POLSplitterUpgradeable.sol|Reentrancy in POLSplitterUpgradeable.initializeVerse(uint256,address,address,address,string,string):"
     },
     {
-      "id": "95656ad81b0753f5ede074f0a5f111217807f0adecf4d03cd338315a2df9854c",
+      "id": "3bc93cce254be6ca9efb2461a40b798c4d1050972c2e630a0bcbc31e6f5f7db9",
       "check": "reentrancy-events",
       "impact": "Low",
       "confidence": "Medium",
@@ -914,7 +914,7 @@
       "key": "reentrancy-events|src/verse/MemeverseLiquidityImpl.sol|Reentrancy in MemeverseLiquidityImpl._redeemCore(uint256,uint256,bool,uint256,uint256,uint256):"
     },
     {
-      "id": "d39599a53566e752e0c64979a2ef1b21a4589dc943eaf1391ab3bcbf8e9035a3",
+      "id": "43d9d1d379c54bc69bd2066a4caaf3df144acbae4d421b2f59ee2da560080965",
       "check": "reentrancy-events",
       "impact": "Low",
       "confidence": "Medium",
@@ -1058,7 +1058,7 @@
       "key": "reentrancy-no-eth|src/common/omnichain/oft/OutrunOFTCoreInit.sol|Reentrancy in OutrunOFTCoreInit.__OutrunOFTCore_init(address):"
     },
     {
-      "id": "ab3d72ecd41df471b4b6a04bcf35b91af54f04cfd0ece52dc175a87f410bbe6f",
+      "id": "ae1621187acd5f6736ed799560dc75d7cf91683a7ddea8cba66472ab72342766",
       "check": "reentrancy-no-eth",
       "impact": "Medium",
       "confidence": "Medium",
@@ -1067,7 +1067,7 @@
       "key": "reentrancy-no-eth|src/governance/GovernanceCycleIncentivizerUpgradeable.sol|Reentrancy in GovernanceCycleIncentivizerUpgradeable.claimReward():"
     },
     {
-      "id": "db88dbda71a952854a8b9f06123f505128ab0a0e7b1b52e02d1d6fd08abf60f5",
+      "id": "8d5363e7749dd137f555da12eab31d511bd5cd2b8b1661801eebb42bf8cfb953",
       "check": "reentrancy-no-eth",
       "impact": "Medium",
       "confidence": "Medium",
@@ -1076,7 +1076,7 @@
       "key": "reentrancy-no-eth|src/polend/POLSplitterUpgradeable.sol|Reentrancy in POLSplitterUpgradeable.settle(uint256):"
     },
     {
-      "id": "a264c64c7564c08985c5b5f7fd95a1dcf8317fffea972e8c572042f928b09396",
+      "id": "57fac0e6736c43e9e01fed662402b4121f27c8ec6b167f11191830793a853ba1",
       "check": "reentrancy-no-eth",
       "impact": "Medium",
       "confidence": "Medium",
@@ -1202,7 +1202,7 @@
       "key": "reentrancy-no-eth|src/verse/MemeverseLiquidityImpl.sol|Reentrancy in MemeverseLiquidityImpl._bootstrapPTPools(uint256,address,address,address,address,address,IMemeverseLauncher.BootstrapPolPlan,uint256,uint256,uint256,uint256):"
     },
     {
-      "id": "b6f1a964897fd754c99eee3aab159fc1d7f9921e589a0ba0b36801ea970f3ba0",
+      "id": "7d34231e17cb2b032c4db8358eb9245e21e40d15be8875936973b81713437f9f",
       "check": "reentrancy-no-eth",
       "impact": "Medium",
       "confidence": "Medium",
@@ -1398,6 +1398,24 @@
       "location": "src/common/token/extensions/governance/OutrunVotesInit.sol#L199-L211",
       "summary": "OutrunVotesInit.delegateBySig(address,uint256,uint256,uint8,bytes32,bytes32) uses timestamp for comparisons",
       "key": "timestamp|src/common/token/extensions/governance/OutrunVotesInit.sol|OutrunVotesInit.delegateBySig(address,uint256,uint256,uint8,bytes32,bytes32) uses timestamp for comparisons"
+    },
+    {
+      "id": "3dea9ffb1a53bfbd78a68adc7eb6bff2411b6d08dc429391c25adac854e6e5f1",
+      "check": "timestamp",
+      "impact": "Low",
+      "confidence": "Medium",
+      "location": "src/credit/GenesisCreditDistributor.sol#L268-L317",
+      "summary": "GenesisCreditDistributor.claimMerkle(uint256,uint256,bytes32[],address,uint256,bytes) uses timestamp for comparisons",
+      "key": "timestamp|src/credit/GenesisCreditDistributor.sol|GenesisCreditDistributor.claimMerkle(uint256,uint256,bytes32[],address,uint256,bytes) uses timestamp for comparisons"
+    },
+    {
+      "id": "370e61b140fdc3a038ddcc36b4836f151c45acb733fcdec0bc89178ab81f00de",
+      "check": "timestamp",
+      "impact": "Low",
+      "confidence": "Medium",
+      "location": "src/credit/GenesisCreditDistributor.sol#L320-L362",
+      "summary": "GenesisCreditDistributor.claimVoucher(uint256,bytes32,uint256,address,uint256,bytes) uses timestamp for comparisons",
+      "key": "timestamp|src/credit/GenesisCreditDistributor.sol|GenesisCreditDistributor.claimVoucher(uint256,bytes32,uint256,address,uint256,bytes) uses timestamp for comparisons"
     },
     {
       "id": "1242ea51e635da1d93cb3bfabba9235ca99e9aa7158d84d7b620089e56fc250d",

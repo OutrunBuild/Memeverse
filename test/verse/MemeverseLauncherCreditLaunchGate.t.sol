@@ -44,7 +44,6 @@ import {GenesisCreditEndpointStub} from "../mocks/credit/GenesisCreditEndpointSt
 contract MemeverseLauncherCreditLaunchGateTest is Test, MemeverseLauncherTestHelper, HookStorageHelper {
     uint256 internal constant VERSE_ID = 1;
     uint256 internal constant MIN_TOTAL_FUND = 1 ether;
-    uint32 internal constant HOME_EID = 30_111;
 
     address internal constant REGISTRAR = address(0xBEEF);
     address internal constant NORMAL_USER = address(0xAAA1);
@@ -122,9 +121,10 @@ contract MemeverseLauncherCreditLaunchGateTest is Test, MemeverseLauncherTestHel
             )
         );
 
-        GenesisCreditEndpointStub endpoint = new GenesisCreditEndpointStub(HOME_EID);
-        creditRegistry = new GenesisCreditRegistry(address(endpoint), HOME_EID, address(this));
+        GenesisCreditEndpointStub endpoint = new GenesisCreditEndpointStub();
+        creditRegistry = new GenesisCreditRegistry(address(endpoint), address(this));
         credit = GenesisCredit(creditRegistry.deployCredit(address(uAsset), "GenesisCredit", "GCR", address(this)));
+        credit.setMintCap(address(this), type(uint256).max);
 
         // interestRate = 0.1e18, leveragedDebtFactor = 10e18, creditDebtCapRatio = 10000:
         // at zero normal funds, debtCap = creditDebtCap = 10 * MIN_TOTAL_FUND = 10 ether,
@@ -208,10 +208,8 @@ contract MemeverseLauncherCreditLaunchGateTest is Test, MemeverseLauncherTestHel
     }
 
     function _enterCreditForUser(address payer, address user, uint256 amount) internal {
-        bytes32 leaf = keccak256(bytes.concat(keccak256(abi.encode(payer, amount))));
-        credit.setMerkleRoot(leaf);
+        credit.mint(payer, amount);
         vm.startPrank(payer);
-        credit.claim(amount, new bytes32[](0));
         credit.approve(address(polend), amount);
         polend.leveragedGenesisWithCredit(VERSE_ID, amount, user);
         vm.stopPrank();
@@ -562,10 +560,8 @@ contract MemeverseLauncherCreditLaunchGateTest is Test, MemeverseLauncherTestHel
         assertEq(filled.remainingAdditionalCreditInterest, 0, "credit headroom filled under live min");
         assertEq(filled.totalCreditInterest, 0.25 ether, "credit total updated");
 
-        bytes32 leaf = keccak256(bytes.concat(keccak256(abi.encode(REAL_USER, uint256(1)))));
-        credit.setMerkleRoot(leaf);
+        credit.mint(REAL_USER, 1);
         vm.startPrank(REAL_USER);
-        credit.claim(1, new bytes32[](0));
         credit.approve(address(polend), 1);
         vm.expectRevert(IPOLend.CreditDebtCapExceeded.selector);
         polend.leveragedGenesisWithCredit(VERSE_ID, 1, CREDIT_USER);

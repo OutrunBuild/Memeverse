@@ -27,6 +27,9 @@
 | ProxyDeployer | constructor 部署 | constructor | 不适用 | `src/verse/deployment/MemeverseProxyDeployer.sol::constructor` |
 | `lpTokenImplementation` | constructor 部署；`DeploymentResult.lpTokenImplementation` 返回 | constructor | 不适用 | `script/DeployMemeverseHookProxy.s.sol`（部署脚本） |
 | `feePreviewReader` | constructor 部署；immutable `PROXY` 绑 Launcher proxy 地址；非 delegatecall 目标，仅 staticcall 读 proxy getter | constructor | 不适用（地址替换由 Launcher owner `setFeePreviewReader` 控制） | `src/verse/MemeverseFeePreviewReader.sol::constructor`、`::PROXY`；`src/verse/MemeverseLauncherUpgradeable.sol::setFeePreviewReader` |
+| `GenesisCredit` | constructor 部署（`GenesisCreditRegistry.deployCredit` 内联 CREATE3，Plain LayerZero OFT + `ERC20Pausable`） | constructor | 不适用 | `src/credit/GenesisCredit.sol::constructor`；`src/credit/GenesisCreditRegistry.sol::deployCredit` |
+| `GenesisCreditRegistry` | constructor 部署（`OutrunDeployer` CREATE3） | constructor | 不适用（POLend 指针由 `POLendUpgradeable.setCreditFactory` 替换） | `src/credit/GenesisCreditRegistry.sol::constructor` |
+| `GenesisCreditDistributor` | constructor 部署（`OutrunDeployer` CREATE3；每链多币种单例） | constructor | 不适用（换季改分发逻辑时安全轮换：部署新分发器 → 先调 `GenesisCredit.setMintCap(oldDistributor, 0)`（或 `<= minted[oldDistributor]`）封死旧分发器剩余额度 → 再调 `GenesisCredit.setMintCap(newDistributor, chainCap)` 授权新分发器；`mintCap` 按 minter 独立累计，`setMintCap(newDistributor, cap)` 不会回收旧分发器剩余额度，链级总上限由逐个封死旧 minter 维持） | `src/credit/GenesisCreditDistributor.sol::constructor`；`src/credit/GenesisCredit.sol::setMintCap` |
 | **最小代理 clone（不可升级）** | | | | |
 | `Memecoin` / `MemePol` / `MemecoinYieldVault` | EIP-1167 clone | 外部 `initialize`（单次） | 无实现内升级入口 | `src/verse/deployment/MemeverseProxyDeployer.sol::deployMemecoin`、`::deployPOL`、`::deployYieldVault`; `src/token/Memecoin.sol::initialize`; `src/token/MemePol.sol::initialize`; `src/yield/MemecoinYieldVault.sol::initialize` |
 | **UUPS 可升级** | | | | |

@@ -3,7 +3,8 @@
 
 - run_command: delegates to the global Rust destructive-git-guard
   (~/.local/share/destructive-git-guard/block-destructive-git.sh) so we reuse
-  the single source of truth shared with Claude Code / Codex / ZCode.
+  the single source of truth shared with Claude Code / Codex / ZCode / Antigravity
+  (four agent trees).
 - read_file: mirrors .claude/settings.json Read(.env) / Read(.env.*) deny
   rules while allowing .env.example.
 - invoke_subagent: blocks Workspace='branch'|'share' (worktrees must live
@@ -1839,6 +1840,22 @@ def check_with_global_guard(cmd: str) -> dict:
     return {}
 
 
+def _collect_workspaces(value) -> list[str]:
+    workspaces: list[str] = []
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, dict):
+        for key, child in value.items():
+            if isinstance(key, str) and key.lower() == "workspace" and isinstance(child, str):
+                workspaces.append(child)
+            else:
+                workspaces.extend(_collect_workspaces(child))
+    elif isinstance(value, list):
+        for item in value:
+            workspaces.extend(_collect_workspaces(item))
+    return workspaces
+
+
 def evaluate(payload: dict) -> dict:
     tool_call = payload.get("toolCall") or {}
     name = tool_call.get("name") or ""
@@ -1851,13 +1868,15 @@ def evaluate(payload: dict) -> dict:
         return {}
 
     if name == "invoke_subagent":
-        workspace = str(args.get("Workspace") or "inherit")
-        if workspace in {"branch", "share"}:
-            return deny(
-                f"{REPO_LABEL} forbids invoke_subagent(Workspace={workspace!r}) because "
-                "tool-managed worktrees sit outside .worktrees/ and lack lib/. "
-                "Use Workspace='inherit', or run `git worktree add .worktrees/<name>` manually."
-            )
+        workspaces = _collect_workspaces(args.get("Workspace"))
+        workspaces.extend(_collect_workspaces(args.get("Subagents")))
+        for workspace in workspaces:
+            if workspace in {"branch", "share"}:
+                return deny(
+                    f"{REPO_LABEL} forbids invoke_subagent(Workspace={workspace!r}) because "
+                    "tool-managed worktrees sit outside .worktrees/ and lack lib/. "
+                    "Use Workspace='inherit', or run `git worktree add .worktrees/<name>` manually."
+                )
         return {}
 
     if name == "run_command":
@@ -1882,6 +1901,16 @@ def self_test() -> int:
         ("block subagent branch", {"toolCall": {"name": "invoke_subagent", "args": {"Workspace": "branch"}}}, "deny"),
         ("block subagent share", {"toolCall": {"name": "invoke_subagent", "args": {"Workspace": "share"}}}, "deny"),
         ("allow subagent inherit", {"toolCall": {"name": "invoke_subagent", "args": {"Workspace": "inherit"}}}, "allow"),
+        ("block subagents array branch", {"toolCall": {"name": "invoke_subagent", "args": {"Subagents": [{"Workspace": "branch"}]}}}, "deny"),
+        ("block subagents array share", {"toolCall": {"name": "invoke_subagent", "args": {"Subagents": [{"Workspace": "share"}]}}}, "deny"),
+        ("block subagents array mixed", {"toolCall": {"name": "invoke_subagent", "args": {"Subagents": [{"Workspace": "inherit"}, {"Workspace": "branch"}]}}}, "deny"),
+        ("allow subagents array inherit", {"toolCall": {"name": "invoke_subagent", "args": {"Subagents": [{"Workspace": "inherit"}]}}}, "allow"),
+        ("allow subagents default inherit", {"toolCall": {"name": "invoke_subagent", "args": {}}}, "allow"),
+        ("block subagents workspace key map shape", {"toolCall": {"name": "invoke_subagent", "args": {"Subagents": {"Workspace": "share"}}}}, "deny"),
+        ("block subagents nested reviewer branch", {"toolCall": {"name": "invoke_subagent", "args": {"Subagents": {"reviewer": {"Workspace": "branch"}}}}}, "deny"),
+        ("block subagents Prompt key-collision branch", {"toolCall": {"name": "invoke_subagent", "args": {"Subagents": {"Prompt": {"Workspace": "branch"}}}}}, "deny"),
+        ("allow subagents nested reviewer inherit", {"toolCall": {"name": "invoke_subagent", "args": {"Subagents": {"reviewer": {"Workspace": "inherit"}}}}}, "allow"),
+        ("block subagents mixed map branch/share", {"toolCall": {"name": "invoke_subagent", "args": {"Subagents": {"a": {"Workspace": "inherit"}, "b": {"Workspace": "share"}}}}}, "deny"),
         ("block raw forge build", _run_cmd("forge build"), "deny"),
         ("block raw forge compile", _run_cmd("forge compile"), "deny"),
         ("block FOO=1 forge compile", _run_cmd("FOO=1 forge compile"), "deny"),

@@ -15,7 +15,7 @@ Load only what the task needs, in order:
 Read on trigger:
 - `.harness/runtime/forge-build-and-worktree.md` — before any `forge` invocation or `.worktrees/*` work.
 - `.harness/runtime/editing-conventions.md` — before editing `.sol` (incl. Code-Length Prechecks), tests/mocks, `docs/`, or nested `src/AGENTS.md` / `script/AGENTS.md` / `test/AGENTS.md`.
-- Nested `src/AGENTS.md`, `script/AGENTS.md`, `test/AGENTS.md` — before editing `.sol` in that scope (equivalent to generated `.claude/rules/solidity-*.md`; read manually in ZCode/Codex).
+- Nested `src/AGENTS.md`, `script/AGENTS.md`, `test/AGENTS.md` — before editing `.sol` in that scope (equivalent to generated `.claude/rules/solidity-*.md`; read manually in ZCode/Codex/Antigravity).
 
 ## Truth Precedence
 
@@ -41,7 +41,7 @@ A spec/implementation semantic mismatch is a conformance failure (no automatic s
 - Default local verification is `gate:fast`; run `full`/`ci`/release only when requested or in that context.
 - Contracts are pre-deployment artifacts unless a human explicitly requires deployed compatibility.
 - Review roles are reviewer-only (never place `verifier` in review roles). Project agent files are execution files, not policy.
-- **3-tree role sync**: role bodies (`## Role` onward) are replicated identically across `.claude/agents/`, `.codex/agents/`, and `.zcode/agents/` in the same change (`check-agent-role-sync.sh`).
+- **4-tree role sync**: role bodies (`## Role` onward) are replicated identically across `.claude/agents/`, `.codex/agents/`, `.zcode/agents/`, and `.agents/agents/` in the same change (`check-agent-role-sync.sh`).
 - No parallel control plane outside policy, gate, and project agent files.
 - Deleting untracked working-tree files requires explicit human confirmation.
 

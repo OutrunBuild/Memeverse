@@ -34,7 +34,7 @@ Pause only when no authorization source exists, the source does not cover the ex
   - `README.md` editorial-only direct changes require a Doc Editorial Attestation (otherwise `delegated`).
 - `direct-review` review roles come from `orchestration_review_roles`, not `full_review_matrix`.
 - Route multi-surface changes to each surface's configured writer; stop as blocked only on a policy/gate hard block.
-- Delegate only to project agents in the active tool's tree (`.claude/agents/`, `.codex/agents/`, `.zcode/agents/`; Claude Code and Codex currently execute the harness delegation flow).
+- Delegate only to project agents in the active tool's tree (`.claude/agents/`, `.codex/agents/`, `.zcode/agents/`, `.agents/agents/`; Claude Code, Codex, and Antigravity execute the harness delegation flow).
 
 ## Diff Evidence and Scratch Artifacts
 

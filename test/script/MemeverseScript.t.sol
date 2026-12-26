@@ -23,6 +23,8 @@ import {LzEndpointRegistry} from "../../src/common/omnichain/LzEndpointRegistry.
 import {ILzEndpointRegistry} from "../../src/common/omnichain/interfaces/ILzEndpointRegistry.sol";
 import {MemeverseUniswapHookLens} from "../../src/swap/MemeverseUniswapHookLens.sol";
 import {POLendUpgradeable} from "../../src/polend/POLendUpgradeable.sol";
+import {GenesisCreditRegistry} from "../../src/credit/GenesisCreditRegistry.sol";
+import {GenesisCreditDistributor} from "../../src/credit/GenesisCreditDistributor.sol";
 import {LauncherReadinessMockBase} from "../mocks/verse/LauncherReadinessMockBase.sol";
 import {MockMessagingComposerEndpoint} from "../mocks/infrastructure/MockMessagingComposerEndpoint.sol";
 
@@ -385,6 +387,30 @@ contract MemeverseScriptHarness is MemeverseScript {
 
     function setProtocolTreasuryForTest(address treasury) external {
         PROTOCOL_TREASURY = treasury;
+    }
+
+    function setOwnerForTest(address owner_) external {
+        owner = owner_;
+    }
+
+    function creditFactoryForTest() external view returns (address) {
+        return CREDIT_FACTORY;
+    }
+
+    function deployGenesisCreditRegistryForTest(uint256 nonce) external {
+        _deployGenesisCreditRegistry(nonce);
+    }
+
+    function deployGenesisCreditDistributorForTest(uint256 nonce) external {
+        _deployGenesisCreditDistributor(nonce);
+    }
+
+    function getDeployedGenesisCreditRegistryForTest(uint256 nonce) external view {
+        _getDeployedGenesisCreditRegistry(nonce);
+    }
+
+    function getDeployedGenesisCreditDistributorForTest(uint256 nonce) external view {
+        _getDeployedGenesisCreditDistributor(nonce);
     }
 
     function deployOmnichainMemecoinStakerForTest(uint256 nonce) external {
@@ -2239,6 +2265,106 @@ contract MemeverseScriptTest is Test {
 
         vm.expectRevert("STAKER_ENDPOINT_NOT_READY");
         script.requireDeploymentReady(address(0), address(0));
+    }
+
+    function testDeployGenesisCreditRegistryDeploysAtPredictedAddress() external {
+        OutrunDeployer realDeployer = new OutrunDeployer(address(script));
+        script.setOutrunDeployerForTest(address(realDeployer));
+        // setUp wired the current-chain endpoint = LOCAL_ENDPOINT and owner = address(script).
+
+        bytes32 salt = keccak256(abi.encodePacked("GenesisCreditFactory", uint256(7)));
+        address predicted = IOutrunDeployer(address(realDeployer)).getDeployed(address(script), salt);
+
+        script.deployGenesisCreditRegistryForTest(7);
+
+        assertGt(predicted.code.length, 0, "registry not deployed at predicted address");
+        assertEq(script.creditFactoryForTest(), predicted, "CREDIT_FACTORY must record deployed registry");
+        GenesisCreditRegistry registry = GenesisCreditRegistry(predicted);
+        assertEq(registry.lzEndpoint(), LOCAL_ENDPOINT);
+        assertEq(registry.owner(), address(script));
+    }
+
+    function testDeployGenesisCreditDistributorDeploysAtPredictedAddress() external {
+        OutrunDeployer realDeployer = new OutrunDeployer(address(script));
+        script.setOutrunDeployerForTest(address(realDeployer));
+
+        bytes32 salt = keccak256(abi.encodePacked("GenesisCreditDistributor", uint256(7)));
+        address predicted = IOutrunDeployer(address(realDeployer)).getDeployed(address(script), salt);
+
+        script.deployGenesisCreditDistributorForTest(7);
+
+        assertGt(predicted.code.length, 0, "distributor not deployed at predicted address");
+        GenesisCreditDistributor distributor = GenesisCreditDistributor(predicted);
+        assertEq(distributor.owner(), address(script));
+        assertFalse(distributor.paused());
+    }
+
+    function testDeployGenesisCreditRegistryRevertsOnZeroLocalEndpoint() external {
+        MockScriptOutrunDeployer deployer = new MockScriptOutrunDeployer();
+        script.setOutrunDeployerForTest(address(deployer));
+        script.setEndpointForTest(uint32(block.chainid), address(0));
+
+        vm.expectRevert("ZERO_LOCAL_ENDPOINT");
+        script.deployGenesisCreditRegistryForTest(7);
+
+        // The guard must fire before any OutrunDeployer call.
+        assertEq(deployer.lastSalt(), bytes32(0));
+        assertEq(deployer.lastCreationCode(), bytes(""));
+    }
+
+    function testDeployGenesisCreditRegistryRevertsOnZeroOutrunDeployer() external {
+        script.setOutrunDeployerForTest(address(0));
+
+        vm.expectRevert("ZERO_OUTRUN_DEPLOYER");
+        script.deployGenesisCreditRegistryForTest(7);
+    }
+
+    function testDeployGenesisCreditRegistryRevertsOnZeroOwner() external {
+        MockScriptOutrunDeployer deployer = new MockScriptOutrunDeployer();
+        script.setOutrunDeployerForTest(address(deployer));
+        script.setOwnerForTest(address(0));
+
+        vm.expectRevert("ZERO_OWNER");
+        script.deployGenesisCreditRegistryForTest(7);
+
+        assertEq(deployer.lastSalt(), bytes32(0));
+        assertEq(deployer.lastCreationCode(), bytes(""));
+    }
+
+    function testDeployGenesisCreditDistributorRevertsOnZeroOutrunDeployer() external {
+        script.setOutrunDeployerForTest(address(0));
+
+        vm.expectRevert("ZERO_OUTRUN_DEPLOYER");
+        script.deployGenesisCreditDistributorForTest(7);
+    }
+
+    function testDeployGenesisCreditDistributorRevertsOnZeroOwner() external {
+        MockScriptOutrunDeployer deployer = new MockScriptOutrunDeployer();
+        script.setOutrunDeployerForTest(address(deployer));
+        script.setOwnerForTest(address(0));
+
+        vm.expectRevert("ZERO_OWNER");
+        script.deployGenesisCreditDistributorForTest(7);
+
+        assertEq(deployer.lastSalt(), bytes32(0));
+        assertEq(deployer.lastCreationCode(), bytes(""));
+    }
+
+    function testPredictGenesisCreditWiringUsesCanonicalSalts() external {
+        MockScriptOutrunDeployer deployer = new MockScriptOutrunDeployer();
+        script.setOutrunDeployerForTest(address(deployer));
+
+        bytes32 registrySalt = keccak256(abi.encodePacked("GenesisCreditFactory", uint256(7)));
+        vm.expectCall(
+            address(deployer), abi.encodeCall(IOutrunDeployer.getDeployed, (address(script), registrySalt)), 1
+        );
+        script.getDeployedGenesisCreditRegistryForTest(7);
+
+        bytes32 distributorSalt = keccak256(abi.encodePacked("GenesisCreditDistributor", uint256(7)));
+        vm.expectCall(
+            address(deployer), abi.encodeCall(IOutrunDeployer.getDeployed, (address(script), distributorSalt)), 1
+        );
+        script.getDeployedGenesisCreditDistributorForTest(7);
     }
 
     function testBuildPOLendCreationCode_EncodesCreditDebtCapRatio() external {

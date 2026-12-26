@@ -122,10 +122,11 @@
 | INV-24 YT Flash Swap 结算不变量 | [invariants.md](invariants.md) | 恰好一次 swap + 真实 delta + baseline 恢复 |
 | INV-25 OFT compose 兜底结算单一解析 | [invariants.md](invariants.md) | 每 (token,guid) 至多解析一次，互斥+幂等+纵深防御 |
 | INV-26 资产计价投票 checkpoint 三 trace 配对 | [invariants.md](invariants.md) | 三条 trace 任意历史 timepoint 配对一致 |
-| INV-27 GenesisCredit 暂停开关不变量 | [invariants.md](invariants.md) | owner-only pause/unpause 全挡 ERC20 状态变更（transfer/claim/burn/OFT），错误事件复用 OZ Pausable |
+| INV-27 GenesisCredit 暂停开关不变量 | [invariants.md](invariants.md) | owner-only pause/unpause 全挡 ERC20 状态变更（transfer/mint/burn/OFT），错误事件复用 OZ Pausable；Distributor 暂停仅阻断领券 |
 | INV-28 主池 memecoin 供给侧上限 | [invariants.md](invariants.md) | bootstrap 供给上限 + 唯一净增铸入口 → 主池 uAsset 腿结构性下限，settle 覆盖率不被市场交易推破 |
 | INV-31 跨链 staking 委托失败不回滚、不阻塞质押结算 | [invariants.md](invariants.md) | 委托失败 fail-soft，质押结算终态不变 |
 | INV-32 staker 仅以帧内 receiver 自己签名的授权提交委托 | [invariants.md](invariants.md) | 签名者 == receiver 才 `delegateBySig` |
+| INV-33 GenesisCredit 双层铸币上限与 Distributor 分发隔离不变量 | [invariants.md](invariants.md) | 单调 minter cap（OFT 跨链不占 cap）+ 不可变 credit/requireSigner + 资产绑定 EIP-712 + 两级暂停免阻断管理员修复 |
 
 ### 2.3 权限边界
 
@@ -233,5 +234,5 @@
 - 规范正文默认是规范性要求，采用「必须 / 不得 / 应当 / 可以」表述（语义对齐 RFC 2119 / RFC 8174）。
 - 目标、未知与缺口可使用 `[目标规范]`、`[未知]`、`[已知缺口]` 标注；不得使用行内证据标签。
 - 代码引用采用 `File.sol::symbol` / `*.t.sol::test` 形式，仅作可追溯性用途，其可解析性由 `script/harness/check-spec-anchors.sh` 校验。
-- 实现证据见 `docs/IMPLEMENTATION_EVIDENCE.md`，架构决策见本地 `docs/adr/README.md`（`docs/adr/` 为 local-only、gitignored，不随远程仓库分发，clean clone / CI 无该目录时跳过 ADR 校验并输出 `adr_status=skipped`）。
-- ADR 是 Decision 层决策记录，不是规范正文；ADR 正文仅引用 `docs/` 文档与其他 ADR，不得引用代码/源码路径/代码锚点（ADR checker 的 `code_reference` 规则强制）。代码仍不得反向引用 ADR 或 `docs/`，开源注释必须自包含。
+- 实现证据见 `docs/IMPLEMENTATION_EVIDENCE.md`，架构决策见 `docs/adr/README.md`；`docs/adr/` 纳入 Git 版本控制（`local_only: false`），随代码历史、CI 与外部审计共享。ADR 编写三问判据、格式与 gate 行为见 [docs/adr/README.md](../adr/README.md) 与 [docs/ARCHITECTURE.md §2.4](../ARCHITECTURE.md)。
+- ADR 是 Decision 层决策记录，不是规范正文，也不能绕过 [docs/ARCHITECTURE.md §2.3](../ARCHITECTURE.md) 的规范修订流程；ADR 可以引用代码（文件、路径、合约、脚本、符号）以保持决策具体可读。开源代码隔离是单向强制的：Solidity 注释、NatSpec、error string 不得引用 ADR 编号、ADR 路径或 `docs/**` 路径（由 `script/harness/check-code-containment.sh` 强制）。`script/harness/check-adr.sh` 仅校验命名格式、重号、symlink 越界、H1、必填节与已声明状态。

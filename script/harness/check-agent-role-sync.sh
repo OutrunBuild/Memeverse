@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Verify the three project agent trees under a checkout carry the same role
+# Verify the four project agent trees under a checkout carry the same role
 # file set and the same role body (from the `## Role` section onward):
 #   .claude/agents/<name>.md
 #   .codex/agents/<name>.toml   (`developer_instructions = """..."""`)
 #   .zcode/agents/<name>.md
+#   .agents/agents/<name>.md
 #
 # The rule body text after `## Role` is the single source that must be
-# replicated across all three tool trees in the same change. Frontmatter and
+# replicated across all four tool trees in the same change. Frontmatter and
 # tool metadata stay tree-specific.
 #
 # Usage: bash script/harness/check-agent-role-sync.sh [--root DIR]
@@ -37,6 +38,7 @@ trees = {
     'claude': (root / '.claude' / 'agents', '.md'),
     'codex': (root / '.codex' / 'agents', '.toml'),
     'zcode': (root / '.zcode' / 'agents', '.md'),
+    'antigravity': (root / '.agents' / 'agents', '.md'),
 }
 
 def names(tree):
@@ -52,17 +54,19 @@ if missing_trees:
     sys.exit(1)
 
 base = sets['claude']
+other_trees = ('codex', 'zcode', 'antigravity')
 ok = True
-for tree in ('codex', 'zcode'):
+for tree in other_trees:
     if sets[tree] != base:
         ok = False
         only_base = sorted(base - sets[tree])
         only_tree = sorted(sets[tree] - base)
-        print(f"check-agent-role-sync: role file set differs between .claude/agents and .{tree}/agents", file=sys.stderr)
+        tree_rel = trees[tree][0].relative_to(root)
+        print(f"check-agent-role-sync: role file set differs between .claude/agents and {tree_rel}", file=sys.stderr)
         if only_base:
-            print(f"  missing in .{tree}/agents: {', '.join(only_base)}", file=sys.stderr)
+            print(f"  missing in {tree_rel}: {', '.join(only_base)}", file=sys.stderr)
         if only_tree:
-            print(f"  extra in .{tree}/agents: {', '.join(only_tree)}", file=sys.stderr)
+            print(f"  extra in {tree_rel}: {', '.join(only_tree)}", file=sys.stderr)
 
 def role_body(path):
     text = path.read_text(encoding='utf-8')
@@ -88,10 +92,10 @@ for name in sorted(base):
             ok = False
             continue
         bodies[tree] = (p, body)
-    if len(bodies) < 3:
+    if len(bodies) < len(trees):
         continue
     anchor_path, anchor = bodies['claude']
-    for tree in ('codex', 'zcode'):
+    for tree in other_trees:
         p, body = bodies[tree]
         if body != anchor:
             ok = False
@@ -113,5 +117,5 @@ for name in sorted(base):
 
 if not ok:
     sys.exit(1)
-print(f"check-agent-role-sync: OK ({len(base)} roles x 3 trees)")
+print(f"check-agent-role-sync: OK ({len(base)} roles x {len(trees)} trees)")
 PY

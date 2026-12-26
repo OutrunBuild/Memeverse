@@ -492,24 +492,40 @@ remainingAdditionalCreditInterest = min(remainingAdditionalInterest, remainingCr
 
 `recordPTBackingRatio` 的 settled 与已有 split 检查均为防御性守卫：正常流程中不会触发（Launcher 在 Genesis→Locked 建池流程中于任何 split 前调用一次；`split / merge` 被 `_requirePTBackingRatio` 门控，ratio 未记录时即 revert，故先 split 后 record 不可达）；其作用是在 Launcher 调用逻辑异常时阻止对已 settled 或存在未合并回零 split collateral 的 verse 重复记录 backing ratio。
 
-`GenesisCredit` / `GenesisCreditRegistry` 侧错误语义（permissionless claim 与 owner-only 部署）：
+`GenesisCredit` / `GenesisCreditRegistry` / `GenesisCreditDistributor` 侧错误语义（受限 `mint`、owner-only 部署与双通道分发）：
 
-GenesisCredit 侧（permissionless，home-chain 限定）：
+GenesisCredit 侧（受限 `mint` + permissionless 自烧）：
 
-- `NotHomeChain(uint32 homeChainEid)`：`claim` 在非 home 链调用（`endpoint.eid() != homeChainEid`）。远程 OFT 部署只能桥接供应，不得经 `claim` 铸造。
-- `ZeroInput()`：`claim(amount == 0)` 或 `burn(amount == 0)`。
-- `AlreadyClaimed()`：`claim` 时 `claimed[msg.sender] != 0`（每用户最多领一次）。
-- `InvalidProof()`：`claim` 的 merkle proof 校验失败。
-- `EnforcedPause()`：GenesisCredit 处于 pause 状态时，所有 ERC20 状态变更路径（`transfer` / `transferFrom` / `claim` 的 mint / `burn` / OFT send 侧 `_burn` 与 receive 侧 `_mint`，经 `_update` 全挡）revert；未 pause 时 `unpause` revert `ExpectedPause()`。`pause()` / `unpause()` 为 owner-only（继承 OZ `ERC20Pausable`，与 `setMerkleRoot` 同一权限面），pause 期间对 POLend credit 路径（`leveragedGenesisWithCredit` 托管 / `claimRefund` 退 credit / `finalizeLeveragedGenesis` burn）的阻断见 [genesis.md §4.1](genesis.md)。
+- `ZeroAddress()`：`setMintCap` 时 `minter == address(0)` 或 `mint` 时 `to == address(0)`。
+- `ZeroInput()`：`mint(amount == 0)` 或 `burn(amount == 0)`。
+- `MintCapExceeded(address minter, uint256 requested, uint256 remaining)`：`mint` 请求额超过调用方当前剩余累计铸币额度（`mintCap[msg.sender] > minted[msg.sender] ? mintCap[msg.sender] - minted[msg.sender] : 0`）；支持 `mintCap == 0` 与 `newCap <= minted` 封顶且无下溢/溢出。
+- `EnforcedPause()`：GenesisCredit 处于 pause 状态时，所有 ERC20 状态变更路径（`transfer` / `transferFrom` / `mint` / `burn` / OFT send 侧 `_burn` 与 receive 侧 `_mint`，经 `_update` 全挡）revert；未 pause 时 `unpause` revert `ExpectedPause()`。`pause()` / `unpause()` 为 owner-only（继承 OZ `ERC20Pausable`，与 `setMintCap` 同一权限面；`setMintCap` 不受 pause 阻断），pause 期间对 POLend credit 路径（`leveragedGenesisWithCredit` 托管 / `claimRefund` 退 credit / `finalizeLeveragedGenesis` burn）的阻断见 [genesis.md §4.1](genesis.md)。
+- `transferOwnership(address newOwner)`（覆盖 OZ `Ownable`）：非 `owner` 调用 revert `OwnableUnauthorizedAccount`，`newOwner == address(0)` revert `OwnableInvalidOwner`；成功时除调用 `super.transferOwnership(newOwner)` 外，同时原子执行 `endpoint.setDelegate(newOwner)`（LayerZero EndpointV2），使合约 `owner` 与该 endpoint delegate 保持一致（owner == delegate）。
 
 GenesisCreditRegistry 侧（owner-only 部署）：
 
 - `ZeroAddress()`：构造时 `lzEndpoint_` 为零地址（`owner_` 由 OZ Ownable 内部零地址校验）。
-- `ZeroHomeChainEid()`：构造时 `homeChainEid_ == 0`。`homeChainEid` 是 `claim` 的 home-chain 门控参数（immutable，部署后无法修正），零值会使该 registry 部署的所有 credit 的 claim 恒 revert `NotHomeChain(0)`（airdrop 永久关闭），构造时 fail-fast。
 - `ZeroUAsset()`：`deployCredit` 时 `uAsset == address(0)`。
 - `ZeroDelegate()`：`deployCredit` 时 `delegate == address(0)`。delegate 是 GenesisCredit 初始 owner / LayerZero admin delegate，零值时构造链由 OZ Ownable v5 构造器零地址校验先于 OAppCore 的 delegate 检查 revert `OwnableInvalidOwner(address(0))`；入口校验使失败清晰化（否则 owner 看到的是晦涩的 CREATE3 `INITIALIZATION_FAILED`）。
 - `AlreadyDeployed()`：`deployCredit` 时该 `uAsset` 已部署（`registry[uAsset] != address(0)`）。
 - `InvalidUAssetDecimals(uint8 actual, uint8 expected=18)`：`deployCredit` 时 `uAsset.decimals() != 18`。Launcher 已在 `MemeverseLauncherUpgradeable.sol::setFundMetaData` 处（所有 `uAsset` 的必经配置入口）强制 18-decimal `uAsset`（`IMemeverseLauncher.InvalidUAssetDecimals(uint8 actual, uint8 expected)`），`GenesisCreditRegistry` 侧此校验与 `POLendUpgradeable` 侧 `CreditDecimalsMismatch` 一并保留作为纵深防御，保证固定 18-dec 的 credit 与 `uAsset` raw-unit 1:1 记账成立。
+
+GenesisCreditDistributor 侧（双原语分发 + 两级暂停）：
+
+- `createMerkleCampaign` / `createVoucherPool` 创建前均校验 `credit`：`credit != address(0)`（否则 `ZeroAddress()`）；`IERC20Metadata(credit).decimals() == 18`（否则 `InvalidCredit()`）；并以 `IGenesisCredit(credit).mintCap(address(this))`、`minted(address(this))`、`remainingMintCap(address(this))` 做接口探针，要求与饱和公式 `remaining == (cap > minted ? cap - minted : 0)` 一致（不一致 revert `InvalidCredit()`；无代码/返空目标在 `abi.decode` 处空数据 revert）。校验通过后 `credit` 永久锁定不可更改。
+- `ZeroAddress()`：创建活动/池时 `credit == address(0)`、或领券时 `to == address(0)`。
+- `InvalidCredit()`：`createMerkleCampaign` / `createVoucherPool` 时 `credit` 的 `decimals() != 18`，或 `mintCap(address(this))` / `minted(address(this))` / `remainingMintCap(address(this))` 接口探针失败或与饱和公式 `remaining == (cap > minted ? cap - minted : 0)` 不一致（无代码目标或调用返空导致 `abi.decode` 失败时为空数据 revert）。
+- `ZeroInput()`：领券时 `amount == 0`、通道 B `voucherId == bytes32(0)`，或创建/更新通道 B 凭证池时 `maxClaimAmount == 0`。
+- `InvalidTimeWindow(uint64 startTime, uint64 endTime)`：`startTime != 0 && endTime != 0 && startTime > endTime`。
+- `InvalidSignerConfig()`：通道 A `requireSigner == true` 时 `signer == address(0)`、`requireSigner == false` 时 `signer != address(0)`，或通道 B `signer == address(0)`。
+- `CampaignAlreadyExists(uint256 campaignId)` / `CampaignNotFound(uint256 campaignId)`：创建覆写已有 `campaignId`（`credit != address(0)`）或更新/领取不存在的活动。
+- `CampaignPaused(uint256 campaignId)` / `CampaignNotStarted(uint256 campaignId, uint64 startTime)` / `CampaignEnded(uint256 campaignId, uint64 endTime)` / `MerkleRootNotSet(uint256 campaignId)` / `AlreadyClaimed(uint256 campaignId, address account)` / `InvalidProof()`：通道 A 活动暂停、未开窗、已过期、零根、重复领取或 Merkle Proof 校验失败。
+- `PoolAlreadyExists(uint256 poolId)` / `PoolNotFound(uint256 poolId)`：创建覆写已有 `poolId` 或更新/领取不存在的凭证池。
+- `PoolPaused(uint256 poolId)` / `PoolNotStarted(uint256 poolId, uint64 startTime)` / `PoolEnded(uint256 poolId, uint64 endTime)` / `VoucherAlreadyUsed(uint256 poolId, bytes32 voucherId)` / `ClaimAmountExceedsMax(uint256 amount, uint256 maxClaimAmount)`：通道 B 凭证池暂停、未开窗、已过期、凭证重放或单笔超限。
+- `CapExceeded(uint256 requested, uint256 remaining)`：通道 A/B 请求额超过该活动/该池剩余 `cap`。
+- `SignatureExpired(uint256 deadline)` / `InvalidSignature()`：EIP-712 签名已过期（`block.timestamp > deadline`）或签名恢复地址不等于当前 `signer`。
+- 继承 OZ `ECDSA` 错误（经 `ECDSA.recoverCalldata`）：`ECDSAInvalidSignatureLength(uint256 length)`（签名长度非 65 字节）、`ECDSAInvalidSignatureS(bytes32 s)`（`s` 位于高位半区）、`ECDSAInvalidSignature()`（恢复地址为零地址）。malformed / 错误长度 / high-s / 零恢复地址签名按该三类错误 revert；`deadline` 过期或恢复地址不等于当前 `signer` 仍分别 revert `SignatureExpired` / `InvalidSignature`。
+- `EnforcedPause()` / `ExpectedPause()`（OZ `Pausable`）：全局暂停态下 `claimMerkle`/`claimVoucher` revert `EnforcedPause()`（`onlyOwner` 配置/轮换/单池暂停不受全局暂停阻断）。
 
 `SettlementDustReserveExceeded(uint256 amount, uint256 capacity)`：`fundSettlementDustReserve(address,uint256)` 的非 `Launcher` 调用者在 transfer 前请求金额超过剩余 capacity。
 
@@ -533,6 +549,23 @@ GenesisCreditRegistry 侧（owner-only 部署）：
 `ptAmount = 0` 时 `Launcher` / `POLendUpgradeable` 不应调用下游 `Splitter.preRedeemPTFee`；若直接触发 Splitter-only 防御路径，因换算 backing 为 0 而 revert `InvalidClaim`。
 
 settled 后不应再走 `preRedeemPTFee`，而应由 `Launcher` 路由到 `redeemPT`。`preRedeemPTFee` 的 settled 检查不作为正常业务分支设计。`POLSplitterUpgradeable` 侧的 `AlreadySettled` 检查是防御性安全防线：正常流程中该检查不会触发（Launcher 在 `Locked` 时走 `preRedeemPTFee`，`Unlocked` 后走 `redeemPT`）；其作用是在 Launcher 路由逻辑异常时阻止 post-settle PT burn，防止不可逆资金损失。
+
+### 8.1 GenesisCreditDistributor EIP-712 域与签名类型（canonical）
+
+`GenesisCreditDistributor.sol` 使用 OZ `EIP712("GenesisCreditDistributor", "1")` 构造域：domain `name = "GenesisCreditDistributor"`、`version = "1"`，`chainId = block.chainid`、`verifyingContract = address(this)`。公开只读视图 `GenesisCreditDistributor.sol::domainSeparator` 返回当前域分隔符（与签名摘要所用域一致）。
+
+Primary type 与 typehash 常量：
+
+```text
+MERKLE_CLAIM_TYPEHASH = keccak256("MerkleClaim(uint256 campaignId,address credit,address account,uint256 deadline)")
+VOUCHER_CLAIM_TYPEHASH = keccak256("VoucherClaim(uint256 poolId,bytes32 voucherId,address credit,address account,uint256 amount,uint256 deadline)")
+```
+
+通道 A `claimMerkle` 仅在创建时锁定的 `requireSigner == true` 时校验 `MerkleClaim` 签名（`requireSigner == false` 时跳过签名与 `deadline` 校验）；通道 B `claimVoucher` 始终校验 `VoucherClaim` 签名。签名摘要为 EIP-712 `_hashTypedDataV4(structHash)`，由 `ECDSA.recoverCalldata` 恢复签名者；不合法签名错误见 §8 GenesisCreditDistributor 错误语义。
+
+`requireSigner == false`（纯 Merkle 模式）的 `MerkleCampaign` 无 `chainId` / EIP-712 域绑定，`claimMerkle` 仅校验 `merkleRoot` 的 Merkle Proof 与本地 `claimed` 记账，因此**严格限定单链部署**：运维不得在多条链上以相同 `campaignId` / `merkleRoot` 配置纯 Merkle 活动（否则同一合格账户可在各链各领一次）；任何多链自选/多链分发活动**必须**使用 `requireSigner == true`（EIP-712 域绑定 `chainId` 与 `verifyingContract`，签名结构体绑定 `credit`、`campaignId` 与 `account = msg.sender`）。该边界为部署纪律并由 `requireSigner` 永久不可变约束；**失效闭合守卫（fail-closed）**：当同一 `campaignId` / `merkleRoot` 已在任一其他链上激活/登记，或本次配置后将出现在多于一条链上时，`OutrunBackend` 配置门禁与部署清单的人工核验项（`MemeverseScript.s.sol` 仅部署 registry/distributor，不校验 campaign/pool 配置；仓内无自动部署检查）**MUST** 拒绝配置 `requireSigner == false` 的纯 Merkle 活动（配置/部署清单侧硬拒绝，不依赖链上强制），详见 [INV-33](../invariants.md)。
+
+**`merkleRoot` 原地替换不撤销旧许可**：同一 `campaignId` 经 `setMerkleCampaignRoot` 原地替换 `merkleRoot` 后，此前已签发的 EIP-712 `MerkleClaim` 许可对未变更的 `(account, amount)` 在 `deadline` 内仍有效（新 `merkleRoot` 仅决定 Merkle Proof 集合）；如需使旧许可失效，必须轮换 `signer`（`setMerkleCampaignSigner`）或改用新的 `campaignId` 创建活动。
 
 ## 9. 互斥关系
 

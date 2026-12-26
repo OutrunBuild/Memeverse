@@ -6,107 +6,85 @@ import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 import {ERC20} from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
 import {ERC20Pausable} from "@openzeppelin/contracts/token/ERC20/extensions/ERC20Pausable.sol";
 import {Pausable} from "@openzeppelin/contracts/utils/Pausable.sol";
-import {MerkleProof} from "@openzeppelin/contracts/utils/cryptography/MerkleProof.sol";
 
 import {IGenesisCredit} from "./interfaces/IGenesisCredit.sol";
 
 /**
  * @title GenesisCredit
- * @notice Home-chain-only merkle-airdrop credit token (ERC-20 + LayerZero OFT).
- * @dev Plain (non-upgradeable) contract inheriting the official LayerZero OFT. Claiming mints
- *      new supply and is gated to the configured home chain eid so that remote-chain OFT
- *      deployments can bridge tokens but never mint via claims. Ownership and the LayerZero
- *      delegate come from OFTCore's plain OZ Ownable; the `_delegate` constructor argument is
- *      set as owner, so `onlyOwner` gates `setMerkleRoot` with no extra access-control wiring.
- *      The owner can also `pause()`/`unpause()` as an emergency switch that blocks every ERC-20
- *      state change, including bridging in both directions.
+ * @notice Minimal omnichain credit token (ERC-20 + LayerZero OFT) with per-minter cumulative caps.
+ * @dev Plain (non-upgradeable) contract inheriting the official LayerZero OFT and OZ ERC20Pausable.
+ *      Distribution logic is decoupled into external minters (such as GenesisCreditDistributor)
+ *      bounded by owner-configured cumulative mint caps. Using monotonic `(mintCap, minted)` pairs
+ *      avoids race conditions when an owner raises or lowers caps concurrently with active minting
+ *      and allows ad-hoc operational minting through the same audited `setMintCap` + `mint` path
+ *      without an unbounded owner mint entrypoint. LayerZero OFT `_credit` calls internal `_mint`
+ *      directly so supply-neutral cross-chain bridging never consumes mint caps.
+ *      Ownership and the LayerZero delegate come from OFTCore's plain OZ Ownable; `delegate_` is
+ *      explicitly bound via `Ownable(delegate_)`, gating `setMintCap`, `pause`, `unpause`, and OFT
+ *      endpoint configuration.
  */
 contract GenesisCredit is OFT, ERC20Pausable, IGenesisCredit {
-    /// @notice LayerZero endpoint id where claims (minting) are permitted.
-    uint32 public immutable homeChainEid;
+    /// @notice Per-minter cumulative cap and minted accounting.
+    struct MinterData {
+        uint256 cap;
+        uint256 minted;
+    }
 
-    /// @notice Merkle root governing valid (user, amount) allocations.
-    bytes32 public merkleRoot;
-
-    /// @notice Amount already claimed by each user; non-zero guards double claims.
-    mapping(address => uint256) public claimed;
+    /// @notice Per-minter accounting grouped under one mapping base slot so mint-cap reads avoid
+    ///         hashing a second mapping for the same minter.
+    mapping(address minter => MinterData data) private _minters;
 
     /// @notice Reverts when ownership renunciation is attempted.
     /// @dev Repo invariant: ownership is never renounceable.
     error OwnershipRenounceDisabled();
 
     /// @notice Constructs a plain GenesisCredit OFT instance.
-    /// @dev The home-chain eid is immutable so a deployment cannot be repurposed to mint on a
-    ///      foreign chain. ERC-20 metadata and the LayerZero endpoint/delegate are forwarded to
-    ///      the OFT constructor. `Ownable(delegate_)` is called explicitly because OFTCore's
-    ///      constructor does not forward `_delegate` to its Ownable base; `delegate_` thus becomes
-    ///      both the contract owner (gating setMerkleRoot) and the LayerZero admin delegate
-    ///      registered on the endpoint.
+    /// @dev ERC-20 metadata and the LayerZero endpoint/delegate are forwarded to the OFT constructor.
+    ///      `Ownable(delegate_)` is called explicitly because OFTCore's constructor does not forward
+    ///      `_delegate` to its Ownable base; `delegate_` thus becomes both the contract owner and
+    ///      the LayerZero admin delegate registered on the endpoint.
     /// @param name_ Human-readable token name.
     /// @param symbol_ Token ticker symbol.
     /// @param lzEndpoint_ Local LayerZero endpoint address.
     /// @param delegate_ Initial owner and LayerZero admin delegate.
-    /// @param homeChainEid_ LayerZero endpoint id where claims are allowed.
-    constructor(
-        string memory name_,
-        string memory symbol_,
-        address lzEndpoint_,
-        address delegate_,
-        uint32 homeChainEid_
-    ) OFT(name_, symbol_, lzEndpoint_, delegate_) Ownable(delegate_) {
-        homeChainEid = homeChainEid_;
+    constructor(string memory name_, string memory symbol_, address lzEndpoint_, address delegate_)
+        OFT(name_, symbol_, lzEndpoint_, delegate_)
+        Ownable(delegate_)
+    {}
+
+    /// @inheritdoc IGenesisCredit
+    /// @dev Owner-only and intentionally NOT gated by `whenNotPaused` so an owner can revoke or
+    ///      tighten a compromised minter's cap while the token is paused before unpausing. Does not
+    ///      restrict `minter` to contracts so multisigs or capped ops wallets may also mint ad hoc.
+    function setMintCap(address minter, uint256 newCap) external override onlyOwner {
+        require(minter != address(0), ZeroAddress());
+        MinterData storage m = _minters[minter];
+        uint256 oldCap = m.cap;
+        m.cap = newCap;
+        emit MintCapUpdated(minter, oldCap, newCap);
     }
 
     /// @inheritdoc IGenesisCredit
-    /// @dev Owner-only (OAppCore Ownable); callable infinitely with no on-chain timelock,
-    ///      review window, or finalization flag. Expected to be set after deployment once the
-    ///      airdrop tree is finalized; unclaimed allocations can be overwritten by a later
-    ///      root while already-claimed entries stay blocked by `claimed` (never cleared by
-    ///      `setMerkleRoot`). Use an off-chain multisig/timelock for the owner and monitor
-    ///      `MerkleRootSet` for unexpected rotations — chain emits only this event with no
-    ///      old-value field.
-    function setMerkleRoot(bytes32 newMerkleRoot) external override onlyOwner {
-        merkleRoot = newMerkleRoot;
-        emit MerkleRootSet(newMerkleRoot);
-    }
-
-    /// @inheritdoc IGenesisCredit
-    /// @dev Owner-only (same OZ Ownable as `setMerkleRoot`). ERC20Pausable's `_update` is the
-    ///      most-derived override of ERC-20's single state-change chokepoint, which `_transfer`,
-    ///      `_mint` and `_burn` all route through — so a pause also blocks claims (mint) and OFT
-    ///      bridging in both directions (send burns on the source chain, lzReceive mints on the
-    ///      destination chain). A paused token cannot move supply anywhere.
-    function pause() external override onlyOwner {
-        _pause();
-    }
-
-    /// @inheritdoc IGenesisCredit
-    /// @dev Owner-only (same OZ Ownable as `setMerkleRoot`).
-    function unpause() external override onlyOwner {
-        _unpause();
-    }
-
-    /// @inheritdoc IGenesisCredit
-    /// @dev Order matters: chain gate -> amount -> double-claim -> proof. Total supply is not
-    ///      capped locally; `POLendUpgradeable`'s `MAX_SUPPORTED_TOTAL_GENESIS_FUNDS` +
-    ///      `_debtCap` only bounds how much credit-minted *debt* may enter a verse via
-    ///      `leveragedGenesisWithCredit` (excess credit is rejected for debt entry, not for
-    ///      circulation). Minted credit remains a normal ERC20/OFT token and stays
-    ///      transferable/bridgeable even when debt caps are hit. Each user may claim at
-    ///      most once (`claimed` guard, never cleared by `setMerkleRoot`).
-    function claim(uint256 amount, bytes32[] calldata merkleProof) external override {
-        // Home-chain gate: remote deployments bridge supply, they must never mint via claims.
-        require(endpoint.eid() == homeChainEid, NotHomeChain(homeChainEid));
+    /// @dev Computes saturating remaining allowance before comparing `amount` so lowering `mintCap`
+    ///      below `minted` or requesting an extreme `amount` reverts with `MintCapExceeded` instead
+    ///      of an arithmetic panic. Updates `minted` before `_mint` (CEI); `_mint` funnels through
+    ///      `ERC20Pausable._update` so paused tokens revert `EnforcedPause`.
+    function mint(address to, uint256 amount) external override {
+        require(to != address(0), ZeroAddress());
         require(amount != 0, ZeroInput());
-        require(claimed[msg.sender] == 0, AlreadyClaimed());
 
-        // Double-hash leaf defends against second-preimage attacks on the inner node.
-        bytes32 leaf = keccak256(bytes.concat(keccak256(abi.encode(msg.sender, amount))));
-        require(MerkleProof.verifyCalldata(merkleProof, merkleRoot, leaf), InvalidProof());
+        MinterData storage m = _minters[msg.sender];
+        uint256 currentMinted = m.minted;
+        uint256 cap = m.cap;
+        uint256 remaining = _remainingCap(cap, currentMinted);
+        require(amount <= remaining, MintCapExceeded(msg.sender, amount, remaining));
 
-        claimed[msg.sender] = amount;
-        _mint(msg.sender, amount);
-        emit Claimed(msg.sender, amount);
+        // Safe: `amount != 0` and `amount <= remaining <= cap - currentMinted` rules out overflow.
+        unchecked {
+            m.minted = currentMinted + amount;
+        }
+        _mint(to, amount);
+        emit Minted(msg.sender, to, amount);
     }
 
     /// @inheritdoc IGenesisCredit
@@ -115,14 +93,53 @@ contract GenesisCredit is OFT, ERC20Pausable, IGenesisCredit {
         _burn(msg.sender, amount);
     }
 
+    /// @inheritdoc IGenesisCredit
+    /// @dev Owner-only (same OZ Ownable as `setMintCap`). ERC20Pausable's `_update` is the
+    ///      most-derived override of ERC-20's single state-change chokepoint, which `_transfer`,
+    ///      `_mint`, and `_burn` all route through — so a pause also blocks `mint` and OFT bridging
+    ///      in both directions (send burns on the source chain, lzReceive mints on the destination
+    ///      chain). A paused token cannot move supply anywhere.
+    function pause() external override onlyOwner {
+        _pause();
+    }
+
+    /// @inheritdoc IGenesisCredit
+    /// @dev Owner-only (same OZ Ownable as `setMintCap`).
+    function unpause() external override onlyOwner {
+        _unpause();
+    }
+
+    /// @inheritdoc IGenesisCredit
+    function mintCap(address minter) external view override returns (uint256) {
+        return _minters[minter].cap;
+    }
+
+    /// @inheritdoc IGenesisCredit
+    function minted(address minter) external view override returns (uint256) {
+        return _minters[minter].minted;
+    }
+
+    /// @inheritdoc IGenesisCredit
+    function remainingMintCap(address minter) external view override returns (uint256) {
+        MinterData storage m = _minters[minter];
+        return _remainingCap(m.cap, m.minted);
+    }
+
+    /// @notice Transfers contract ownership and rotates the LayerZero EndpointV2 delegate together.
+    /// @dev Overrides OZ `Ownable.transferOwnership` so the owner and the LayerZero delegate stay
+    ///      in sync atomically: `super.transferOwnership` preserves the `onlyOwner` gate and the
+    ///      zero-`newOwner` rejection (`OwnableInvalidOwner`), then `endpoint.setDelegate(newOwner)`
+    ///      updates the registered delegate before control returns. Keeps `setMintCap`, `pause`,
+    ///      `unpause`, and OFT endpoint configuration under the same address after rotation.
+    /// @param newOwner New contract owner and LayerZero endpoint delegate.
+    function transferOwnership(address newOwner) public override {
+        super.transferOwnership(newOwner);
+        endpoint.setDelegate(newOwner);
+    }
+
     /// @notice Ownership renunciation is permanently disabled.
-    /// @dev The OZ `Ownable` base (inherited through the OFT stack) exposes `renounceOwnership`;
-    ///      this override makes it always revert, keeping the repo-wide never-renounceable
-    ///      ownership invariant. The override stays local instead of deriving from the shared
-    ///      `NeverRenounceable` base: the vendored official LayerZero OFT stack embeds OZ `Ownable`
-    ///      whose constructor this leaf binds to `delegate_`, so adding the mixin base would
-    ///      introduce a second `Ownable` construction path and force re-routing this leaf's
-    ///      explicit `Ownable(delegate_)` binding through the mixin's constructor.
+    /// @dev Kept local instead of deriving from `NeverRenounceable` because the vendored official
+    ///      LayerZero OFT stack embeds OZ `Ownable` bound directly via `Ownable(delegate_)`.
     function renounceOwnership() public override {
         revert OwnershipRenounceDisabled();
     }
@@ -135,10 +152,15 @@ contract GenesisCredit is OFT, ERC20Pausable, IGenesisCredit {
 
     /// @dev Solidity requires an explicit disambiguation because `ERC20._update` is reachable via
     ///      both the OFT branch and ERC20Pausable. `super` dispatches to ERC20Pausable's override
-    ///      (the pause gate) which then runs ERC20's `_update`. This is what makes the pause a
-    ///      total block: `_transfer`, `_mint` (claim / OFT receive) and `_burn` (self-burn / OFT
-    ///      send) all funnel through `_update`.
+    ///      (the pause gate) which then runs ERC20's `_update`. This makes pause a total block:
+    ///      `_transfer`, `_mint` (`mint` / OFT receive), and `_burn` (self-burn / OFT send) all
+    ///      funnel through `_update`.
     function _update(address from, address to, uint256 value) internal override(ERC20Pausable, ERC20) {
         super._update(from, to, value);
+    }
+
+    /// @dev Returns saturating remaining allowance (`0` when `cap <= currentMinted`).
+    function _remainingCap(uint256 cap, uint256 currentMinted) internal pure returns (uint256) {
+        return cap > currentMinted ? cap - currentMinted : 0;
     }
 }

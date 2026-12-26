@@ -51,11 +51,11 @@
 
 ### 1.7 GenesisCredit 冷启动层
 
-- `src/credit/GenesisCredit.sol` + `src/credit/GenesisCreditRegistry.sol`
-- 负责 GenesisCredit（per-uAsset ERC20+OFT 凭证）的部署、跨链 merkle claim 与自烧路径，支撑 `POLendUpgradeable.leveragedGenesisWithCredit` 的冷启动抵扣。GenesisCredit 是 plain contract，直接继承 LayerZero 官方 `OFT`（非 minimal-proxy / clone），由 `GenesisCreditRegistry.deployCredit` CREATE3 直接部署完整合约。owner 另持应急暂停开关（`GenesisCredit.sol::pause` / `GenesisCredit.sol::unpause`，OZ `ERC20Pausable`），可全量冻结 GenesisCredit 的 token 移动。
-- per-uAsset 本链确定性地址：`GenesisCreditRegistry.deployCredit(uAsset, ...)` 以 `CREATE3 salt = keccak256(abi.encode(uAsset))` 部署，`creditOf / predictCredit` 可在本链确定性地解析/预测地址，不依赖运行期可变指针（CREATE3 地址与构造参数无关，故各链 `lzEndpoint` 不同也不影响地址）。跨链同址不是合约保证：仅当 `registry` 与 `uAsset` 均跨链同址时才成立，而 `uAsset`（Outrun UniversalAssets）是外部资产，其跨链同址性是部署前提、非本代码所校验。`setPeer` 必须逐链查询各链实际 `creditOf(localUAsset)`，不得复用 home 链地址。
-- 跨链拓扑：home 链（Ethereum 主网）写入 merkle root 单点写入 → 用户在 home 链 `claim(...)`（permissionless merkle 校验，单次防重领）→ GenesisCredit 作为 OFT 经 LayerZero 桥到目标链 → 目标链上 GenesisCredit 持有人用 `burn` 或 `leveragedGenesisWithCredit` 抵扣。
-- `POLendUpgradeable.finalizeLeveragedGenesis` 成功路径按该 verse `market.totalCreditInterest` 调 `GenesisCredit.burn` 烧掉 POLendUpgradeable 托管的 GenesisCredit；`Refund` 终态经 `claimRefund` 把 GenesisCredit token 退回给 credit 用户。会计约束见 [docs/spec/invariants.md INV-21](spec/invariants.md)，定义见 [docs/GLOSSARY.md](GLOSSARY.md) `GenesisCredit`。
+- `src/credit/GenesisCredit.sol` + `src/credit/GenesisCreditRegistry.sol` + `src/credit/GenesisCreditDistributor.sol`
+- 负责 GenesisCredit（per-uAsset ERC20+OFT 凭证）的部署、多链自选 Mint-on-claim 分发、受限铸币与自烧路径，支撑 `POLendUpgradeable.leveragedGenesisWithCredit` 的冷启动抵扣。`GenesisCredit` 是 plain contract，直接继承 LayerZero 官方 `OFT`（非 minimal-proxy / clone），由 `GenesisCreditRegistry.deployCredit` CREATE3 直接部署完整合约；代币层仅维护按 `minter` 的单调累计上限（`setMintCap` / `mint`）与 owner 应急全量暂停开关（`GenesisCredit.sol::pause` / `::unpause`，OZ `ERC20Pausable`，`INV-27`）。`GenesisCreditDistributor` 是每链不可升级多币种单例，承载 `MerkleCampaign`（通道 A）与 `VoucherPool`（通道 B）双原语及两级领券暂停（不阻断已有代币流通与 POLend 路径）。
+- per-uAsset 本链确定性地址：`GenesisCreditRegistry.deployCredit(uAsset, ...)` 以 `CREATE3 salt = keccak256(abi.encode(uAsset))` 部署，`creditOf / predictCredit` 可在本链确定性地解析/预测地址，不依赖运行期可变指针（CREATE3 地址与构造参数无关，故各链 `lzEndpoint` 不同也不影响地址）。跨链同址不是合约保证：仅当 `(OutrunDeployer, deployCaller, DEPLOYMENT_NONCE)` 三元组及外部 `uAsset` 地址均跨链一致时才成立，`setPeer` 与后端 `verifyingContract`/`credit` 配置必须逐链按实际地址核验，不得硬编码复用单链地址。
+- 多链拓扑：各目标链独立部署 `GenesisCredit`（无 `homeChainEid` 单链门控）与 `GenesisCreditDistributor` → 用户在自选目标链经 `GenesisCreditDistributor.claimMerkle` / `::claimVoucher` 直接 Mint-on-claim（受代币层 `mintCap[distributor]` 与分发层 `cap`/`maxClaimAmount` 双层硬顶约束）→ 既可在本地直接参与 `leveragedGenesisWithCredit` / `burn`，也可经 OFT 跨链桥接（OFT `_credit` 不占用 `mintCap`）。
+- `POLendUpgradeable.finalizeLeveragedGenesis` 成功路径按该 verse `market.totalCreditInterest` 调 `GenesisCredit.burn` 烧掉 POLendUpgradeable 托管的 GenesisCredit；`Refund` 终态经 `claimRefund` 把 GenesisCredit token 退回给 credit 用户。会计约束见 [docs/spec/invariants.md INV-21](spec/invariants.md)，双层铸币上限与分发隔离约束见 [INV-33](spec/invariants.md)，定义见 [docs/GLOSSARY.md](GLOSSARY.md) `GenesisCredit`。
 
 ## 2. 文档分层与真源规则
 

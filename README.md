@@ -26,14 +26,14 @@ Enable repository Git hooks with `git config core.hooksPath .githooks`.
 - Control-file and artifact index: [docs/TRACEABILITY.md](docs/TRACEABILITY.md)
 - Architecture Decision Records live in Git-tracked `docs/adr/` (`local_only: false`), may cite code freely, and are validated by `script/harness/check-adr.sh` (`adr_required_missing` is a non-blocking warning).
 
-## Multi-Tool Support (Claude Code / Codex / ZCode)
+## Multi-Tool Support (Claude Code / Codex / ZCode / Antigravity)
 
-The harness supports three workspace agent trees kept in sync by `script/harness/check-agent-role-sync.sh`:
+The harness supports four workspace agent trees kept in sync by `script/harness/check-agent-role-sync.sh`:
 
-| Piece | Claude Code | Codex | ZCode |
-|---|---|---|---|
-| Instructions | `AGENTS.md` + `CLAUDE.md` | `AGENTS.md` | `AGENTS.md` |
-| Subagents | `.claude/agents/*.md` | `.codex/agents/*.toml` | `.zcode/agents/*.md` |
-| Hooks / Permissions | `.claude/settings.json` | — | `~/.zcode/cli/config.json` (user-scope, machine-local) |
+| Piece | Claude Code | Codex | ZCode | Antigravity |
+|---|---|---|---|---|
+| Instructions | `AGENTS.md` + `CLAUDE.md` | `AGENTS.md` | `AGENTS.md` | `AGENTS.md` |
+| Subagents | `.claude/agents/*.md` | `.codex/agents/*.toml` | `.zcode/agents/*.md` | `.agents/agents/*.md` |
+| Hooks / Permissions | `.claude/settings.json` | — | `~/.zcode/cli/config.json` (user-scope, machine-local) | `.agents/hooks.json` + `.agents/hooks/` |
 
-All seven role bodies (from `## Role` onward) are replicated identically across `.claude/agents/`, `.codex/agents/`, and `.zcode/agents/` in the same change.
+All seven role bodies (from `## Role` onward) are replicated identically across `.claude/agents/`, `.codex/agents/`, `.zcode/agents/`, and `.agents/agents/` in the same change.

@@ -5,11 +5,17 @@ pragma solidity ^0.8.35;
 /// @notice Interface for the registry that deploys GenesisCredit instances via CREATE3 and records
 ///         the on-chain uAsset -> credit lookup table.
 /// @dev Each (uAsset -> credit) pair maps to a deterministic CREATE3 address derived from
-///      `keccak256(abi.encode(uAsset))` where the registry delegates to solmate's `CREATE3` library (deployer = registry itself); the namespace is
-///      the registry's own address. The registry deploys the full GenesisCredit contract (not a clone):
-///      GenesisCredit is a plain (non-initializable) OFT, so its constructor runs once at CREATE3
-///      deployment and the instance is immediately usable with no separate initialize step.
+///      `keccak256(abi.encode(uAsset))` where the registry delegates to solmate's `CREATE3` library
+///      (deployer = registry itself); the namespace is the registry's own address. The registry
+///      deploys the full GenesisCredit contract (not a clone): GenesisCredit is a plain
+///      (non-initializable) OFT, so its constructor runs once at CREATE3 deployment and the
+///      instance is immediately usable with no separate initialize step.
 interface IGenesisCreditRegistry {
+    /// @notice Emitted when a new GenesisCredit is deployed for a uAsset.
+    /// @param uAsset The underlying asset key the credit token is tied to.
+    /// @param credit The deployed GenesisCredit address.
+    event CreditDeployed(address indexed uAsset, address indexed credit);
+
     /// @notice Reverts when a credit token has already been deployed for the given uAsset.
     error AlreadyDeployed();
 
@@ -19,9 +25,6 @@ interface IGenesisCreditRegistry {
     /// @notice Reverts when the registry is constructed with a zero-address endpoint.
     error ZeroAddress();
 
-    /// @notice Reverts when the registry is constructed with a zero home-chain eid.
-    error ZeroHomeChainEid();
-
     /// @notice Reverts when `deployCredit` is called with a zero-address delegate.
     error ZeroDelegate();
 
@@ -29,11 +32,6 @@ interface IGenesisCreditRegistry {
     /// @dev GenesisCredit is fixed at 18 decimals; credit-path raw-unit 1:1 accounting only holds
     ///      when the uAsset is also 18 decimals. Non-18-dec uAssets must not get a GenesisCredit.
     error InvalidUAssetDecimals(uint8 actual, uint8 expected);
-
-    /// @notice Emitted when a new GenesisCredit is deployed for a uAsset.
-    /// @param uAsset The underlying asset key the credit token is tied to.
-    /// @param credit The deployed GenesisCredit address.
-    event CreditDeployed(address indexed uAsset, address indexed credit);
 
     /// @notice Deploys a new GenesisCredit for `uAsset` via CREATE3.
     /// @dev Deterministic CREATE3 per the interface-level salt derivation, so the deployed address
@@ -49,7 +47,7 @@ interface IGenesisCreditRegistry {
 
     /// @notice Predicts the deterministic CREATE3 address of the GenesisCredit for `uAsset`.
     /// @dev Pure function of `(registry, uAsset)`; stable across calls and chains where the
-    ///      registry address coincides.
+    ///      registry and uAsset addresses coincide.
     /// @param uAsset Underlying asset key.
     /// @return credit The address where the credit token would be deployed, or already is.
     function predictCredit(address uAsset) external view returns (address credit);

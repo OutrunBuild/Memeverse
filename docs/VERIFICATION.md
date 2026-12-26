@@ -27,7 +27,7 @@ Completion or pass claims (including harness-only and docs-only changes) require
 | `script/harness/check-adr.sh` | every verify (incl. no-op) | Validates Git-tracked `docs/adr/` filenames, H1, required sections, status, and symlink safety (`adr_status`, `adr_broken`). ADRs may cite code freely. `adr_required_missing` is warning-only. |
 | `script/harness/check-code-containment.sh` | every verify (incl. no-op) | Enforces one-way open-source containment over `src/` and `script/` (`code_containment_status`, `code_containment_broken`): no `docs/` paths or ADR IDs in Solidity. |
 | `script/harness/sync-agent-docs.sh --check` | verify | Verifies `.claude/rules/solidity-*.md` match nested `src/`/`script/`/`test/` `AGENTS.md`. |
-| `script/harness/check-agent-role-sync.sh` | verify | Verifies identical role bodies (`## Role` onward) across `.claude/agents/`, `.codex/agents/`, and `.zcode/agents/`. |
+| `script/harness/check-agent-role-sync.sh` | verify | Verifies identical role bodies (`## Role` onward) across `.claude/agents/`, `.codex/agents/`, `.zcode/agents/`, and `.agents/agents/`. |
 | `script/harness/check-repo-hygiene.sh` | verify | Enforces English-only Solidity, no audit/superpowers refs, no `.sol:<line>` doc citations, upgradeable-`src/` test inheritance rules, and `.harness/runtime/*.md` registration (`repo-hygiene`). |
 | `script/harness/test-forge-lint-baseline.sh` | verify | Fixture-tests `forge-lint-baseline.sh` (`rehash --write` for shifted accepted findings; `regen --accept-new` for full re-snapshot). |
 | `slither` | `full`, `ci` | Runs when `change_class=prod-semantic`, `surface_sensitivity=sensitive`, and changed production Solidity includes `src/**/*.sol`. |

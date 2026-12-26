@@ -2572,8 +2572,8 @@ if [ "$hard_blocked" -eq 0 ] && [ -f "$repo_root/script/harness/sync-agent-docs.
     fi
 fi
 
-# Verify the three agent trees carry identical role bodies (same-role
-# replication rule across .claude/.codex/.zcode trees).
+# Verify the four agent trees carry identical role bodies (same-role
+# replication rule across .claude/.codex/.zcode/.agents trees).
 if [ "$hard_blocked" -eq 0 ] && [ -f "$repo_root/script/harness/check-agent-role-sync.sh" ]; then
     role_sync_output="$(mktemp "$repo_root/.harness/tmp/agent-role-sync.XXXXXX")"
     register_cleanup "$role_sync_output"
@@ -2584,7 +2584,7 @@ if [ "$hard_blocked" -eq 0 ] && [ -f "$repo_root/script/harness/check-agent-role
     if [ "$role_sync_exit" -ne 0 ]; then
         cat "$role_sync_output" >&2
         verification_failed=1
-        append_finding blocking_findings_json "verifier" "agent role bodies drifted across .claude/.codex/.zcode trees (run bash script/harness/check-agent-role-sync.sh)" "agent-role-sync" "error"
+        append_finding blocking_findings_json "verifier" "agent role bodies drifted across .claude/.codex/.zcode/.agents trees (run bash script/harness/check-agent-role-sync.sh)" "agent-role-sync" "error"
     fi
 fi
 

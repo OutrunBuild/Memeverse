@@ -13,39 +13,31 @@ import {NeverRenounceable} from "../common/access/NeverRenounceable.sol";
  * @notice Owner-gated registry that deploys GenesisCredit tokens via CREATE3 and records the
  *         on-chain uAsset -> credit lookup table.
  * @dev Each credit token is keyed by its `uAsset`: the CREATE3 salt is `keccak256(abi.encode(uAsset))`
- *      and the registry delegates to solmate's `CREATE3` library (deployer = `address(this)`), so the CREATE3 namespace is the
- *      registry's own address. Each credit address is therefore
- *      `CREATE3.getDeployed(registry, keccak256(uAsset))` and is fully determined by the registry
- *      address plus `uAsset`. Because GenesisCredit is a plain (non-initializable) OFT, the full
- *      contract bytecode is deployed in one CREATE3 call and its constructor runs in-line; no
- *      separate implementation provisioning or initialize step is needed.
+ *      and the registry delegates to solmate's `CREATE3` library (deployer = `address(this)`), so
+ *      the CREATE3 namespace is the registry's own address. Each credit address is therefore
+ *      `CREATE3.getDeployed(keccak256(abi.encode(uAsset)))` and is fully determined by
+ *      the registry address plus `uAsset` independent of constructor arguments such as `lzEndpoint`.
+ *      Because GenesisCredit is a plain (non-initializable) OFT, the full contract bytecode is
+ *      deployed in one CREATE3 call and its constructor runs in-line; no separate implementation
+ *      provisioning or initialize step is needed.
  *
- *      Ownership: this registry is OZ `Ownable` (non-upgradeable) and gates `deployCredit` behind
- *      `onlyOwner`. There is no separate deployer contract to own, so no ownership transfer is
- *      required before first deployment.
+ *      Ownership: this registry is OZ `Ownable` (non-upgradeable, never-renounceable) and gates
+ *      `deployCredit` behind `onlyOwner`.
  */
 contract GenesisCreditRegistry is IGenesisCreditRegistry, NeverRenounceable {
     /// @notice LayerZero endpoint address baked into every deployed credit token.
     address public immutable lzEndpoint;
 
-    /// @notice LayerZero home-chain eid baked into every deployed credit token.
-    uint32 public immutable homeChainEid;
-
     /// @notice Registry of already-deployed credit tokens keyed by uAsset; address(0) means not deployed.
     mapping(address => address) private registry;
 
-    /// @notice Construct the registry, baking the LayerZero endpoint, home-chain eid, and owner
-    ///         into immutable state that every deployed credit token inherits.
+    /// @notice Constructs the registry: `lzEndpoint_` is baked into immutable state while `owner_`
+    ///         becomes the initial Ownable owner (transferable; renunciation disabled).
     /// @param lzEndpoint_ LayerZero endpoint address forwarded to every credit constructor.
-    /// @param homeChainEid_ LayerZero endpoint id of the home chain where claims are allowed.
-    /// @param owner_ Initial owner of this registry (gates deployCredit).
-    constructor(address lzEndpoint_, uint32 homeChainEid_, address owner_) NeverRenounceable(owner_) {
+    /// @param owner_ Initial owner of this registry (gates `deployCredit`).
+    constructor(address lzEndpoint_, address owner_) NeverRenounceable(owner_) {
         require(lzEndpoint_ != address(0), ZeroAddress());
-        // Zero eid would bake a permanently reverting claim gate (endpoint.eid() != 0 on every
-        // real chain) into every credit this registry deploys; fail fast at construction.
-        require(homeChainEid_ != 0, ZeroHomeChainEid());
         lzEndpoint = lzEndpoint_;
-        homeChainEid = homeChainEid_;
     }
 
     /// @inheritdoc IGenesisCreditRegistry
@@ -66,11 +58,10 @@ contract GenesisCreditRegistry is IGenesisCreditRegistry, NeverRenounceable {
         if (uAssetDecimals != 18) revert InvalidUAssetDecimals(uAssetDecimals, 18);
 
         // Salt is a pure function of uAsset -> CREATE3 address is deterministic and stable.
-        bytes32 salt = keccak256(abi.encode(uAsset));
+        bytes32 salt = _creditSalt(uAsset);
         // Constructor args appended to the creation code run in-line at CREATE3 deployment.
-        bytes memory code = abi.encodePacked(
-            type(GenesisCredit).creationCode, abi.encode(name, symbol, lzEndpoint, delegate, homeChainEid)
-        );
+        bytes memory code =
+            abi.encodePacked(type(GenesisCredit).creationCode, abi.encode(name, symbol, lzEndpoint, delegate));
         // Reentrancy is benign: deployCredit is onlyOwner, CREATE3.deploy transfers no value, and
         // registry[uAsset]==0 is enforced before deploy. A reentrant deploy with the same uAsset
         // also reverts: the same salt re-CREATE2s an existing address, so CREATE3.deploy fails.
@@ -87,11 +78,16 @@ contract GenesisCreditRegistry is IGenesisCreditRegistry, NeverRenounceable {
     /// @inheritdoc IGenesisCreditRegistry
     function predictCredit(address uAsset) public view override returns (address credit) {
         // CREATE3.getDeployed namespaces by deployer (this registry) and the uAsset-derived salt.
-        return CREATE3.getDeployed(keccak256(abi.encode(uAsset)));
+        return CREATE3.getDeployed(_creditSalt(uAsset));
     }
 
     /// @inheritdoc IGenesisCreditRegistry
     function creditOf(address uAsset) external view override returns (address credit) {
         return registry[uAsset];
+    }
+
+    /// @dev CREATE3 salt derived solely from `uAsset` so credit addresses stay deterministic.
+    function _creditSalt(address uAsset) internal pure returns (bytes32) {
+        return keccak256(abi.encode(uAsset));
     }
 }

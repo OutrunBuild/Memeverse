@@ -454,6 +454,7 @@
       "^CLAUDE\\.md$",
       "^\\.agents/hooks\\.json$",
       "^\\.agents/hooks/.*$",
+      "^\\.agents/agents/.*$",
       "^README\\.md$",
       "^\\.claude/agents/.*$",
       "^\\.claude/rules/.*$",
@@ -1094,6 +1095,20 @@
           "paths": [
             "src/credit/GenesisCreditRegistry.sol",
             "src/credit/interfaces/IGenesisCreditRegistry.sol",
+            "src/common/access/NeverRenounceable.sol"
+          ]
+        },
+        {
+          "change_tests": [
+            "test/credit/GenesisCreditDistributor.t.sol"
+          ],
+          "evidence_tests": [
+            "test/credit/GenesisCreditDistributor.t.sol"
+          ],
+          "id": "credit-distributor",
+          "paths": [
+            "src/credit/GenesisCreditDistributor.sol",
+            "src/credit/interfaces/IGenesisCreditDistributor.sol",
             "src/common/access/NeverRenounceable.sol"
           ]
         },

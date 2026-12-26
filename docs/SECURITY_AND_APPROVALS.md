@@ -68,16 +68,15 @@
 
 ### 4.3 GenesisCredit 安全边界
 
-GenesisCredit 是 per-uAsset ERC20+OFT 凭证（`leveragedGenesisWithCredit` 用它抵扣杠杆利息），其权限模型与跨链拓扑是安全敏感面，任何改动触及以下任一项都必须先经人工确认（§3 规则同样适用）。以下均为已批准产品规则，规则本体见各 canonical home，此处只记录审阅判定边界：
+GenesisCredit 是 per-uAsset ERC20+OFT 凭证（`leveragedGenesisWithCredit` 用它抵扣杠杆利息），其权限模型、双层铸币上限与多链 Mint-on-claim 拓扑是安全敏感面，任何改动触及以下任一项都必须先经人工确认（§3 规则同样适用）。以下均为已批准产品规则，规则本体见各 canonical home，此处只记录审阅判定边界：
 
-- **permissionless merkle claim（mint 权限）**：`claim(...)` 无白名单、无 caller 限制，安全依赖 merkle root 的正确性而非 caller 准入；把 claim 改为白名单 / 受限 caller 属于产品规则变化。见 [docs/operations.md §3.12](operations.md)。
-- **无本地供应封顶（owner 信任假设）**：可铸总量由 owner 经 `setMerkleRoot` 写入的叶分配之和决定；协议资金敞口仍由 `debtCap` + aggregate `MAX_SUPPORTED_TOTAL_GENESIS_FUNDS` 封顶。重新引入本地供应 cap、添加链下供应监控、或限制单叶分配上限属于产品规则变化。残余风险：GenesisCredit 在二级市场或外部集成中的供应无上界。
+- **代币层受限铸币（单调 `mintCap` + 单一入口）**：`GenesisCredit.mint(to, amount)` 仅允许在 `minted[msg.sender] + amount <= mintCap[msg.sender]` 内铸造（`setMintCap` 为 owner-only，不限制 `minter` 必须为合约地址，团队临时直铸复用同一入口，不设无上限 `ownerMint`）；LayerZero OFT `_credit` 跨链不占用 `mintCap`。移除 `mintCap` 硬顶、允许 `burn` 回补 `minted` 或新增无上限增发口属于产品规则变化。见 [docs/spec/invariants.md INV-33](spec/invariants.md)。
+- **多链自选分发与职责解耦（`GenesisCreditDistributor`）**：已移除单 home 链 `homeChainEid` 门控；多链 Mint-on-claim 由每链不可升级单例 `GenesisCreditDistributor` 承载双原语——`MerkleCampaign`（通道 A，创建锁定不可变 `credit` 与 `requireSigner`；`requireSigner == true` 强制 `signer != address(0)` + EIP-712 绑定 `credit` 防跨链双花与错币种铸造）与 `VoucherPool`（通道 B，不可变 `credit` + 非零 `signer` + `maxClaimAmount > 0` + `usedVoucher[poolId][voucherId]` 防重）。将 `requireSigner` 或 `credit` 改为可变、或移除 EIP-712 `credit` 绑定属于安全边界变化。
 - **burn 路径（标准自烧）**：`burn(uint256)` 是持币人标准 ERC20 自烧路径，`finalizeLeveragedGenesis` 烧毁托管余额走同一路径；引入 burner 白名单或改 owner-only 属于产品规则变化。见 [docs/spec/polend/genesis.md §4.1](spec/polend/genesis.md)。
-- **merkle root 单点写入 home 链防跨链重复领**：root 只在 home 链由实例 owner 写入，非 home 链 `claim` 直接 revert；改为多链写入或允许目标链 claim 必须先经人工确认。`homeChainEid` 部署参数护栏（immutable、误配不可修正）见 [docs/operations.md §3.12](operations.md)。
-- **owner-only 入口**：`GenesisCreditRegistry.deployCredit` 与 `GenesisCredit.setMerkleRoot` 均为 owner-only（`creditOf` 为公开 view）；放开到 permissionless 属于权限边界变化。见 [docs/operations.md §3.12](operations.md)。
-- **地址确定性边界**：CREATE3 保证本链 per-uAsset 确定性地址；跨链同址是部署前提、非合约保证，`setPeer` 须逐链按实际地址核验。见 [docs/ARCHITECTURE.md §1.7](ARCHITECTURE.md)。
+- **全链多签一致性与 owner-only 入口**：`GenesisCreditRegistry.deployCredit`、`GenesisCredit.setMintCap` 与 `GenesisCreditDistributor` 全部配置/暂停入口均为 owner-only（无独立 `pauser` 角色）；移除 `homeChainEid` 后每条链均具备本地铸币配置面，所有目标链的 `GenesisCredit` `delegate`/`owner` 必须统一配置同级多签。见 [docs/operations.md §3.12](operations.md)。
+- **地址确定性边界**：CREATE3 保证本链 per-uAsset 确定性地址；跨链同址仅在 `(OutrunDeployer, deployCaller, DEPLOYMENT_NONCE)` 三元组与外部 `uAsset` 地址均一致时成立，非合约保证，`setPeer` 与后端 `verifyingContract`/`credit` 配置须逐链按实际地址核验。见 [docs/ARCHITECTURE.md §1.7](ARCHITECTURE.md)。
 - **credit / uAsset decimals 一致性**：Launcher 在 `MemeverseLauncherUpgradeable.sol::setFundMetaData` 处（所有 `uAsset` 的必经配置入口）强制 `uAsset.decimals() == 18`（`InvalidUAssetDecimals`），`GenesisCreditRegistry`（`InvalidUAssetDecimals`）与 `POLendUpgradeable`（`CreditDecimalsMismatch`）保留 18-decimal 校验作为纵深防御；放宽 18-decimal `uAsset` 不变量或将 GenesisCredit 改为可变 decimals 属于产品规则变化。见 [docs/spec/verse/config-matrix.md §2](spec/verse/config-matrix.md) 与 [docs/spec/polend/genesis.md §4.1](spec/polend/genesis.md)。
-- **pause 应急开关（owner 全量冻结）**：`pause` / `unpause` 是 owner-only 全挡开关（OZ `ERC20Pausable`，每链独立）；放开为 permissionless、引入独立 pauser 角色、或缩小全挡范围属于权限边界变化。约束见 [docs/spec/invariants.md INV-27](spec/invariants.md) 与 [docs/operations.md §3.12](operations.md)。
+- **两级暂停隔离（代币全挡 vs 分发器仅挡领券）**：`GenesisCredit.pause()` / `unpause()` 沿用 owner-only 全挡开关（OZ `ERC20Pausable`，每链独立，不阻断 `setMintCap`）；`GenesisCreditDistributor` 的全局 `pause()` 与单活动/单池 `paused` 仅阻断 `claimMerkle`/`claimVoucher` 领券（不阻断管理员修复操作与已流通 `GenesisCredit` 的转账/POLend/OFT 路径）。放开权限、引入独立 pauser 角色或破坏两级隔离属于权限边界变化。约束见 [docs/spec/invariants.md INV-27](spec/invariants.md)、[INV-33](spec/invariants.md) 与 [docs/operations.md §3.12](operations.md)。
 
 ### 4.4 普通 Swap 动态费与 v4 费用边界
 

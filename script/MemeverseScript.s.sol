@@ -28,6 +28,7 @@ import {MemeverseLiquidityImpl} from "../src/verse/MemeverseLiquidityImpl.sol";
 import {POLendUpgradeable} from "../src/polend/POLendUpgradeable.sol";
 import {POLSplitterUpgradeable} from "../src/polend/POLSplitterUpgradeable.sol";
 import {GenesisCreditRegistry} from "../src/credit/GenesisCreditRegistry.sol";
+import {GenesisCreditDistributor} from "../src/credit/GenesisCreditDistributor.sol";
 import {OmnichainMemecoinStakerUpgradeable} from "../src/interoperation/OmnichainMemecoinStakerUpgradeable.sol";
 import {LzEndpointRegistry} from "../src/common/omnichain/LzEndpointRegistry.sol";
 import {ILzEndpointRegistry} from "../src/common/omnichain/interfaces/ILzEndpointRegistry.sol";
@@ -78,6 +79,7 @@ contract MemeverseScript is BaseScript {
     string internal constant SALT_POLSPLITTER_IMPLEMENTATION = "POLSplitterImplementation";
     // Salt value frozen pre-rename ("GenesisCreditFactory") so the CREATE3 registry address stays at 0x32b847cBB95aB9337aF0a99290f04f7ffc3d2005.
     string internal constant SALT_GENESIS_CREDIT_REGISTRY = "GenesisCreditFactory";
+    string internal constant SALT_GENESIS_CREDIT_DISTRIBUTOR = "GenesisCreditDistributor";
     string internal constant SALT_MEMEVERSE_UNISWAP_HOOK_LENS = "MemeverseUniswapHookLens";
     string internal constant SALT_MEMEVERSE_SWAP_ROUTER = "MemeverseSwapRouter";
     string internal constant SALT_MEMEVERSE_YT_FLASH_SWAP_ROUTER = "MemeverseYTFlashSwapRouter";
@@ -170,10 +172,9 @@ contract MemeverseScript is BaseScript {
         // Batches in dependency order (optimizer tier per forge invocation, see script/deploy.sh):
         //   predict   — log every CREATE3 predicted address (run once per generation, any tier,
         //               no broadcast needed); operator or deploy-all.sh writes them into .env
-        //   core      — tier 100000: GenesisCreditRegistry (every chain — the per-chain credit path
-        //               reads creditOf from the local registry; CREATE3 keeps the address identical
-        //               across chains; homeChainEid from the GENESIS_CREDIT_HOME_EID env guard keeps
-        //               claim-gating home-only on remotes) + POLend (impl+proxy)
+        //   core      — tier 100000: GenesisCreditRegistry + GenesisCreditDistributor (every chain —
+        //               the per-chain credit path reads creditOf from the local registry and mints
+        //               on demand via the local distributor) + POLend (impl+proxy)
         //   launcher  — tier 25000: Launcher impl+proxy + 4 siblings + fundMetaData(UETH/UUSD)
         //   splitter  — tier 15000: POLSplitter impl+proxy
         //   governor  — tier 500: Governor implementation template (exceeds EIP-170 at 5000+)
@@ -211,14 +212,16 @@ contract MemeverseScript is BaseScript {
             _getDeployedMemeverseOmnichainInteroperation(nonce);
             _getDeployedOmnichainMemecoinStaker(nonce);
             _getDeployedMemeverseLauncher(nonce);
+            _getDeployedGenesisCreditRegistry(nonce);
+            _getDeployedGenesisCreditDistributor(nonce);
             _getDeployedPOLend(nonce);
             _getDeployedPOLSplitter(nonce);
             _getDeployedSwapStack(nonce);
         } else if (batch == keccak256(bytes("core"))) {
-            // Every chain, not center-only: the per-chain credit path needs this chain's own
-            // registry (creditOf lookup for credits deployed at the identical CREATE3 address);
-            // homeChainEid keeps remote claim-gating home-only.
+            // Every chain, not center-only: each chain hosts its own credit registry and
+            // multi-credit distributor before POLend binds the registry pointer.
             _deployGenesisCreditRegistry(nonce);
+            _deployGenesisCreditDistributor(nonce);
             _deployPOLend(nonce);
         } else if (batch == keccak256(bytes("launcher"))) {
             _deployMemeverseLauncher(nonce);
@@ -426,6 +429,14 @@ contract MemeverseScript is BaseScript {
 
     function _getDeployedOmnichainMemecoinStaker(uint256 nonce) internal view {
         _getDeployed(SALT_OMNICHAIN_MEMECOIN_STAKER, _memeverseLauncherDeployCaller(), nonce);
+    }
+
+    function _getDeployedGenesisCreditRegistry(uint256 nonce) internal view {
+        _getDeployed(SALT_GENESIS_CREDIT_REGISTRY, _memeverseLauncherDeployCaller(), nonce);
+    }
+
+    function _getDeployedGenesisCreditDistributor(uint256 nonce) internal view {
+        _getDeployed(SALT_GENESIS_CREDIT_DISTRIBUTOR, _memeverseLauncherDeployCaller(), nonce);
     }
 
     function _getDeployedPOLend(uint256 nonce) internal view {
@@ -830,59 +841,40 @@ contract MemeverseScript is BaseScript {
         console.log("POLSplitterUpgradeable deployed on %s", polSplitterAddr);
     }
 
-    /// @notice Deploys GenesisCreditRegistry with the canonical home-chain eid baked in as an immutable.
-    /// @dev Home-chain guardrail. `homeChainEid` is immutable on the registry and on every credit it deploys
-    ///      (injected into the credit init_code), and is the parameter source for `GenesisCredit.claim`'s
-    ///      home-chain gate (`endpoint.eid() == homeChainEid`). A remote-chain registry that baked in the
-    ///      remote eid would open merkle minting on the remote.
-    ///
-    ///      The script CANNOT auto-detect that mistake: a remote operator who sets `GENESIS_CREDIT_HOME_EID` to
-    ///      the remote eid makes `homeChainEid == localEid` hold on the remote, indistinguishable from a
-    ///      legitimate home-chain deploy. So the guardrail is procedural, in three parts:
-    ///        1. Single source — `homeChainEid` is read from the `GENESIS_CREDIT_HOME_EID` env var and is NEVER
-    ///           derived from the local endpoint. Every chain (home and remote) passes the same canonical
-    ///           value, eliminating the "copy the local eid" footgun. The raw uint256 is bound-checked
-    ///           before truncating to uint32, because the on-chain re-check below cannot catch truncation
-    ///           (it compares the truncated value against the immutable baked from that same value).
-    ///        2. On-chain re-check — after deploy the baked value is re-read and asserted equal to the
-    ///           env var. This catches constructor-arg packing/order mistakes (abi.encode misuse), NOT
-    ///           the semantic mistake of a wrong env value.
-    ///        3. Log — `homeChainEid` and the local eid are both logged so the operator can eyeball the
-    ///           relationship (home: equal; remote: not equal). The local-eid
-    ///           read is best-effort: an unavailable endpoint in a no-fork simulate must not block the
-    ///           deploy broadcast, so failure degrades to an `<unavailable>` log line.
+    /// @notice Deploys GenesisCreditRegistry with the local LayerZero endpoint and owner baked in.
+    /// @dev Deploys via OutrunDeployer CREATE3; each per-uAsset GenesisCredit is later deployed on
+    ///      demand by `GenesisCreditRegistry.deployCredit` with no home-chain restriction.
     function _deployGenesisCreditRegistry(uint256 nonce) internal {
         address localEndpoint = endpoints[uint32(block.chainid)];
         require(localEndpoint != address(0), "ZERO_LOCAL_ENDPOINT");
         require(OUTRUN_DEPLOYER != address(0), "ZERO_OUTRUN_DEPLOYER");
-
-        // Single source of truth: canonical home eid from env, never derived from the local endpoint.
-        uint256 envEid = vm.envUint("GENESIS_CREDIT_HOME_EID");
-        require(envEid != 0, "ZERO_HOME_CHAIN_EID");
-        require(envEid <= type(uint32).max, "HOME_CHAIN_EID_OVERFLOW");
-        uint32 homeChainEid = uint32(envEid);
+        require(owner != address(0), "ZERO_OWNER");
 
         bytes32 salt = _saltFrom(SALT_GENESIS_CREDIT_REGISTRY, nonce);
-        bytes memory code =
-            abi.encodePacked(type(GenesisCreditRegistry).creationCode, abi.encode(localEndpoint, homeChainEid, owner));
+        bytes memory code = abi.encodePacked(type(GenesisCreditRegistry).creationCode, abi.encode(localEndpoint, owner));
         address deployed = _deployOnce(salt, code);
 
-        // On-chain re-check: the registry actually received the canonical home eid. Guards against
-        // constructor-arg packing/order mistakes only; the semantic check is an operator step.
-        require(_readUint32(deployed, "homeChainEid()") == homeChainEid, "HOME_CHAIN_EID_MISMATCH");
+        require(_readAddress(deployed, "lzEndpoint()") == localEndpoint, "CREDIT_REGISTRY_ENDPOINT_MISMATCH");
+        require(_readAddress(deployed, "owner()") == owner, "CREDIT_REGISTRY_OWNER_MISMATCH");
 
         console.log("GenesisCreditRegistry deployed on %s", deployed);
-        console.log("homeChainEid=%s", uint256(homeChainEid));
-        // Best-effort local-eid log for operator eyeball (home: homeChainEid==localEid; remote: !=).
-        // Wrapped so an unavailable endpoint in a no-fork simulate cannot block the deploy broadcast.
-        (bool ok, bytes memory eidData) = localEndpoint.staticcall(abi.encodeWithSignature("eid()"));
-        if (ok && eidData.length >= 32) {
-            console.log("localEid=%s", uint256(uint32(uint256(bytes32(eidData)))));
-        } else {
-            console.log("localEid=<unavailable; run against a forked RPC to read endpoint eid>");
-        }
-
         CREDIT_FACTORY = deployed;
+    }
+
+    /// @notice Deploys the per-chain multi-credit GenesisCreditDistributor via OutrunDeployer CREATE3.
+    /// @dev Plain constructor-deployed contract with no deploy-time wiring to GenesisCreditRegistry or
+    ///      POLend; campaigns/pools and `GenesisCredit.setMintCap` are configured post-deploy.
+    function _deployGenesisCreditDistributor(uint256 nonce) internal {
+        require(OUTRUN_DEPLOYER != address(0), "ZERO_OUTRUN_DEPLOYER");
+        require(owner != address(0), "ZERO_OWNER");
+
+        bytes32 salt = _saltFrom(SALT_GENESIS_CREDIT_DISTRIBUTOR, nonce);
+        bytes memory code = abi.encodePacked(type(GenesisCreditDistributor).creationCode, abi.encode(owner));
+        address deployed = _deployOnce(salt, code);
+
+        require(_readAddress(deployed, "owner()") == owner, "CREDIT_DISTRIBUTOR_OWNER_MISMATCH");
+
+        console.log("GenesisCreditDistributor deployed on %s", deployed);
     }
 
     /// @dev Per-chain PoolManager resolution: the chain-specific key (POOL_MANAGER_BSC_TESTNET /
@@ -978,7 +970,7 @@ contract MemeverseScript is BaseScript {
         }
     }
 
-    /// @dev Staticcall peer of `_readAddress`, for uint32 return values (e.g. `homeChainEid()`, endpoint `eid()`).
+    /// @dev Staticcall peer of `_readAddress`, for uint32 return values (e.g. endpoint `eid()`).
     function _readUint32(address target, string memory signature) internal view returns (uint32 value) {
         (bool success, bytes memory data) = target.staticcall(abi.encodeWithSignature(signature));
         require(success && data.length >= 32, "STATICCALL_UINT32_FAILED");

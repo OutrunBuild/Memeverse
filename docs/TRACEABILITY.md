@@ -9,7 +9,9 @@
   - Claude agents: `.claude/agents/*`
   - Codex agents: `.codex/agents/*`
   - ZCode agents: `.zcode/agents/*` (workspace-scoped, Git-tracked)
+  - Antigravity agents: `.agents/agents/*` (workspace-scoped, Git-tracked)
 - ZCode hooks: `~/.zcode/cli/config.json` (user-scope, machine-local, not Git-tracked)
+- Antigravity hooks: `.agents/hooks.json` + `.agents/hooks/*` (workspace-scoped, Git-tracked)
 - Enforcement entrypoint: `script/harness/gate.sh`
 - CI gate entrypoint: `script/harness/ci-gate-entrypoint.sh`
 - Spec anchor checker & baseline: `script/harness/check-spec-anchors.sh`, `script/harness/spec-anchors-baseline.json`

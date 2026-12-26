@@ -225,10 +225,10 @@ meetMinTotalFund           = (totalRealFunds >= minTotalFund)
 
 ### 5.2 下游跨仓联动清单（分仓后续推进）
 
-- **`OutrunBackend`（索引与 API 口径）**：
-  - 同步更新 `IPOLend`（含 `getTotalRealLeveragedInterest`、`creditDebtCapRatio` 与扩展后的 9 字段 `LeveragedDebtInfo` ABI）与 `IMemeverseLauncher`（含 `getGenesisLaunchProgress` ABI）；
-  - 创世进度指标切换为 `(totalNormalFunds + totalRealLeveragedInterest) / minTotalFund`（`Genesis` 期以 `getGenesisLaunchProgress` 为链上权威口径，已退出 `Genesis` 的 Verse 状态以 `stage` 终态为准）；
-  - 索引事件 `LeveragedGenesis` 与 `LeveragedGenesisWithCredit` 分别统计真实杠杆利息与 Credit 利息，在 Verse 列表中独立暴露 `totalRealFunds`、`totalCreditInterest`、`remainingAdditionalCreditInterest` 与 `meetMinTotalFund`，避免将纯 Credit 刷量盘排入热门或即将成盘推荐流。
+- **`OutrunBackend`（索引与进度口径，最小改动面）**：
+  - `OutrunDapp` 子图 `Verse` 新增 `totalCreditInterest`（`handleLeveragedGenesisWithCredit` 单独累加）；`OutrunBackend` 同步 GraphQL 读取与 readiness probe 字段，不涉及合约 ABI 文件或直接调用 POLend / Launcher 新接口；
+  - `verse_metrics` 仅新增 `credit_interest numeric(78,0) NOT NULL DEFAULT 0`（新迁移 `019_credit_interest.sql`）；创世进度切换为 `(genesis_raised + leverage_interest - credit_interest) / minTotalFund`，同步 `metrics/derive.ts`、`structure/thresholds.ts` 与写入、回填、对账链路；`price` lane、`verse_totals` 结构、`size_uasset` / `omni_raised` 公式保持不变；
+  - 不新增 `totalRealFunds`、`meetMinTotalFund`、`remainingAdditionalCreditInterest` 或 `verse_totals.credit_interest` 持久化列：`totalRealFunds` 与 `meetMinTotalFund` 由下游 Dapp 从 `credit_interest` 与阈值派生，`remainingAdditionalCreditInterest` 由下游 Dapp 实时读 POLend `getLeveragedDebtInfo`；纯 Credit 行进度恒为 0，不会进入接近成盘推荐流。
 - **`OutrunDapp`（前端展示与交互提示）**：
   - 同步新 ABI，创世主进度条切换为单一**真实资金成盘进度**（`totalRealFunds / minTotalFund`，明细拆解展示「普通创世本金 + 真实杠杆利息」），将 `GenesisCredit` 单独标注为「杠杆加速额度（不计入成盘门槛）」；
   - 杠杆创世输入面板读取 `getLeveragedDebtInfo(verseId)`：真付 `uAsset` 路径展示 `remainingAdditionalInterest`，Credit 路径展示 `remainingAdditionalCreditInterest`（及 `creditDebtCap` 占比上限）；

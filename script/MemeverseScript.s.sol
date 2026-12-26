@@ -152,6 +152,7 @@ contract MemeverseScript is BaseScript {
 
     uint256 internal POLEND_INTEREST_RATE;
     uint256 internal POLEND_LEVERAGED_DEBT_FACTOR;
+    uint256 internal POLEND_CREDIT_DEBT_CAP_RATIO;
     address internal POLEND_TREASURY;
     address internal PROTOCOL_TREASURY;
     address internal MEMEVERSE_UNISWAP_HOOK;
@@ -281,6 +282,7 @@ contract MemeverseScript is BaseScript {
         MEMEVERSE_REGISTRATION_CENTER = vm.envAddress("MEMEVERSE_REGISTRATION_CENTER");
         POLEND_INTEREST_RATE = vm.envUint("POLEND_INTEREST_RATE");
         POLEND_LEVERAGED_DEBT_FACTOR = vm.envUint("POLEND_LEVERAGED_DEBT_FACTOR");
+        POLEND_CREDIT_DEBT_CAP_RATIO = vm.envUint("POLEND_CREDIT_DEBT_CAP_RATIO");
         POLEND_TREASURY = vm.envAddress("POLEND_TREASURY");
         PROTOCOL_TREASURY = vm.envAddress("PROTOCOL_TREASURY");
         _loadReadinessEnv();
@@ -792,13 +794,21 @@ contract MemeverseScript is BaseScript {
         address polendAddr = _deployOnce(polendSalt, creationCode);
         require(polendAddr == predictedPolendProxy, "POLEND_PROXY_MISMATCH");
 
-        // Verify local config (owner, treasury, interest rate, leverage factor).
+        // Verify local config (owner, treasury, credit debt cap ratio).
         // Cross-contract wiring (launcher, splitter) is verified after all three are deployed.
-        require(_readAddress(polendAddr, "owner()") == initialOwner, "POLEND_OWNER_MISMATCH");
-        require(_readAddress(polendAddr, "treasury()") == POLEND_TREASURY, "POLEND_TREASURY_MISMATCH");
+        _verifyPOLendDeploymentConfig(polendAddr, initialOwner);
 
         POLEND = polendAddr;
         console.log("POLendUpgradeable deployed on %s", polendAddr);
+    }
+
+    function _verifyPOLendDeploymentConfig(address polendAddr, address initialOwner) internal view {
+        require(_readAddress(polendAddr, "owner()") == initialOwner, "POLEND_OWNER_MISMATCH");
+        require(_readAddress(polendAddr, "treasury()") == POLEND_TREASURY, "POLEND_TREASURY_MISMATCH");
+        require(
+            POLendUpgradeable(polendAddr).creditDebtCapRatio() == POLEND_CREDIT_DEBT_CAP_RATIO,
+            "POLEND_CREDIT_DEBT_CAP_RATIO_MISMATCH"
+        );
     }
 
     function _deployPOLSplitter(uint256 nonce) internal {
@@ -1076,6 +1086,7 @@ contract MemeverseScript is BaseScript {
         require(
             POLEND_LEVERAGED_DEBT_FACTOR <= uint256(type(uint128).max) * 1e18, "POLEND_LEVERAGED_DEBT_FACTOR_OVERFLOW"
         );
+        require(POLEND_CREDIT_DEBT_CAP_RATIO <= 10000, "POLEND_CREDIT_DEBT_CAP_RATIO_OVERFLOW");
 
         // Wire the GenesisCreditRegistry into POLendUpgradeable at initialize time. Prefer the registry
         // deployed earlier in this script run (`_deployGenesisCreditRegistry` sets CREDIT_FACTORY);
@@ -1096,7 +1107,8 @@ contract MemeverseScript is BaseScript {
                 POLEND_TREASURY,
                 launcherProxy,
                 polSplitterProxy,
-                creditFactoryProxy
+                creditFactoryProxy,
+                POLEND_CREDIT_DEBT_CAP_RATIO
             )
         );
         return abi.encodePacked(type(ERC1967Proxy).creationCode, abi.encode(implementation, initializeData));

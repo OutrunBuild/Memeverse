@@ -67,9 +67,13 @@ contract MemeverseLauncherGenesisThresholdRegressionTest is Test, MemeverseLaunc
             IMemeverseLauncher.Stage.Genesis,
             false
         );
-        setGenesisFundForTest(launcherProxy, VERSE_ID, 6 ether);
+        setGenesisFundForTest(launcherProxy, VERSE_ID, 5 ether);
         polend.setTotalLeveragedInterest(VERSE_ID, 4 ether);
         polend.setTotalLeveragedDebt(VERSE_ID, 40 ether);
+
+        IMemeverseLauncher.GenesisLaunchProgress memory progress = launcher.getGenesisLaunchProgress(VERSE_ID);
+        assertEq(progress.totalRealFunds, 9 ether, "real funds sum");
+        assertFalse(progress.meetMinTotalFund, "real funds below minTotalFund");
 
         vm.warp(block.timestamp + 1 days + 1);
 

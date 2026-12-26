@@ -19,14 +19,23 @@ import {IPOLend} from "../../src/polend/interfaces/IPOLend.sol";
 
 contract MockPOLendForViews {
     uint256 internal totalLeveragedDebt_;
+    uint256 internal totalRealLeveragedInterest_;
     IPOLend.LendMarket internal market;
 
     function setTotalLeveragedDebt(uint256 amount) external {
         totalLeveragedDebt_ = amount;
     }
 
+    function setTotalRealLeveragedInterest(uint256 amount) external {
+        totalRealLeveragedInterest_ = amount;
+    }
+
     function getTotalLeveragedDebt(uint256) external view returns (uint256) {
         return totalLeveragedDebt_;
+    }
+
+    function getTotalRealLeveragedInterest(uint256) external view returns (uint256) {
+        return totalRealLeveragedInterest_;
     }
 
     function getLendMarket(uint256) external view returns (IPOLend.LendMarket memory) {
@@ -202,7 +211,7 @@ contract MemeverseLauncherViewsTest is Test, MemeverseLauncherTestHelper {
     }
 
     function _expectedLauncherSelectorSignatures() internal pure returns (string[] memory signatures) {
-        signatures = new string[](71);
+        signatures = new string[](72);
         signatures[0] = "BPS_BASE()";
         signatures[1] = "auxiliaryLiquidities(uint256)";
         signatures[2] = "bootstrapResidualClaims(uint256)";
@@ -216,65 +225,66 @@ contract MemeverseLauncherViewsTest is Test, MemeverseLauncherTestHelper {
         signatures[10] = "genesis(uint256,uint256,address)";
         signatures[11] = "getCanonicalSwapDependencies()";
         signatures[12] = "getDebtCapBaseByVerseId(uint256)";
-        signatures[13] = "getGovernorByVerseId(uint256)";
-        signatures[14] = "getLauncherContracts()";
-        signatures[15] = "getLauncherParameters()";
-        signatures[16] = "getMemeverseByMemecoin(address)";
-        signatures[17] = "getMemeverseByVerseId(uint256)";
-        signatures[18] = "getStageByMemecoin(address)";
-        signatures[19] = "getStageByVerseId(uint256)";
-        signatures[20] = "getStakingRouteByMemecoin(address)";
-        signatures[21] = "getUAssetByVerseId(uint256)";
-        signatures[22] = "getVerseIdByMemecoin(address)";
-        signatures[23] = "getYieldVaultByVerseId(uint256)";
-        signatures[24] =
+        signatures[13] = "getGenesisLaunchProgress(uint256)";
+        signatures[14] = "getGovernorByVerseId(uint256)";
+        signatures[15] = "getLauncherContracts()";
+        signatures[16] = "getLauncherParameters()";
+        signatures[17] = "getMemeverseByMemecoin(address)";
+        signatures[18] = "getMemeverseByVerseId(uint256)";
+        signatures[19] = "getStageByMemecoin(address)";
+        signatures[20] = "getStageByVerseId(uint256)";
+        signatures[21] = "getStakingRouteByMemecoin(address)";
+        signatures[22] = "getUAssetByVerseId(uint256)";
+        signatures[23] = "getVerseIdByMemecoin(address)";
+        signatures[24] = "getYieldVaultByVerseId(uint256)";
+        signatures[25] =
             "initialize(address,address,address,address,address,address,address,address,uint256,uint128,uint128,uint256,uint256)";
-        signatures[25] = "memecoinToIds(address)";
-        signatures[26] = "mintPOLToken(uint256,uint256,uint256,uint256,uint256,uint256,uint256)";
-        signatures[27] = "normalFeeStates(uint256)";
-        signatures[28] = "normalYTClaimed(uint256,address)";
-        signatures[29] = "owner()";
-        signatures[30] = "pause()";
-        signatures[31] = "paused()";
-        signatures[32] = "pendingAuxiliaryGovFeeStates(uint256)";
-        signatures[33] = "polToIds(address)";
-        signatures[34] = "polend()";
-        signatures[35] = "preorder(uint256,uint256,address)";
-        signatures[36] = "previewPreorderCapacity(uint256)";
-        signatures[37] = "proxiableUUID()";
-        signatures[38] = "redeemAndDistributeFees(uint256,address)";
-        signatures[39] = "redeemAuxiliaryLiquidity(uint256)";
-        signatures[40] = "redeemMemecoinLiquidity(uint256,uint256,bool)";
-        signatures[41] = "redeemMemecoinLiquidity(uint256,uint256,bool,uint256,uint256,uint256)";
-        signatures[42] = "refund(uint256)";
-        signatures[43] = "refundPreorder(uint256)";
-        signatures[44] = "registerMemeverse(string,string,uint256,uint128,uint128,uint32[],address,bool)";
-        signatures[45] = "remainingGenesisCapacity(uint256)";
-        signatures[46] = "removeGasDust(address)";
-        signatures[47] = "setLaunchImpl(address)";
-        signatures[48] = "setExecutorRewardRate(uint256)";
-        signatures[49] = "setExternalInfo(uint256,string,string,string[])";
-        signatures[50] = "setSettlementImpl(address)";
-        signatures[51] = "setFeePreviewReader(address)";
-        signatures[52] = "setFundMetaData(address,uint256,uint256)";
-        signatures[53] = "setGasLimits(uint128,uint128)";
-        signatures[54] = "setMemeverseProxyDeployer(address)";
-        signatures[55] = "setMemeverseRegistrar(address)";
-        signatures[56] = "setMemeverseSwapRouter(address)";
-        signatures[57] = "setMemeverseUniswapHook(address)";
-        signatures[58] = "setLiquidityImpl(address)";
-        signatures[59] = "setPreorderConfig(uint256,uint256)";
-        signatures[60] = "setYieldDispatcher(address)";
-        signatures[61] = "settleLeveragedAuxiliaryLiquidity(uint256)";
-        signatures[62] = "totalNormalClaimableYT(uint256)";
-        signatures[63] = "totalNormalFunds(uint256)";
-        signatures[64] = "transferOwnership(address)";
-        signatures[65] = "unpause()";
-        signatures[66] = "UPGRADE_INTERFACE_VERSION()";
-        signatures[67] = "upgradeToAndCall(address,bytes)";
-        signatures[68] = "userGenesisData(uint256,address)";
-        signatures[69] = "userNormalFeeClaims(uint256,address)";
-        signatures[70] = "userPreorderData(uint256,address)";
+        signatures[26] = "memecoinToIds(address)";
+        signatures[27] = "mintPOLToken(uint256,uint256,uint256,uint256,uint256,uint256,uint256)";
+        signatures[28] = "normalFeeStates(uint256)";
+        signatures[29] = "normalYTClaimed(uint256,address)";
+        signatures[30] = "owner()";
+        signatures[31] = "pause()";
+        signatures[32] = "paused()";
+        signatures[33] = "pendingAuxiliaryGovFeeStates(uint256)";
+        signatures[34] = "polToIds(address)";
+        signatures[35] = "polend()";
+        signatures[36] = "preorder(uint256,uint256,address)";
+        signatures[37] = "previewPreorderCapacity(uint256)";
+        signatures[38] = "proxiableUUID()";
+        signatures[39] = "redeemAndDistributeFees(uint256,address)";
+        signatures[40] = "redeemAuxiliaryLiquidity(uint256)";
+        signatures[41] = "redeemMemecoinLiquidity(uint256,uint256,bool)";
+        signatures[42] = "redeemMemecoinLiquidity(uint256,uint256,bool,uint256,uint256,uint256)";
+        signatures[43] = "refund(uint256)";
+        signatures[44] = "refundPreorder(uint256)";
+        signatures[45] = "registerMemeverse(string,string,uint256,uint128,uint128,uint32[],address,bool)";
+        signatures[46] = "remainingGenesisCapacity(uint256)";
+        signatures[47] = "removeGasDust(address)";
+        signatures[48] = "setLaunchImpl(address)";
+        signatures[49] = "setExecutorRewardRate(uint256)";
+        signatures[50] = "setExternalInfo(uint256,string,string,string[])";
+        signatures[51] = "setSettlementImpl(address)";
+        signatures[52] = "setFeePreviewReader(address)";
+        signatures[53] = "setFundMetaData(address,uint256,uint256)";
+        signatures[54] = "setGasLimits(uint128,uint128)";
+        signatures[55] = "setMemeverseProxyDeployer(address)";
+        signatures[56] = "setMemeverseRegistrar(address)";
+        signatures[57] = "setMemeverseSwapRouter(address)";
+        signatures[58] = "setMemeverseUniswapHook(address)";
+        signatures[59] = "setLiquidityImpl(address)";
+        signatures[60] = "setPreorderConfig(uint256,uint256)";
+        signatures[61] = "setYieldDispatcher(address)";
+        signatures[62] = "settleLeveragedAuxiliaryLiquidity(uint256)";
+        signatures[63] = "totalNormalClaimableYT(uint256)";
+        signatures[64] = "totalNormalFunds(uint256)";
+        signatures[65] = "transferOwnership(address)";
+        signatures[66] = "unpause()";
+        signatures[67] = "UPGRADE_INTERFACE_VERSION()";
+        signatures[68] = "upgradeToAndCall(address,bytes)";
+        signatures[69] = "userGenesisData(uint256,address)";
+        signatures[70] = "userNormalFeeClaims(uint256,address)";
+        signatures[71] = "userPreorderData(uint256,address)";
     }
 
     function _expectSelectorMissing(string memory signature) internal view {
@@ -285,9 +295,9 @@ contract MemeverseLauncherViewsTest is Test, MemeverseLauncherTestHelper {
 
     function testExpectedSelectorBaselineIncludesRuntimeSurface() external {
         string[] memory signatures = _expectedLauncherSelectorSignatures();
-        assertEq(signatures.length, 71, "expected selector count");
+        assertEq(signatures.length, 72, "expected selector count");
         assertEq(signatures[0], "BPS_BASE()", "first selector");
-        assertEq(signatures[70], "userPreorderData(uint256,address)", "last selector");
+        assertEq(signatures[71], "userPreorderData(uint256,address)", "last selector");
 
         // Verify every expected selector actually exists on the proxy.
         // Pad calldata with 512 zero-bytes so the abi decoder does not revert
@@ -873,5 +883,91 @@ contract MemeverseLauncherViewsTest is Test, MemeverseLauncherTestHelper {
         assertEq(stored.memecoin, MEMECOIN);
         assertEq(stored.governor, GOVERNOR);
         assertEq(uint256(launcher.getStageByMemecoin(MEMECOIN)), uint256(IMemeverseLauncher.Stage.Unlocked));
+    }
+
+    function testGetGenesisLaunchProgress_RevertsWhenVerseIdInvalid() external {
+        vm.expectRevert(IMemeverseLauncher.InvalidVerseId.selector);
+        launcher.getGenesisLaunchProgress(0);
+
+        vm.expectRevert(IMemeverseLauncher.InvalidVerseId.selector);
+        launcher.getGenesisLaunchProgress(999);
+    }
+
+    function testGetGenesisLaunchProgress_ComputesMixedRealFundsInGenesis() external {
+        _setVerse(1, _baseVerse(IMemeverseLauncher.Stage.Genesis));
+        setGenesisFundForTest(launcherProxy, 1, 6 ether);
+        setFundMetaDataForTest(launcherProxy, address(uAssetToken), 10 ether, 1);
+        polend.setTotalRealLeveragedInterest(3 ether);
+        polend.setTotalLeveragedDebt(30 ether);
+
+        IMemeverseLauncher.GenesisLaunchProgress memory below = launcher.getGenesisLaunchProgress(1);
+        assertEq(below.totalNormalFunds, 6 ether, "normal funds");
+        assertEq(below.totalRealLeveragedInterest, 3 ether, "real interest");
+        assertEq(below.totalRealFunds, 9 ether, "real sum");
+        assertEq(below.minTotalFund, 10 ether, "min total fund");
+        assertFalse(below.meetMinTotalFund, "below min");
+
+        polend.setTotalRealLeveragedInterest(4 ether);
+        IMemeverseLauncher.GenesisLaunchProgress memory met = launcher.getGenesisLaunchProgress(1);
+        assertEq(met.totalRealFunds, 10 ether, "real sum meets min");
+        assertTrue(met.meetMinTotalFund, "meets min");
+    }
+
+    function testGetGenesisLaunchProgress_LiveReadsMinTotalFundOutsideGenesis() external {
+        _setVerse(1, _baseVerse(IMemeverseLauncher.Stage.Locked));
+        setGenesisFundForTest(launcherProxy, 1, 6 ether);
+        polend.setTotalRealLeveragedInterest(4 ether);
+        launcher.setFundMetaData(address(uAssetToken), 10 ether, 1000);
+
+        IMemeverseLauncher.GenesisLaunchProgress memory beforeUpdate = launcher.getGenesisLaunchProgress(1);
+        assertEq(beforeUpdate.minTotalFund, 10 ether, "initial min");
+        assertTrue(beforeUpdate.meetMinTotalFund, "meets initial min");
+
+        // Post-Genesis metadata change is live-read rather than frozen at launch.
+        launcher.setFundMetaData(address(uAssetToken), 20 ether, 1000);
+        IMemeverseLauncher.GenesisLaunchProgress memory afterUpdate = launcher.getGenesisLaunchProgress(1);
+        assertEq(afterUpdate.minTotalFund, 20 ether, "updated live min");
+        assertFalse(afterUpdate.meetMinTotalFund, "reflects live config outside genesis");
+        assertEq(
+            uint256(launcher.getStageByVerseId(1)), uint256(IMemeverseLauncher.Stage.Locked), "stage remains Locked"
+        );
+    }
+
+    function testGetGenesisLaunchProgress_DoesNotEnforceAggregateGenesisCap() external {
+        _setVerse(1, _baseVerse(IMemeverseLauncher.Stage.Genesis));
+        uint256 hugeNormal = uint256(type(uint128).max);
+        setGenesisFundForTest(launcherProxy, 1, hugeNormal);
+        setFundMetaDataForTest(launcherProxy, address(uAssetToken), 10 ether, 1);
+        polend.setTotalRealLeveragedInterest(123);
+
+        IMemeverseLauncher.GenesisLaunchProgress memory progress = launcher.getGenesisLaunchProgress(1);
+        assertEq(progress.totalNormalFunds, hugeNormal, "normal funds past aggregate cap");
+        assertEq(progress.totalRealLeveragedInterest, 123, "real leveraged interest");
+        assertEq(progress.totalRealFunds, hugeNormal + 123, "plain checked sum past aggregate cap");
+        assertEq(progress.minTotalFund, 10 ether, "min total fund");
+        assertTrue(progress.meetMinTotalFund, "meets min without aggregate-cap revert");
+    }
+
+    function testGetGenesisLaunchProgress_StageAgnosticForRefundAndUnlocked() external {
+        IMemeverseLauncher.Stage[2] memory stages = [IMemeverseLauncher.Stage.Refund, IMemeverseLauncher.Stage.Unlocked];
+
+        for (uint256 i; i < stages.length; ++i) {
+            _setVerse(1, _baseVerse(stages[i]));
+            setGenesisFundForTest(launcherProxy, 1, 6 ether);
+            polend.setTotalRealLeveragedInterest(4 ether);
+            setFundMetaDataForTest(launcherProxy, address(uAssetToken), 10 ether, 1000);
+
+            IMemeverseLauncher.GenesisLaunchProgress memory met = launcher.getGenesisLaunchProgress(1);
+            assertEq(met.minTotalFund, 10 ether, "initial min");
+            assertEq(met.totalRealFunds, 10 ether, "real funds");
+            assertTrue(met.meetMinTotalFund, "meets min");
+
+            launcher.setFundMetaData(address(uAssetToken), 20 ether, 1000);
+            IMemeverseLauncher.GenesisLaunchProgress memory missed = launcher.getGenesisLaunchProgress(1);
+            assertEq(missed.minTotalFund, 20 ether, "live raised min");
+            assertEq(missed.totalRealFunds, 10 ether, "unchanged real funds");
+            assertFalse(missed.meetMinTotalFund, "live raised min flips bool");
+            assertEq(uint256(launcher.getStageByVerseId(1)), uint256(stages[i]), "stage unchanged");
+        }
     }
 }

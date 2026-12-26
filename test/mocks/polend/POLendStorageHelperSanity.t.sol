@@ -17,7 +17,7 @@ contract POLendStorageHelperSanityTest is Test, POLendStorageHelper {
                 address(impl),
                 abi.encodeCall(
                     POLendUpgradeable.initialize,
-                    (address(this), 1e17, 10e18, address(this), address(this), address(this), address(this))
+                    (address(this), 1e17, 10e18, address(this), address(this), address(this), address(this), 10000)
                 )
             )
         );

@@ -71,7 +71,7 @@
 GenesisCredit 是 per-uAsset ERC20+OFT 凭证（`leveragedGenesisWithCredit` 用它抵扣杠杆利息），其权限模型与跨链拓扑是安全敏感面，任何改动触及以下任一项都必须先经人工确认（§3 规则同样适用）。以下均为已批准产品规则，规则本体见各 canonical home，此处只记录审阅判定边界：
 
 - **permissionless merkle claim（mint 权限）**：`claim(...)` 无白名单、无 caller 限制，安全依赖 merkle root 的正确性而非 caller 准入；把 claim 改为白名单 / 受限 caller 属于产品规则变化。见 [docs/operations.md §3.12](operations.md)。
-- **无本地供应封顶（owner 信任假设）**：可铸总量由 owner 经 `setMerkleRoot` 写入的叶分配之和决定；协议资金敞口仍由 `debtCap` + aggregate `MAX_SUPPORTED_TOTAL_GENESIS_FUNDS` 封顶。重新引入本地供应 cap、添加链下供应监控、或限制单叶分配上限属于产品规则变化。残余风险：GenesisCredit 在二级市场或外部集成中的供应无上界。
+- **无本地供应封顶（owner 信任假设）**：可铸总量由 owner 经 `setMerkleRoot` 写入的叶分配之和决定；协议资金敞口仍由 `debtCap` + `creditDebtCapRatio` 子上限 + aggregate `MAX_SUPPORTED_TOTAL_GENESIS_FUNDS` 封顶，且 `GenesisCredit` 不计入 `minTotalFund` 成盘门槛（见 [docs/spec/polend/genesis.md §3 / §4.1](spec/polend/genesis.md)）。重新引入本地供应 cap、添加链下供应监控、限制单叶分配上限、或放宽成盘门槛 / 子上限规则均属于产品规则变化。残余风险：GenesisCredit 在二级市场或外部集成中的供应无上界。
 - **burn 路径（标准自烧）**：`burn(uint256)` 是持币人标准 ERC20 自烧路径，`finalizeLeveragedGenesis` 烧毁托管余额走同一路径；引入 burner 白名单或改 owner-only 属于产品规则变化。见 [docs/spec/polend/genesis.md §4.1](spec/polend/genesis.md)。
 - **merkle root 单点写入 home 链防跨链重复领**：root 只在 home 链由实例 owner 写入，非 home 链 `claim` 直接 revert；改为多链写入或允许目标链 claim 必须先经人工确认。`homeChainEid` 部署参数护栏（immutable、误配不可修正）见 [docs/operations.md §3.12](operations.md)。
 - **owner-only 入口**：`GenesisCreditRegistry.deployCredit` 与 `GenesisCredit.setMerkleRoot` 均为 owner-only（`creditOf` 为公开 view）；放开到 permissionless 属于权限边界变化。见 [docs/operations.md §3.12](operations.md)。

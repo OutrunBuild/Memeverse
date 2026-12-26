@@ -900,6 +900,10 @@ contract MockPOLendForLifecycle {
         return totalLeveragedInterest_;
     }
 
+    function getTotalRealLeveragedInterest(uint256) external view returns (uint256) {
+        return totalLeveragedInterest_;
+    }
+
     function getUserLeveragedDebt(uint256, address user) external pure returns (uint256) {
         if (user == address(0)) revert IPOLend.ZeroInput();
         return 0;
@@ -921,6 +925,7 @@ contract MockPOLendForLifecycle {
 
     function getLeveragedDebtInfo(uint256) external view returns (IPOLend.LeveragedDebtInfo memory info) {
         info.totalLeveragedInterest = totalLeveragedInterest_;
+        info.totalRealLeveragedInterest = totalLeveragedInterest_;
         info.totalLeveragedDebt = totalLeveragedDebt_;
     }
 

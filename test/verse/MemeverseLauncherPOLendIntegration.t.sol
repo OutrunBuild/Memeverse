@@ -117,7 +117,7 @@ contract MemeverseLauncherPOLendIntegrationTest is Test, MemeverseLauncherTestHe
         POLendUpgradeable implementation = new POLendUpgradeable();
         bytes memory data = abi.encodeCall(
             POLendUpgradeable.initialize,
-            (address(this), 0.1 ether, 10 ether, address(this), launcherProxy, address(splitter), address(this))
+            (address(this), 0.1 ether, 10 ether, address(this), launcherProxy, address(splitter), address(this), 10000)
         );
         return POLendUpgradeable(address(new ERC1967Proxy(address(implementation), data)));
     }
@@ -133,7 +133,16 @@ contract MemeverseLauncherPOLendIntegrationTest is Test, MemeverseLauncherTestHe
         POLendUpgradeable polendImplementation = new POLendUpgradeable();
         bytes memory polendData = abi.encodeCall(
             POLendUpgradeable.initialize,
-            (address(this), 0.1 ether, 10 ether, address(this), launcherProxy, address(realSplitter), address(this))
+            (
+                address(this),
+                0.1 ether,
+                10 ether,
+                address(this),
+                launcherProxy,
+                address(realSplitter),
+                address(this),
+                10000
+            )
         );
         realPolend = POLendUpgradeable(address(new ERC1967Proxy(address(polendImplementation), polendData)));
 
@@ -348,6 +357,180 @@ contract MemeverseLauncherPOLendIntegrationTest is Test, MemeverseLauncherTestHe
 
         assertEq(uint256(launcher.changeStage(VERSE_ID)), uint256(IMemeverseLauncher.Stage.Locked), "locked");
         assertEq(splitter.initializeVerseCallCount(), 1, "splitter initialized");
+    }
+
+    function testChangeStage_MixedRealFundsFlashGenesisAndProgressParity() external {
+        uint128 endTime = uint128(block.timestamp + 1 days);
+        _setGenesisVerse(endTime, true);
+        // minTotalFund = 10 ether: normal (5) + realInterest (4) = 9 < 10.
+        setGenesisFundForTest(launcherProxy, VERSE_ID, 5 ether);
+        polend.setTotalLeveragedInterest(VERSE_ID, 4 ether);
+        polend.setTotalLeveragedDebt(VERSE_ID, 40 ether);
+
+        IMemeverseLauncher.GenesisLaunchProgress memory below = launcher.getGenesisLaunchProgress(VERSE_ID);
+        assertEq(below.totalNormalFunds, 5 ether, "below normal funds");
+        assertEq(below.totalRealLeveragedInterest, 4 ether, "below real interest");
+        assertEq(below.totalRealFunds, 9 ether, "below total real funds");
+        assertEq(below.minTotalFund, 10 ether, "below min total fund");
+        assertFalse(below.meetMinTotalFund, "below should not meet min");
+        vm.expectRevert(abi.encodeWithSelector(IMemeverseLauncher.StillInGenesisStage.selector, uint256(endTime)));
+        launcher.changeStage(VERSE_ID);
+
+        // Bump real leveraged interest to 5 ether: neither side alone reaches 10 ether, sum meets 10 ether.
+        polend.setTotalLeveragedInterest(VERSE_ID, 5 ether);
+        polend.setTotalLeveragedDebt(VERSE_ID, 50 ether);
+        _seedLauncherAndPolendFunding(5 ether, 0);
+
+        IMemeverseLauncher.GenesisLaunchProgress memory ready = launcher.getGenesisLaunchProgress(VERSE_ID);
+        assertEq(ready.totalRealFunds, 10 ether, "ready total real funds");
+        assertTrue(ready.meetMinTotalFund, "ready meets min via A2 sum");
+        assertEq(
+            uint256(launcher.changeStage(VERSE_ID)),
+            uint256(IMemeverseLauncher.Stage.Locked),
+            "flashGenesis locks on mixed real funds"
+        );
+    }
+
+    function testChangeStage_CreditBridgedShortfallRevertsBeforeEndTimeAndRefundsAfter() external {
+        uint128 endTime = uint128(block.timestamp + 1 days);
+        _setGenesisVerse(endTime, true);
+        // minTotalFund = 10 ether: normal (5) + realInterest (4) = 9 < 10 <= normal (5) + aggregateInterest (6).
+        setGenesisFundForTest(launcherProxy, VERSE_ID, 5 ether);
+        polend.setTotalLeveragedInterest(VERSE_ID, 6 ether);
+        polend.setTotalCreditInterest(VERSE_ID, 2 ether);
+        polend.setTotalLeveragedDebt(VERSE_ID, 60 ether);
+
+        IMemeverseLauncher.GenesisLaunchProgress memory progress = launcher.getGenesisLaunchProgress(VERSE_ID);
+        assertEq(progress.totalNormalFunds, 5 ether, "normal funds");
+        assertEq(progress.totalRealLeveragedInterest, 4 ether, "real interest excludes credit");
+        assertEq(progress.totalRealFunds, 9 ether, "real funds total");
+        assertEq(progress.minTotalFund, 10 ether, "min total fund");
+        assertFalse(progress.meetMinTotalFund, "credit cannot bridge shortfall");
+
+        vm.expectRevert(abi.encodeWithSelector(IMemeverseLauncher.StillInGenesisStage.selector, uint256(endTime)));
+        launcher.changeStage(VERSE_ID);
+
+        vm.warp(uint256(endTime) + 1);
+        assertEq(
+            uint256(launcher.changeStage(VERSE_ID)),
+            uint256(IMemeverseLauncher.Stage.Refund),
+            "shortfall refunds after endTime"
+        );
+        assertEq(
+            uint256(launcher.getStageByVerseId(VERSE_ID)), uint256(IMemeverseLauncher.Stage.Refund), "stored refund"
+        );
+        assertEq(polend.lastRefundedVerse(), VERSE_ID, "markRefundable invoked");
+    }
+
+    function testChangeStage_PureCreditCannotLaunchAndRefundsAfterEndTime() external {
+        uint128 endTime = uint128(block.timestamp + 1 days);
+        _setGenesisVerse(endTime, true);
+        // Pure credit meets minTotalFund nominally, but contributes zero real funds.
+        polend.setTotalLeveragedInterest(VERSE_ID, 10 ether);
+        polend.setTotalCreditInterest(VERSE_ID, 10 ether);
+        polend.setTotalLeveragedDebt(VERSE_ID, 100 ether);
+
+        IMemeverseLauncher.GenesisLaunchProgress memory progress = launcher.getGenesisLaunchProgress(VERSE_ID);
+        assertEq(progress.totalNormalFunds, 0, "no normal funds");
+        assertEq(progress.totalRealLeveragedInterest, 0, "no real leveraged interest");
+        assertEq(progress.totalRealFunds, 0, "zero real funds");
+        assertFalse(progress.meetMinTotalFund, "pure credit does not meet min");
+
+        vm.expectRevert(abi.encodeWithSelector(IMemeverseLauncher.StillInGenesisStage.selector, uint256(endTime)));
+        launcher.changeStage(VERSE_ID);
+
+        vm.warp(uint256(endTime) + 1);
+        assertEq(
+            uint256(launcher.changeStage(VERSE_ID)),
+            uint256(IMemeverseLauncher.Stage.Refund),
+            "pure credit refunds after endTime"
+        );
+        assertEq(polend.lastRefundedVerse(), VERSE_ID, "markRefundable invoked for pure credit");
+    }
+
+    function testChangeStage_MixedRealAndCreditMeetsMinTotalFundLocksAndFinalizes() external {
+        uint128 endTime = uint128(block.timestamp + 1 days);
+        _setGenesisVerse(endTime, true);
+        // minTotalFund = 10 ether: normal (5) + realInterest (5) = 10, plus 2 ether credit on top.
+        setGenesisFundForTest(launcherProxy, VERSE_ID, 5 ether);
+        polend.setTotalLeveragedInterest(VERSE_ID, 7 ether);
+        polend.setTotalCreditInterest(VERSE_ID, 2 ether);
+        polend.setTotalLeveragedDebt(VERSE_ID, 70 ether);
+        _seedLauncherAndPolendFunding(5 ether, 0);
+
+        IMemeverseLauncher.GenesisLaunchProgress memory progress = launcher.getGenesisLaunchProgress(VERSE_ID);
+        assertEq(progress.totalNormalFunds, 5 ether, "normal funds");
+        assertEq(progress.totalRealLeveragedInterest, 5 ether, "real interest excludes credit");
+        assertEq(progress.totalRealFunds, 10 ether, "real funds meet min");
+        assertTrue(progress.meetMinTotalFund, "mixed real funds satisfy launch gate");
+
+        assertEq(
+            uint256(launcher.changeStage(VERSE_ID)),
+            uint256(IMemeverseLauncher.Stage.Locked),
+            "flashGenesis locks when real funds meet min alongside credit"
+        );
+        assertEq(
+            uint256(polend.getLendMarket(VERSE_ID).state),
+            uint256(IPOLend.MarketState.Locked),
+            "finalizeLeveragedGenesis called"
+        );
+        assertEq(splitter.initializeVerseCallCount(), 1, "splitter initialized");
+    }
+
+    function testFuzz_GenesisLaunchProgress_MatchesChangeStageGate(
+        uint256 normalSeed,
+        uint256 realSeed,
+        uint256 creditSeed,
+        uint256 minSeed,
+        bool flashGenesis,
+        bool afterEnd
+    ) external {
+        uint128 endTime = uint128(block.timestamp + 1 days);
+        _setGenesisVerse(endTime, flashGenesis);
+
+        uint256 normalFunds = bound(normalSeed, 0, 60 ether);
+        uint256 realInterest = bound(realSeed, 0, 60 ether);
+        uint256 creditInterest = bound(creditSeed, 0, 60 ether);
+        uint256 minTotalFund = bound(minSeed, 1 ether, 80 ether);
+        uint256 totalInterest = realInterest + creditInterest;
+
+        launcher.setFundMetaData(address(uAsset), minTotalFund, 1);
+        setGenesisFundForTest(launcherProxy, VERSE_ID, normalFunds);
+        polend.setTotalLeveragedInterest(VERSE_ID, totalInterest);
+        polend.setTotalCreditInterest(VERSE_ID, creditInterest);
+        polend.setTotalLeveragedDebt(VERSE_ID, totalInterest * 10);
+        _seedLauncherAndPolendFunding(normalFunds, 0);
+
+        IMemeverseLauncher.GenesisLaunchProgress memory progress = launcher.getGenesisLaunchProgress(VERSE_ID);
+        assertEq(progress.totalNormalFunds, normalFunds, "progress normal funds");
+        assertEq(progress.totalRealLeveragedInterest, realInterest, "progress real leveraged interest");
+        assertEq(progress.totalRealFunds, normalFunds + realInterest, "progress total real funds");
+        assertEq(progress.minTotalFund, minTotalFund, "progress min total fund");
+
+        bool meetsMin = normalFunds + realInterest >= minTotalFund;
+        assertEq(progress.meetMinTotalFund, meetsMin, "progress gate matches A2 predicate");
+
+        if (afterEnd) vm.warp(uint256(endTime) + 1);
+
+        if (meetsMin && (flashGenesis || afterEnd)) {
+            assertEq(
+                uint256(launcher.changeStage(VERSE_ID)), uint256(IMemeverseLauncher.Stage.Locked), "meets min -> Locked"
+            );
+        } else if (!meetsMin && afterEnd) {
+            assertEq(
+                uint256(launcher.changeStage(VERSE_ID)),
+                uint256(IMemeverseLauncher.Stage.Refund),
+                "misses min after endTime -> Refund"
+            );
+            if (totalInterest != 0) {
+                assertEq(polend.lastRefundedVerse(), VERSE_ID, "markRefundable for interest-bearing refund");
+            } else {
+                assertEq(polend.lastRefundedVerse(), 0, "no markRefundable for zero-debt refund");
+            }
+        } else {
+            vm.expectRevert(abi.encodeWithSelector(IMemeverseLauncher.StillInGenesisStage.selector, uint256(endTime)));
+            launcher.changeStage(VERSE_ID);
+        }
     }
 
     function testDeployLiquidity_RequiresRealLeveragedFundsFromPOLend() external {

@@ -92,25 +92,30 @@ launcher 无组合原子入口，仅保留独立 `genesis` 与 `preorder`（uAss
 
 ## 3. 成功门槛与杠杆上限
 
-`Genesis -> Locked` 成功门槛是 OR：
+`Genesis -> Locked` 成功门槛采用真实资金 A2 加总口径（排除 `GenesisCredit`）：
 
 ```text
-totalNormalFunds >= minTotalFund
-OR
-totalLeveragedInterest >= minTotalFund
+totalRealLeveragedInterest = totalLeveragedInterest - totalCreditInterest
+totalRealFunds             = totalNormalFunds + totalRealLeveragedInterest
+meetMinTotalFund           = (totalRealFunds >= minTotalFund)
 ```
 
-杠杆侧成功门槛比较的是 `totalLeveragedInterest`，不是 `totalLeveragedDebt`。
-这只是 `Genesis -> Locked` 的 launch gate；成功后的部署、容量和分账资金口径使用 `totalGenesisFunds = totalNormalFunds + totalLeveragedDebt`。
+状态迁移规则：
+
+- `Genesis -> Locked`：`(flashGenesis && meetMinTotalFund) || (currentTime > endTime && meetMinTotalFund)`
+- `Genesis -> Refund`：`currentTime > endTime && !meetMinTotalFund`（若 `totalLeveragedDebt != 0`，含纯 Credit 参与情形，仍调用 `markRefundable` 保证 Credit 参与者 100% 退回托管 `GenesisCredit`）
+
+杠杆侧计入成盘门槛的是真实杠杆利息 `totalRealLeveragedInterest`，不是 `totalLeveragedInterest`（含 Credit）也不是 `totalLeveragedDebt`。
+这只是 `Genesis -> Locked` 的 launch gate；成功后的部署、容量和分账资金口径继续使用 `totalGenesisFunds = totalNormalFunds + totalLeveragedDebt`（含 Credit 推导债务；因 `0 < interestRate <= 1e18`，恒有 `totalGenesisFunds >= totalRealFunds >= minTotalFund`）。只读查询 `getGenesisLaunchProgress(verseId)` 语义见 [verse/accounting.md §2.4](../verse/accounting.md)。
 
 `minTotalFund` 按该 verse 的 18-decimal `uAsset` raw-unit 解释（Launcher 在 `MemeverseLauncherUpgradeable.sol::setFundMetaData` 处（所有 `uAsset` 的必经配置入口）强制 `uAsset.decimals() == 18`，见 [config-matrix.md §2](../verse/config-matrix.md)）：
 
-- 普通侧比较 `uAsset` 本金总额
-- 杠杆侧比较已支付 `uAsset` 利息总额
+- 普通侧计入 `uAsset` 本金总额 `totalNormalFunds`
+- 杠杆侧仅计入真付 `uAsset` 利息总额 `totalRealLeveragedInterest`（`GenesisCredit` 抵扣部分不计入）
 
-`flashGenesis=true` 只表示允许提前 `changeStage`，不会自动进入 `Locked`。
+`flashGenesis=true` 只表示允许提前 `changeStage`，不会自动进入 `Locked`；若 `totalCreditInterest > 0` 且对应 `GenesisCredit` 处于暂停态，`changeStage` 进入 `Locked` 仍受 [INV-27](../invariants.md) 约束。
 
-只有真正离开 `Genesis` 后，`genesis / leveragedGenesis / preorder` 才关闭。
+只有真正离开 `Genesis` 后，`genesis / leveragedGenesis / leveragedGenesisWithCredit / preorder` 才关闭。
 
 杠杆上限：
 
@@ -121,17 +126,30 @@ debtCap = min(rawDebtCap, MAX_SUPPORTED_TOTAL_GENESIS_FUNDS - totalNormalFunds)
 totalLeveragedDebt <= debtCap
 ```
 
-`minTotalFund` 经 `MemeverseLauncherUpgradeable.sol::getDebtCapBaseByVerseId` 按交易实时读取当前配置（活读，非注册时快照）；Genesis 期间 owner 变更 `MemeverseLauncherUpgradeable.sol::setFundMetaData` 立即改变杠杆债务上限（调高 `minTotalFund` 扩大上限、调低收窄），为预期语义。
+`debtCapBase` 不得纳入 `totalRealLeveragedInterest`（在 `leveragedDebtFactor * interestRate >= 1e36` 下会形成正反馈自激循环，架空杠杆上限）。`minTotalFund` 经 `MemeverseLauncherUpgradeable.sol::getDebtCapBaseByVerseId` 按交易实时读取当前配置（活读，非注册时快照）；Genesis 期间 owner 变更 `MemeverseLauncherUpgradeable.sol::setFundMetaData` 立即改变杠杆债务上限（调高 `minTotalFund` 扩大上限、调低收窄；因 `creditDebtCap = Math.mulDiv(effectiveDebtCap, creditDebtCapRatio, BPS_BASE)`，亦同步缩放 `creditDebtCap` 与 `remainingAdditionalCreditInterest`），为预期语义。
+
+单 Verse Credit 债务子上限（锚定钳制后有效杠杆上限 `effectiveDebtCap = debtCap`，零参与顺序依赖）：
+
+```text
+creditDebtCap = Math.mulDiv(debtCap, creditDebtCapRatio, BPS_BASE)
+previewCreditDebt = Math.mulDiv(totalCreditInterest + creditAmount, 1e18, market.interestRate)
+previewCreditDebt <= creditDebtCap
+```
+
+- `creditDebtCapRatio` 单位 bps（`BPS_BASE = 10000`），合法域 `[0, 10000]`（超出 revert `InvalidConfig`；推荐部署默认值 `5000` = 50%），经 `initialize` 显式传入并由 `onlyOwner` `setCreditDebtCapRatio` 非追溯调整（只影响 `None / Genesis` 且 Launcher 仍处 `Genesis` 的 market 后续 `leveragedGenesisWithCredit` 写入与容量预览）。
+- `creditDebtCapRatio == 0` 暂停全市场新增 Credit 入金（不影响真实 `leveragedGenesis`、`claimRefund` 与 `finalizeLeveragedGenesis`）；`creditDebtCapRatio == 10000` 等价于不设独立子上限。
+- 即使 `totalNormalFunds == 0`，因 `debtCapBase >= minTotalFund > 0`，`creditDebtCapRatio > 0` 时 Credit 从第 0 区块即可投入至 `creditDebtCap`；`creditDebtCapRatio < 10000` 时真实 `leveragedGenesis` 始终享有至少 `(BPS_BASE - creditDebtCapRatio) / BPS_BASE` 的受保护 `debtCap` 空间。
+- `remainingAdditionalCreditInterest` 精确公式见 [core.md §7](core.md)。
 
 `leveragedDebtFactor` 是全局杠杆债务上限系数，所有 verse 共享，不是单用户倍数。对单个 verse 而言，factor 推导出的原始杠杆债务上限为 `fullPrecisionMulDiv(leveragedDebtFactor, max(totalNormalFunds, minTotalFund), 1e18)`，实际有效上限还必须受 aggregate genesis funds 剩余容量限制。
 
-约束：`fullPrecisionMulDiv(leveragedDebtFactor, interestRate, 1) >= 1e36`。该条件是纯杠杆创世独立达到成功门槛的前提。`leveragedDebtFactor` 无独立下限，只与 `interestRate` 联合约束。market 注册在复制当前默认配置前校验该约束；全局配置 setter 也必须保持同一约束，保证后续注册可用。
+约束：`fullPrecisionMulDiv(leveragedDebtFactor, interestRate, 1) >= 1e36`。该条件是纯真实杠杆创世独立达到成功门槛的前提。`leveragedDebtFactor` 无独立下限，只与 `interestRate` 联合约束。market 注册在复制当前默认配置前校验该约束；全局配置 setter 也必须保持同一约束，保证后续注册可用。
 
 `fundBasedAmount` 的地址排序最紧分支（`memecoin > uAsset`）要求 `fundBasedAmount <= 2^64 - 1`，该上界只服务 launcher bootstrap 初始价格参数，不用于约束 `minTotalFund`、`totalNormalFunds` 或其他 fund-size 变量。
 
-`MAX_LEVERAGED_DEBT_FACTOR = uint128.max * 1e18` 是 `leveragedDebtFactor` 的技术有效上限，不是经济最优值。aggregate genesis funds 支持域已按 `uint128.max` 封顶，更大的 `leveragedDebtFactor` 不会增加任何 verse 的可用 `debtCap` 或 `remainingAdditionalInterest`，因此 `initialize` 与 `setLeveragedDebtFactor` 都必须按 `InvalidConfig` 拒绝。所有 `leveragedDebtFactor` 相关计算都必须使用全精度 `mulDiv` 或等价 overflow-safe 实现安全完成，该上限校验不能依赖把 `minTotalFund`、`totalNormalFunds` 或 `totalLeveragedInterest` 预先限制到 `2^64 - 1` 这一错误前提。
+`MAX_LEVERAGED_DEBT_FACTOR = uint128.max * 1e18` 是 `leveragedDebtFactor` 的技术有效上限，不是经济最优值。aggregate genesis funds 支持域已按 `uint128.max` 封顶，更大的 `leveragedDebtFactor` 不会增加任何 verse 的可用 `debtCap` 或 `remainingAdditionalInterest`（及 `creditDebtCap` / `remainingAdditionalCreditInterest`），因此 `initialize` 与 `setLeveragedDebtFactor` 都必须按 `InvalidConfig` 拒绝。所有 `leveragedDebtFactor` 相关计算都必须使用全精度 `mulDiv` 或等价 overflow-safe 实现安全完成，该上限校验不能依赖把 `minTotalFund`、`totalNormalFunds` 或 `totalLeveragedInterest` 预先限制到 `2^64 - 1` 这一错误前提。
 
-`setLeveragedDebtFactor(newFactor)` 只影响仍可新增杠杆创世的未来 debt cap / `remainingAdditionalInterest` 计算，即 market 为 `None / Genesis` 且 Launcher verse 仍处于 `Genesis` 的情形。setter 不改变已注册 market 的固定 `interestRate`，不改变已 mint 债务，不改变 `Locked / Settled / Refund` 的结算或 claim 语义。降低 `leveragedDebtFactor` 后，若已有 Genesis market 的累计债务已达到或超过新 cap，后续 `leveragedGenesis` 可能被阻止，但既有利息不会被追溯 revert。`finalizeLeveragedGenesis` 仍不重复检查 debt cap。
+`setLeveragedDebtFactor(newFactor)` 只影响仍可新增杠杆创世的未来 `debtCap` / `remainingAdditionalInterest` 计算（并因 `creditDebtCap = Math.mulDiv(effectiveDebtCap, creditDebtCapRatio, BPS_BASE)` 同步缩放 `creditDebtCap` 与 `remainingAdditionalCreditInterest`），即 market 为 `None / Genesis` 且 Launcher verse 仍处于 `Genesis` 的情形。setter 不改变已注册 market 的固定 `interestRate`，不改变已 mint 债务，不改变 `Locked / Settled / Refund` 的结算或 claim 语义。降低 `leveragedDebtFactor` 后，若已有 Genesis market 的累计债务已达到或超过新 cap，后续 `leveragedGenesis` / `leveragedGenesisWithCredit` 可能被阻止，但既有利息不会被追溯 revert。`finalizeLeveragedGenesis` 仍不重复检查 debt cap。
 
 `MAX_SUPPORTED_TOTAL_GENESIS_FUNDS` 固定为：
 
@@ -171,7 +189,7 @@ totalNormalFunds + previewDebt <= MAX_SUPPORTED_TOTAL_GENESIS_FUNDS
 
 预检必须基于累计 `nextTotalLeveragedInterest -> previewDebt`，不能只检查当前调用新增 delta。
 
-成功门槛比较 `totalLeveragedInterest`（用户实际支付的 uAsset 利息总额），四池部署资金口径使用 `totalLeveragedDebt`（利息推导出的债务本金，`debt = interest × 1e18 / interestRate`）。二者数值不同但方向一致。
+成功门槛比较 `totalRealFunds = totalNormalFunds + totalRealLeveragedInterest`（排除 `GenesisCredit`）与 `minTotalFund`（见 [verse/accounting.md §3.1](../verse/accounting.md)），而四池部署资金口径使用 `totalGenesisFunds = totalNormalFunds + totalLeveragedDebt`（包含 Credit 推导的债务本金，`debt = interest × 1e18 / interestRate`）。因 `0 < interestRate <= 1e18`，恒有 `totalLeveragedDebt >= totalLeveragedInterest >= totalRealLeveragedInterest`，故成盘时 `totalGenesisFunds >= totalRealFunds >= minTotalFund`。
 
 ## 4. 杠杆创世
 
@@ -216,13 +234,13 @@ Launcher 在 `MemeverseLauncherUpgradeable.sol::setFundMetaData` 处（所有 `u
 - `GenesisCredit.transferFrom(msg.sender, POLendUpgradeable, creditAmount)` → 托管到 `POLendUpgradeable`（**不 burn**，finalize 时统一 burn）
 - `creditInterestPaid[verseId][user] += creditAmount`（按受益人 `user` 记账）
 - `market.totalCreditInterest += creditAmount`
-- `market.totalLeveragedInterest += creditAmount`（real + credit 合计，用于 launch gate + D 推导 + debt cap 预检）
+- `market.totalLeveragedInterest += creditAmount`（real + credit 合计，用于 D 推导 + debt cap 预检；不计入成盘门槛）
 - 不 mint `uAsset`（与正常路径一致，mint 发生在 finalize）
 - emit `LeveragedGenesisWithCredit(verseId, payer, user, creditAmount)`（`payer` 为 `msg.sender`）
 
-Debt cap 预检与正常路径同一公式，用 `nextTotalLeveragedInterest`（real + credit 合计）推导 `previewDebt <= debtCap`。GenesisCredit 抵扣的利息同样吃 debt cap，不引入额外 uAsset 通胀上限放松。
+预检与错误优先级：先执行与 `leveragedGenesis` 相同的聚合预检（`actualNormalFunds > MAX_SUPPORTED_TOTAL_GENESIS_FUNDS` 或 `previewTotalDebt > MAX_SUPPORTED_TOTAL_GENESIS_FUNDS - actualNormalFunds` revert `InvalidConfig`；`previewTotalDebt > rawDebtCap` revert `DebtCapExceeded`），通过后再校验单 Verse Credit 债务子上限（`previewCreditDebt <= creditDebtCap`，见 §3；超出 revert `IPOLend.CreditDebtCapExceeded`）。GenesisCredit 抵扣的利息同时受总 `debtCap` 与 `creditDebtCap` 约束，不引入额外 uAsset 通胀上限放松。
 
-GenesisCredit 抵扣的利息**计入 `minTotalFund` 启动门槛且不封顶**（launch gate 策略）：协议可纯靠发 GenesisCredit 把 verse 推到 `Locked`。这是有意的冷启动策略，`debtCap` + aggregate `MAX_SUPPORTED_TOTAL_GENESIS_FUNDS` 仍对 D 的 mint 量封顶，故自助启动的 D 通胀有界。
+**成盘门槛与子上限政策**：GenesisCredit 抵扣的利息**不计入 `minTotalFund` 启动门槛**，纯靠 `GenesisCredit` 无法把 Verse 推到 `Locked`（必须由 `totalRealFunds = totalNormalFunds + totalRealLeveragedInterest >= minTotalFund` 达标，见 §3）。到期未达标进入 `Refund` 时，只要 `totalLeveragedDebt != 0`（含纯 Credit 参与），Launcher 仍调用 `markRefundable`，Credit 参与者可全额退回托管的 `GenesisCredit`。若某 Verse 靠普通创世达标（`totalNormalFunds >= minTotalFund`）且杠杆侧仅有 Credit（`realInterest == 0, totalCreditInterest > 0`，满足子上限），仍可合法进入 `Locked`（跳过 treasury 转账、按合计利息推导债务 mint 并 burn 托管 Credit）。
 
 事件：
 
@@ -246,7 +264,7 @@ unpause 后上述路径全部恢复。约束收口见 [invariants.md INV-27](../
 - 不存在 `uAsset` 本金退款
 - 因为 `uAsset` 从未在 `Genesis` 阶段 mint
 
-`Genesis -> Refund` 时，只有 `getTotalLeveragedDebt(verseId) > 0` 才调用：
+`Genesis -> Refund` 时，只有 `getTotalLeveragedDebt(verseId) > 0`（包含纯 Credit 参与情形）才调用：
 
 ```text
 POLendUpgradeable.markRefundable(verseId)
@@ -313,7 +331,7 @@ real 用户退 uAsset、credit 用户退 GenesisCredit，两条物理隔离；�
 - 只在 `getTotalLeveragedDebt(verseId) > 0` 时调用
 - 先把 market 状态设为 `Locked`
 - mint `totalLeveragedDebt` 数量的该 verse `uAsset` 到 `Launcher`（基于合计 `totalLeveragedInterest`，real + credit 一同推导）
-- 把真付部分 realInterest 全额清扫至 `protocolTreasury`：`realInterest = market.totalLeveragedInterest - market.totalCreditInterest`，该 `uAsset` 全额转给 `POLendUpgradeable.protocolTreasury`，不做 reserve 拆分。settlement dust reserve 仅由 Launcher bootstrap unused `uAsset`（`_handleBootstrapResiduals` → `fundSettlementDustReserve`）与手动 `fundSettlementDustReserve` 注入。credit 部分无 token 流入，跳过 treasury 清扫
+- 把真付部分 realInterest 全额清扫至 `protocolTreasury`：`realInterest = market.totalLeveragedInterest - market.totalCreditInterest`，该 `uAsset` 全额转给 `POLendUpgradeable.protocolTreasury`，不做 reserve 拆分。settlement dust reserve 仅由 Launcher bootstrap unused `uAsset`（`_handleBootstrapResiduals` → `fundSettlementDustReserve`）与手动 `fundSettlementDustReserve` 注入。credit 部分无 token 流入，跳过 treasury 清扫（普通创世已达标且杠杆侧仅 Credit 时，即 `realInterest == 0, totalCreditInterest > 0`，仍合法成盘并跳过 treasury 转账）
 - 若 `market.totalCreditInterest > 0`：**burn 托管的 GenesisCredit** `GenesisCredit.burn(market.totalCreditInterest)`（POLendUpgradeable 烧自己托管的 credit 余额，permissionless 自烧，无需 burner 权限模型），并 emit `CreditBurned(verseId, uAsset, totalCreditInterest)`。`totalCreditInterest == 0` 的 real-only finalize 跳过 burn 与事件——`GenesisCredit.burn(0)` 会 `revert ZeroInput()`，且无销毁发生不应发审计事件
 - 无论 credit 与否,函数尾无条件 emit `LeveragedGenesisFinalized(verseId, uAsset, debt, realInterestSwept, creditBurned)`(real-only 时 `creditBurned == 0`;credit-only 时 `realInterestSwept == 0` 且无 treasury 转账)
 - `globalDebtByUAsset[market.uAsset] += totalLeveragedDebt`

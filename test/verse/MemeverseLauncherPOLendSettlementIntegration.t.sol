@@ -147,7 +147,16 @@ contract MemeverseLauncherPOLendSettlementIntegrationTest is Test, MemeverseLaun
                     address(polendImpl),
                     abi.encodeCall(
                         POLendUpgradeable.initialize,
-                        (address(this), 0.1 ether, 10 ether, TREASURY, launcherProxy, address(splitter), address(this))
+                        (
+                            address(this),
+                            0.1 ether,
+                            10 ether,
+                            TREASURY,
+                            launcherProxy,
+                            address(splitter),
+                            address(this),
+                            10000
+                        )
                     )
                 )
             )

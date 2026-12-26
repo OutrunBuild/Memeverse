@@ -21,7 +21,7 @@
 `totalLeveragedDebt = totalLeveragedInterest * 1e18 / market.interestRate`
 - 杠杆资金计入 `totalLeveragedDebt`；`debtCap` 与累计聚合上限预检见 [polend/genesis.md §3](../polend/genesis.md)。
 - `Genesis` 阶段不 mint 杠杆 `uAsset`；只有成功进入 `Locked` 时才由 `POLendUpgradeable.finalizeLeveragedGenesis` mint 推导债务并计入按 `uAsset` 维度的系统债务。
-- `setLeveragedDebtFactor` 只改未来 `None / Genesis` market 的 debt cap / 容量预览口径，不追溯改变已注册 market 利率、已 mint 债务、退款、结算或 claim 账本。
+- `setLeveragedDebtFactor` 只改未来 `None / Genesis` market 的 `debtCap` / `remainingAdditionalInterest` 口径（并因 `creditDebtCap = Math.mulDiv(effectiveDebtCap, creditDebtCapRatio, BPS_BASE)` 同步缩放 `creditDebtCap` 与 `remainingAdditionalCreditInterest`），不追溯改变已注册 market 利率、已 mint 债务、退款、结算或 claim 账本。
 - 杠杆退款、初始 `YT`、残值、PT fee 预兑付与全局结算规则以 [docs/spec/polend/settlement-and-fees.md](../polend/settlement-and-fees.md) 为准。
 
 ### 2.3 Preorder 入账
@@ -44,15 +44,31 @@
   - `remaining = max(cap - preorderState.totalFunds, 0)`
 - `totalLeveragedDebt` 来自 `POLendUpgradeable`。
 - `previewGenesisMakerFees(uint256 verseId) returns (uint256 uAssetFee,uint256 memecoinFee)` 预览可分发 genesis maker fee。该函数与 `quoteDistributionLzFee`（见 §5.4）由独立 view 合约 `MemeverseFeePreviewReader` 暴露，调用地址取 `getLauncherContracts().feePreviewReader`（见 [operations.md §3.3](../../operations.md)）；`previewPreorderCapacity` 由 Launcher 暴露。
-- ABI 前置条件：校验 `verseId` 有效，且 verse stage 必须 `>= Locked`；无效 verse 或阶段不满足时按当前实现错误 revert。
-- 该预览聚合主池 `memecoin/uAsset` claimable fees 与辅助池 gov-fee pools：`uAsset` 侧走 DAO/governor 路径，`memecoin` 侧走 yield vault 路径。
+  - ABI 前置条件：校验 `verseId` 有效，且 verse stage 必须 `>= Locked`；无效 verse 或阶段不满足时按当前实现错误 revert。
+  - 该预览聚合主池 `memecoin/uAsset` claimable fees 与辅助池 gov-fee pools：`uAsset` 侧走 DAO/governor 路径，`memecoin` 侧走 yield vault 路径。
+- `getGenesisLaunchProgress(uint256 verseId) returns (GenesisLaunchProgress memory progress)` 由 `IMemeverseLauncher` / `MemeverseLauncherUpgradeable` 暴露，返回结构体：
+  ```solidity
+  struct GenesisLaunchProgress {
+      uint256 totalNormalFunds;
+      uint256 totalRealLeveragedInterest;
+      uint256 totalRealFunds;
+      uint256 minTotalFund;
+      bool meetMinTotalFund;
+  }
+  ```
+  - ABI 前置条件：未注册 `verseId` 经 `_versIdValidate` revert `InvalidVerseId()`。
+  - 计算口径：所有已注册阶段（`Genesis` / `Locked` / `Refund` / `Unlocked`）均为阶段无关的实时累计计算——读取累计 `totalNormalFunds`、单次调用 `POLendUpgradeable.sol::getTotalRealLeveragedInterest` 与活读当前 `fundMetaDatas[uAsset].minTotalFund`，经 `MemeverseLauncherLib` 共享 pure helper（Solidity 0.8 checked `+`，不做 `MAX_SUPPORTED_TOTAL_GENESIS_FUNDS` 上限 revert）计算 `totalRealFunds = totalNormalFunds + totalRealLeveragedInterest` 与 `meetMinTotalFund = (totalRealFunds >= minTotalFund)`。
+  - 非 `Genesis` 阶段语义：`minTotalFund` 与 `meetMinTotalFund` 反映**当前全局配置下的实时比较值**，不是冻结的历史成盘结果；历史终态须以 `getStageByVerseId(verseId)` 为准。
+  - `Stage.Genesis` 一致性：`meetMinTotalFund` 与 `MemeverseLaunchImpl.sol::_handleGenesisStage` 复用同一 helper，判定完全一致（实际 `changeStage` 进入 `Locked` 另受 `flashGenesis || block.timestamp > endTime` 以及 `totalCreditInterest > 0` 时的 [INV-27](../invariants.md) `GenesisCredit` 暂停态约束）。
 
 ## 3. Locked 时的初始资金部署
 
 ### 3.1 Genesis -> Locked 资金口径
 
-- `Genesis -> Locked` 的 launch gate 单独看是否满足：
-`totalNormalFunds >= minTotalFund || totalLeveragedInterest >= minTotalFund`
+- `Genesis -> Locked` 的 launch gate 采用真实资金 A2 加总口径（排除 `GenesisCredit`）：
+  `totalRealLeveragedInterest = totalLeveragedInterest - totalCreditInterest`
+  `totalRealFunds = totalNormalFunds + totalRealLeveragedInterest`
+  `meetMinTotalFund = (totalRealFunds >= minTotalFund)`
 - 上述门槛只决定能否从 `Genesis` 进入 `Locked`；不等于成功后的部署资金、容量资金或分账资金口径。
 - 成功部署资金口径：
 `totalGenesisFunds = totalNormalFunds + totalLeveragedDebt`

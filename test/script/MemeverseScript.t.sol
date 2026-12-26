@@ -22,6 +22,7 @@ import {IMemeverseRegistrationCenter} from "../../src/verse/interfaces/IMemevers
 import {LzEndpointRegistry} from "../../src/common/omnichain/LzEndpointRegistry.sol";
 import {ILzEndpointRegistry} from "../../src/common/omnichain/interfaces/ILzEndpointRegistry.sol";
 import {MemeverseUniswapHookLens} from "../../src/swap/MemeverseUniswapHookLens.sol";
+import {POLendUpgradeable} from "../../src/polend/POLendUpgradeable.sol";
 import {LauncherReadinessMockBase} from "../mocks/verse/LauncherReadinessMockBase.sol";
 import {MockMessagingComposerEndpoint} from "../mocks/infrastructure/MockMessagingComposerEndpoint.sol";
 
@@ -432,6 +433,36 @@ contract MemeverseScriptHarness is MemeverseScript {
 
     function setBroadcastSender(address sender) external {
         deployer = sender;
+    }
+
+    function setPolendConfigForTest(uint256 interestRate_, uint256 debtFactor_, uint256 ratio_, address treasury_)
+        external
+    {
+        POLEND_INTEREST_RATE = interestRate_;
+        POLEND_LEVERAGED_DEBT_FACTOR = debtFactor_;
+        POLEND_CREDIT_DEBT_CAP_RATIO = ratio_;
+        POLEND_TREASURY = treasury_;
+    }
+
+    function buildPOLendCreationCodeForTest(
+        address implementation,
+        address initialOwner,
+        address launcherProxy,
+        address polSplitterProxy
+    ) external view returns (bytes memory) {
+        return _buildPOLendCreationCode(implementation, initialOwner, launcherProxy, polSplitterProxy);
+    }
+
+    function loadScriptEnvForTest() external {
+        _loadScriptEnv();
+    }
+
+    function polendCreditDebtCapRatioForTest() external view returns (uint256) {
+        return POLEND_CREDIT_DEBT_CAP_RATIO;
+    }
+
+    function verifyPOLendDeploymentConfigForTest(address polendAddr, address initialOwner) external view {
+        _verifyPOLendDeploymentConfig(polendAddr, initialOwner);
     }
 }
 
@@ -2208,6 +2239,70 @@ contract MemeverseScriptTest is Test {
 
         vm.expectRevert("STAKER_ENDPOINT_NOT_READY");
         script.requireDeploymentReady(address(0), address(0));
+    }
+
+    function testBuildPOLendCreationCode_EncodesCreditDebtCapRatio() external {
+        POLendUpgradeable impl = new POLendUpgradeable();
+        uint256[3] memory ratios = [uint256(0), 5000, 10000];
+        for (uint256 i; i < ratios.length; ++i) {
+            script.setPolendConfigForTest(1e17, 10e18, ratios[i], address(0x7EA5));
+            bytes memory code =
+                script.buildPOLendCreationCodeForTest(address(impl), address(this), address(0x1111), address(0x2222));
+            address proxy = _deployFromCreationCode(code);
+            POLendUpgradeable deployed = POLendUpgradeable(proxy);
+            assertEq(deployed.creditDebtCapRatio(), ratios[i], "ratio encoded into initialize");
+            assertEq(deployed.owner(), address(this), "owner set");
+            assertEq(deployed.treasury(), address(0x7EA5), "treasury set");
+        }
+    }
+
+    function testBuildPOLendCreationCode_RevertsWhenCreditDebtCapRatioAboveBps() external {
+        POLendUpgradeable impl = new POLendUpgradeable();
+        script.setPolendConfigForTest(1e17, 10e18, 10001, address(0x7EA5));
+
+        vm.expectRevert("POLEND_CREDIT_DEBT_CAP_RATIO_OVERFLOW");
+        script.buildPOLendCreationCodeForTest(address(impl), address(this), address(0x1111), address(0x2222));
+    }
+
+    function testVerifyPOLendDeploymentConfig_ChecksOwnerTreasuryAndCreditDebtCapRatio() external {
+        POLendUpgradeable impl = new POLendUpgradeable();
+        script.setPolendConfigForTest(1e17, 10e18, 5000, address(0x7EA5));
+        bytes memory code =
+            script.buildPOLendCreationCodeForTest(address(impl), address(this), address(0x1111), address(0x2222));
+        address proxy = _deployFromCreationCode(code);
+
+        script.verifyPOLendDeploymentConfigForTest(proxy, address(this));
+
+        vm.expectRevert("POLEND_OWNER_MISMATCH");
+        script.verifyPOLendDeploymentConfigForTest(proxy, address(0xD00D));
+
+        script.setPolendConfigForTest(1e17, 10e18, 5000, address(0x7EA6));
+        vm.expectRevert("POLEND_TREASURY_MISMATCH");
+        script.verifyPOLendDeploymentConfigForTest(proxy, address(this));
+
+        script.setPolendConfigForTest(1e17, 10e18, 5001, address(0x7EA5));
+        vm.expectRevert("POLEND_CREDIT_DEBT_CAP_RATIO_MISMATCH");
+        script.verifyPOLendDeploymentConfigForTest(proxy, address(this));
+    }
+
+    function testLoadScriptEnv_ReadsRequiredCreditDebtCapRatio() external {
+        _setOnboardEnv(address(script), address(0), address(0), LZ_ENDPOINT_REGISTRY);
+        vm.setEnv("OUTRUN_DEPLOYER", vm.toString(address(0xD0E5)));
+        vm.setEnv("POLEND_INTEREST_RATE", "100000000000000000");
+        vm.setEnv("POLEND_LEVERAGED_DEBT_FACTOR", "10000000000000000000");
+        vm.setEnv("POLEND_CREDIT_DEBT_CAP_RATIO", "5000");
+        vm.setEnv("POLEND_TREASURY", vm.toString(address(0x7EA5)));
+        vm.setEnv("PROTOCOL_TREASURY", vm.toString(address(0xBEEF)));
+
+        script.loadScriptEnvForTest();
+        assertEq(script.polendCreditDebtCapRatioForTest(), 5000, "required env ratio loaded");
+    }
+
+    function _deployFromCreationCode(bytes memory creationCode) internal returns (address deployed) {
+        assembly ("memory-safe") {
+            deployed := create(0, add(creationCode, 0x20), mload(creationCode))
+        }
+        require(deployed != address(0), "CREATE_FAILED");
     }
 
     function _setOnboardEnv(address center, address router, address hook, address endpointRegistry) private {

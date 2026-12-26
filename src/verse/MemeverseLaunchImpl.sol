@@ -277,8 +277,10 @@ contract MemeverseLaunchImpl layout at erc7201("outrun.storage.MemeverseLauncher
     }
 
     /// @notice Resolves a verse out of the Genesis stage: into `Locked` (successful launch) or `Refund` (missed min).
-    /// @dev Launch readiness is judged against actual uAsset paid (interest), while post-launch fund sizing uses the
-    /// derived debt principal.
+    /// @dev Launch readiness compares real uAsset committed (`totalNormalFunds + totalRealLeveragedInterest`,
+    ///      excluding GenesisCredit) against live `minTotalFund` via `MemeverseLauncherLib.meetsMinTotalFund`.
+    ///      Post-launch pool sizing, `finalizeLeveragedGenesis`, and `markRefundable` continue to use the derived
+    ///      debt principal (`totalLeveragedDebt`, which includes credit-derived debt).
     function _handleGenesisStage(uint256 verseId, uint256 currentTime, IMemeverseLauncher.Memeverse storage verse)
         internal
         returns (IMemeverseLauncher.Stage currentStage)
@@ -287,13 +289,13 @@ contract MemeverseLaunchImpl layout at erc7201("outrun.storage.MemeverseLauncher
         address _polSplitter = memeverseLauncherStorage.polSplitter;
         address uAsset = verse.uAsset;
         uint256 minTotalFund = memeverseLauncherStorage.fundMetaDatas[uAsset].minTotalFund;
-        uint256 totalLeveragedInterest = IPOLend(_polend).getTotalLeveragedInterest(verseId);
+        uint256 totalRealLeveragedInterest = IPOLend(_polend).getTotalRealLeveragedInterest(verseId);
         uint256 totalLeveragedDebt = IPOLend(_polend).getTotalLeveragedDebt(verseId);
-        // The launch gate measures paid interest (real uAsset users committed), not the derived debt principal;
-        // `totalLeveragedDebt` is only used downstream to size the four deployment pools.
-        bool leveragedLaunchReady = totalLeveragedInterest >= minTotalFund;
-        bool meetMinTotalFund =
-            memeverseLauncherStorage.totalNormalFunds[verseId] >= minTotalFund || leveragedLaunchReady;
+        // The launch gate sums normal funds and real-uAsset leveraged interest (excluding GenesisCredit),
+        // not the derived debt principal; `totalLeveragedDebt` still drives finalize, refund, and pool sizing.
+        bool meetMinTotalFund = MemeverseLauncherLib.meetsMinTotalFund(
+            memeverseLauncherStorage.totalNormalFunds[verseId], totalRealLeveragedInterest, minTotalFund
+        );
         uint256 endTime = verse.endTime;
 
         if ((verse.flashGenesis && meetMinTotalFund) || (currentTime > endTime && meetMinTotalFund)) {

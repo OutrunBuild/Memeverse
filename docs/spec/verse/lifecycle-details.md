@@ -69,6 +69,7 @@ Memeverse 的主路径可以概括为：
 
 - `totalGenesisFunds = totalNormalFunds + totalLeveragedDebt`
 - owner 后续调整 `leveragedDebtFactor` 时，只影响仍处于 `None / Genesis` 且 Launcher verse 仍在 `Genesis` 的 market 后续可新增杠杆容量；不会回写已进入 `Locked / Settled / Refund` 的市场利率、已 mint 债务、退款、结算或 claim 结果。
+- `Genesis -> Locked` 成盘门槛采用真实资金 A2 加总口径（排除 `GenesisCredit`），且单 Verse `GenesisCredit` 债务受 `creditDebtCapRatio` 子上限约束（非追溯调整，见 [polend/genesis.md §3 / §4.1](../polend/genesis.md)）；进度预览见 `getGenesisLaunchProgress(verseId)`（[verse/accounting.md §2.4](accounting.md)）。
 - 成功路径只按 `totalGenesisFunds = totalNormalFunds + totalLeveragedDebt` 计创世部署资金，preorder 不计入该口径，且必须满足 `totalGenesisFunds <= MAX_SUPPORTED_TOTAL_GENESIS_FUNDS`，其中 `MAX_SUPPORTED_TOTAL_GENESIS_FUNDS = type(uint128).max`。
 - Genesis 期新增杠杆受 `debtCap` 与累计聚合上限双重预检约束（见 [polend/genesis.md §3](../polend/genesis.md)）。
 

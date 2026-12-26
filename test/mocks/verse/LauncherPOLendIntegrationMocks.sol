@@ -396,6 +396,7 @@ contract MockPOLendForPOLendIntegration {
     MockERC20 internal immutable uAsset;
     uint256 internal totalLeveragedDebt_;
     uint256 internal totalLeveragedInterest_;
+    uint256 internal totalCreditInterest_;
     uint128 public mockSettlementDustReserve;
     uint128 public maxSettlementDustReserve = type(uint128).max;
     uint256 public lastFundSettlementDustReserveAmount;
@@ -423,6 +424,11 @@ contract MockPOLendForPOLendIntegration {
     function setTotalLeveragedInterest(uint256 verseId, uint256 amount) external {
         verseId;
         totalLeveragedInterest_ = amount;
+    }
+
+    function setTotalCreditInterest(uint256 verseId, uint256 amount) external {
+        verseId;
+        totalCreditInterest_ = amount;
     }
 
     function setLendMarket(address pt, address yt) external {
@@ -454,6 +460,10 @@ contract MockPOLendForPOLendIntegration {
         return totalLeveragedInterest_;
     }
 
+    function getTotalRealLeveragedInterest(uint256) external view returns (uint256) {
+        return totalLeveragedInterest_ - totalCreditInterest_;
+    }
+
     function getUserLeveragedDebt(uint256, address user) external pure returns (uint256) {
         if (user == address(0)) revert IPOLend.ZeroInput();
         return 0;
@@ -466,6 +476,8 @@ contract MockPOLendForPOLendIntegration {
 
     function getLeveragedDebtInfo(uint256) external view returns (IPOLend.LeveragedDebtInfo memory info) {
         info.totalLeveragedInterest = totalLeveragedInterest_;
+        info.totalRealLeveragedInterest = totalLeveragedInterest_ - totalCreditInterest_;
+        info.totalCreditInterest = totalCreditInterest_;
         info.totalLeveragedDebt = totalLeveragedDebt_;
         info.interestRate = market.interestRate;
     }

@@ -680,6 +680,7 @@
             "test/verse/MemeverseLauncherSwapIntegration.t.sol",
             "test/verse/MemeverseLauncherPOLendSettlementIntegration.t.sol",
             "test/verse/MemeverseLauncherTripleAbsentSettlement.t.sol",
+            "test/verse/MemeverseLauncherCreditLaunchGate.t.sol",
             "test/verse/MemeverseLauncherSiblingDirectCall.t.sol"
           ,
             "test/verse/MemeverseLauncherPreorderIntegration.t.sol"
@@ -688,6 +689,7 @@
             "test/verse/MemeverseLauncherSwapIntegration.t.sol",
             "test/verse/MemeverseLauncherPOLendSettlementIntegration.t.sol",
             "test/verse/MemeverseLauncherTripleAbsentSettlement.t.sol",
+            "test/verse/MemeverseLauncherCreditLaunchGate.t.sol",
             "test/verse/MemeverseLauncherSiblingDirectCall.t.sol"
           ],
           "id": "launcher-integration",

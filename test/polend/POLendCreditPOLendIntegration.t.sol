@@ -97,11 +97,10 @@ contract IntegrationLauncher {
         return _stages[verseId];
     }
 
-    /// @dev Mirrors `MemeverseLauncherUpgradeable._handleGenesisStage` launch gate: a verse leaves Genesis when
-    ///      `totalNormalFunds >= minTotalFund || totalLeveragedInterest >= minTotalFund`. Credit-funded
-    ///      interest counts toward the second clause, so a pure-credit self-bootstrap
-    ///      (`totalNormalFunds == 0`) can still lock. Only the gate + stage transition are simulated;
-    ///      the real launcher's post-lock deploy/markRefundable paths are out of scope here.
+    /// @dev Mirrors `MemeverseLaunchImpl._handleGenesisStage` launch gate: a verse leaves Genesis when
+    ///      `totalNormalFunds + totalRealLeveragedInterest >= minTotalFund` (GenesisCredit excluded).
+    ///      On `Genesis -> Refund`, calls `markRefundable` when `totalLeveragedDebt != 0` so credit-only
+    ///      participants can reclaim escrowed GenesisCredit.
     function changeStage(uint256 verseId) external returns (IMemeverseLauncher.Stage) {
         IMemeverseLauncher.Stage current = _stages[verseId];
         require(
@@ -112,10 +111,9 @@ contract IntegrationLauncher {
 
         address uAsset = _uAssets[verseId];
         uint256 minTotalFund = _minTotalFunds[uAsset];
-        uint256 totalLeveragedInterest = IPOLend(_polend).getTotalLeveragedInterest(verseId);
-        // Launch gate OR condition: normal funds OR aggregate leveraged interest (incl. credit) clears
-        // the bar. This is the clause that lets credit alone self-bootstrap a launch.
-        bool meetMinTotalFund = _normalFunds[verseId] >= minTotalFund || totalLeveragedInterest >= minTotalFund;
+        uint256 totalRealLeveragedInterest = IPOLend(_polend).getTotalRealLeveragedInterest(verseId);
+        uint256 totalLeveragedDebt = IPOLend(_polend).getTotalLeveragedDebt(verseId);
+        bool meetMinTotalFund = _normalFunds[verseId] + totalRealLeveragedInterest >= minTotalFund;
         uint128 endTime = _endTimes[verseId];
 
         if ((_flashGenesis[verseId] && meetMinTotalFund) || (block.timestamp > endTime && meetMinTotalFund)) {
@@ -124,6 +122,7 @@ contract IntegrationLauncher {
         }
         require(block.timestamp > endTime, IMemeverseLauncher.StillInGenesisStage(endTime));
         _stages[verseId] = IMemeverseLauncher.Stage.Refund;
+        if (totalLeveragedDebt != 0) IPOLend(_polend).markRefundable(verseId);
         return IMemeverseLauncher.Stage.Refund;
     }
 
@@ -251,10 +250,33 @@ contract GenesisCreditPOLendIntegration is Test {
         address splitter_,
         address creditFactory_
     ) internal returns (POLendUpgradeable) {
+        return _deployPOLendWithRatio(
+            interestRate, leveragedDebtFactor, treasury, launcher_, splitter_, creditFactory_, 10000
+        );
+    }
+
+    function _deployPOLendWithRatio(
+        uint256 interestRate,
+        uint256 leveragedDebtFactor,
+        address treasury,
+        address launcher_,
+        address splitter_,
+        address creditFactory_,
+        uint256 creditDebtCapRatio
+    ) internal returns (POLendUpgradeable) {
         POLendUpgradeable impl = new POLendUpgradeable();
         bytes memory data = abi.encodeCall(
             POLendUpgradeable.initialize,
-            (address(this), interestRate, leveragedDebtFactor, treasury, launcher_, splitter_, creditFactory_)
+            (
+                address(this),
+                interestRate,
+                leveragedDebtFactor,
+                treasury,
+                launcher_,
+                splitter_,
+                creditFactory_,
+                creditDebtCapRatio
+            )
         );
         return POLendUpgradeable(address(new ERC1967Proxy(address(impl), data)));
     }
@@ -417,18 +439,13 @@ contract GenesisCreditPOLendIntegration is Test {
         assertEq(memecoin.balanceOf(BOB_REC), 30 ether, "bob recipient memecoin");
     }
 
-    // ===== Credit-only self-bootstrap: credit interest alone clears the launch gate =====
+    // ===== Credit-only self-bootstrap rejected: credit does not count toward launch gate =====
 
-    /// @dev No normal funds and no real leveraged participation. Two users pay GenesisCredit until
-    ///      `totalLeveragedInterest >= minTotalFund`, which satisfies the launch gate's OR condition
-    ///      (`totalNormalFunds >= minTotalFund || totalLeveragedInterest >= minTotalFund`) even though
-    ///      `totalNormalFunds == 0`. The verse locks, then finalize mints debt from the credit-derived
-    ///      interest, skips the real-only dust/treasury sweep (realInterest = 0), and burns the full
-    ///      credit. Also asserts the gate rejects while credit interest is still below minTotalFund,
-    ///      and that at the minimum leveragedDebtFactor the gate-threshold debt lands exactly on the
-    ///      debt cap (capBase collapses to minTotalFund when normalFunds == 0).
-    function test_CreditOnlyBootstrap_LocksWhenCreditFillsMinTotalFundThenFinalizes() external {
-        // Self-bootstrap config: zero normal funds; credit must alone clear minTotalFund.
+    /// @dev Even with `creditDebtCapRatio == 10000` and `flashGenesis == true`, pure GenesisCredit
+    ///      filling the entire debt cap cannot launch a verse. Before `endTime`, `changeStage` reverts
+    ///      `StillInGenesisStage`; after `endTime`, the verse enters `Refund`, `markRefundable` is
+    ///      called, and credit participants reclaim 100% of their escrowed GenesisCredit.
+    function test_CreditOnlyBootstrap_CannotLaunchRefundsAndReturnsCredit() external {
         uint256 minTotalFund = 150 ether;
         launcher.setGenesisFunds(VERSE_ID, 0);
         launcher.setMinTotalFund(address(uAsset), minTotalFund);
@@ -436,69 +453,146 @@ contract GenesisCreditPOLendIntegration is Test {
         launcher.setEndTime(VERSE_ID, endTime);
         launcher.setFlashGenesis(VERSE_ID, true);
 
-        // --- Partial credit (50) is below minTotalFund (150): gate not met, changeStage rejects ---
+        // Fill the entire debt cap using GenesisCredit only (normal = 0, realInterest = 0).
         credit.mint(BOB, 50 ether);
         vm.prank(BOB);
         credit.approve(address(polend), 50 ether);
         vm.prank(BOB);
         polend.leveragedGenesisWithCredit(VERSE_ID, 50 ether, BOB);
 
-        assertEq(launcher.totalNormalFunds(VERSE_ID), 0, "no normal funds");
-        assertEq(polend.getTotalLeveragedInterest(VERSE_ID), 50 ether, "partial credit interest");
-        // totalNormalFunds=0 and totalLeveragedInterest(50) < minTotalFund(150): neither OR clause holds.
-        vm.expectRevert(abi.encodeWithSelector(IMemeverseLauncher.StillInGenesisStage.selector, uint256(endTime)));
-        launcher.changeStage(VERSE_ID);
-        assertEq(
-            uint256(launcher.getStageByVerseId(VERSE_ID)), uint256(IMemeverseLauncher.Stage.Genesis), "still genesis"
-        );
-
-        // --- Top up credit until totalLeveragedInterest == minTotalFund (gate OR clause met) ---
         credit.mint(ALICE, 100 ether);
         vm.prank(ALICE);
         credit.approve(address(polend), 100 ether);
         vm.prank(ALICE);
         polend.leveragedGenesisWithCredit(VERSE_ID, 100 ether, ALICE);
 
-        assertEq(polend.getTotalLeveragedInterest(VERSE_ID), minTotalFund, "credit fills minTotalFund");
+        assertEq(launcher.totalNormalFunds(VERSE_ID), 0, "no normal funds");
+        assertEq(polend.getTotalRealLeveragedInterest(VERSE_ID), 0, "no real leveraged interest");
+        assertEq(polend.getTotalLeveragedInterest(VERSE_ID), minTotalFund, "aggregate interest == minTotalFund");
         assertEq(polend.getTotalCreditInterest(VERSE_ID), minTotalFund, "all interest is credit");
 
-        // capBase = max(normalFunds=0, minTotalFund) = minTotalFund; at the minimum leveragedDebtFactor
-        // (10e18 == 1e36/interestRate) the gate-threshold debt equals the debt cap exactly, so the
-        // credit that just fills the gate is accepted (previewDebt == cap, strict `>` not triggered).
         IPOLend.LeveragedDebtInfo memory info = polend.getLeveragedDebtInfo(VERSE_ID);
-        assertEq(info.totalLeveragedDebt, info.debtCap, "gate-threshold debt lands on cap at min factor");
+        assertEq(info.totalLeveragedDebt, info.debtCap, "credit fills entire debt cap");
 
-        // Launch gate satisfied by credit interest alone: Genesis -> Locked.
+        // Before endTime: flashGenesis cannot trigger because real funds == 0 < minTotalFund.
+        vm.expectRevert(abi.encodeWithSelector(IMemeverseLauncher.StillInGenesisStage.selector, uint256(endTime)));
+        launcher.changeStage(VERSE_ID);
+        assertEq(
+            uint256(launcher.getStageByVerseId(VERSE_ID)), uint256(IMemeverseLauncher.Stage.Genesis), "still genesis"
+        );
+
+        // After endTime: enters Refund and marks the POLend market refundable.
+        vm.warp(uint256(endTime) + 1);
+        assertEq(
+            uint256(launcher.changeStage(VERSE_ID)),
+            uint256(IMemeverseLauncher.Stage.Refund),
+            "pure-credit verse refunds"
+        );
+        assertEq(uint256(polend.getLendMarket(VERSE_ID).state), uint256(IPOLend.MarketState.Refund), "market refund");
+
+        // Both credit participants reclaim 100% of their escrowed GenesisCredit.
+        uint256 bobUAssetBefore = uAsset.balanceOf(BOB_REC);
+        vm.prank(BOB);
+        uint256 bobRealRefund = polend.claimRefund(VERSE_ID, BOB_REC);
+        assertEq(bobRealRefund, 0, "bob real refund is zero");
+        assertEq(credit.balanceOf(BOB_REC), 50 ether, "bob reclaimed full credit");
+        assertEq(uAsset.balanceOf(BOB_REC), bobUAssetBefore, "no uAsset materialized for bob");
+
+        uint256 aliceUAssetBefore = uAsset.balanceOf(ALICE_REC);
+        vm.prank(ALICE);
+        uint256 aliceRealRefund = polend.claimRefund(VERSE_ID, ALICE_REC);
+        assertEq(aliceRealRefund, 0, "alice real refund is zero");
+        assertEq(credit.balanceOf(ALICE_REC), 100 ether, "alice reclaimed full credit");
+        assertEq(uAsset.balanceOf(ALICE_REC), aliceUAssetBefore, "no uAsset materialized for alice");
+
+        assertEq(credit.balanceOf(address(polend)), 0, "polend credit escrow drained");
+    }
+
+    // ===== A2 mixed real funds + pure-normal with pure-credit + creditDebtCapRatio=5000 =====
+
+    function test_MixedRealFunds_NormalPlusRealInterestMeetsMinTotalFund() external {
+        uint256 minTotalFund = 150 ether;
+        launcher.setGenesisFunds(VERSE_ID, 60 ether);
+        launcher.setMinTotalFund(address(uAsset), minTotalFund);
+        uint128 endTime = uint128(block.timestamp + 1 days);
+        launcher.setEndTime(VERSE_ID, endTime);
+        launcher.setFlashGenesis(VERSE_ID, true);
+
+        uAsset.mint(ALICE, 90 ether);
+        vm.prank(ALICE);
+        uAsset.approve(address(polend), 90 ether);
+        vm.prank(ALICE);
+        polend.leveragedGenesis(VERSE_ID, 90 ether, ALICE);
+
+        assertLt(launcher.totalNormalFunds(VERSE_ID), minTotalFund, "normal alone below min");
+        assertLt(polend.getTotalRealLeveragedInterest(VERSE_ID), minTotalFund, "real interest alone below min");
         assertEq(
             uint256(launcher.changeStage(VERSE_ID)),
             uint256(IMemeverseLauncher.Stage.Locked),
-            "credit-only self-bootstrap locks"
+            "mixed real funds lock via A2 sum"
         );
+    }
+
+    function test_NormalMeetsMin_PureCreditLeverage_FinalizesWithoutTreasurySweep() external {
+        uint256 minTotalFund = 150 ether;
+        launcher.setGenesisFunds(VERSE_ID, minTotalFund);
+        launcher.setMinTotalFund(address(uAsset), minTotalFund);
+        uint128 endTime = uint128(block.timestamp + 1 days);
+        launcher.setEndTime(VERSE_ID, endTime);
+        launcher.setFlashGenesis(VERSE_ID, true);
+
+        credit.mint(BOB, 15 ether);
+        vm.prank(BOB);
+        credit.approve(address(polend), 15 ether);
+        vm.prank(BOB);
+        polend.leveragedGenesisWithCredit(VERSE_ID, 15 ether, BOB);
+
+        assertEq(polend.getTotalRealLeveragedInterest(VERSE_ID), 0, "no real leveraged interest");
         assertEq(
-            uint256(launcher.getStageByVerseId(VERSE_ID)), uint256(IMemeverseLauncher.Stage.Locked), "stage locked"
+            uint256(launcher.changeStage(VERSE_ID)),
+            uint256(IMemeverseLauncher.Stage.Locked),
+            "normal meets min with credit-only leverage"
         );
 
-        // --- Finalize: debt minted from credit-derived interest; real slice = 0 so no sweep; burn credit ---
-        uint256 expectedDebt = minTotalFund * 1e18 / 1e17; // interestRate=1e17 => debt = interest * 10 = 1500 ether
-        uint256 creditSupplyBefore = credit.totalSupply();
         uint256 treasuryBefore = uAsset.balanceOf(address(this));
-        (uint128 reserveBefore,) = polend.settlementDustStates(address(uAsset));
-
         vm.prank(address(launcher));
         polend.finalizeLeveragedGenesis(VERSE_ID);
 
-        assertEq(uint256(polend.getLendMarket(VERSE_ID).state), uint256(IPOLend.MarketState.Locked), "market locked");
-        // Aggregate debt is minted to the launcher from the credit-derived interest.
-        assertEq(uAsset.balanceOf(address(launcher)), expectedDebt, "debt minted from credit interest");
-        // realInterest = totalLeveragedInterest - totalCredit = 0 => no treasury sweep, no dust reserve credit.
-        assertEq(uAsset.balanceOf(address(this)), treasuryBefore, "no treasury sweep (real=0)");
-        (uint128 reserveAfter,) = polend.settlementDustStates(address(uAsset));
-        assertEq(uint256(reserveAfter), uint256(reserveBefore), "no dust reserve credited (real=0)");
-        // Full escrowed credit burned in-place; supply reduced by exactly the credit-funded interest.
-        assertEq(credit.balanceOf(address(polend)), 0, "credit escrow burned");
-        assertEq(credit.totalSupply(), creditSupplyBefore - minTotalFund, "credit supply reduced");
-        assertEq(credit.burnedAmount(), minTotalFund, "credit burn recorded");
-        assertEq(polend.getTotalDebtByUAsset(address(uAsset)), expectedDebt, "global debt after finalize");
+        assertEq(uAsset.balanceOf(address(this)), treasuryBefore, "treasury sweep skipped");
+        assertEq(uAsset.balanceOf(address(launcher)), 150 ether, "debt minted from credit");
+        assertEq(credit.burnedAmount(), 15 ether, "credit burned");
+        assertEq(credit.balanceOf(address(polend)), 0, "credit escrow emptied");
+    }
+
+    function test_CreditDebtCapRatio5000_BlocksExcessCreditWhileRealLeverageUnblocked() external {
+        uint256 verseId = 3;
+        POLendUpgradeable polend50 = _deployPOLendWithRatio(
+            1e17, 10e18, address(this), address(launcher), address(splitter), address(creditFactory), 5000
+        );
+        polend50.setMaxSettlementDustReserve(address(uAsset), MAX_DUST);
+        launcher.setVerseUAsset(verseId, address(uAsset));
+        launcher.setGenesisFunds(verseId, 0);
+        launcher.setMinTotalFund(address(uAsset), 100 ether);
+        vm.prank(address(launcher));
+        polend50.registerLendMarket(verseId);
+
+        // debtCap = 1000 ether, creditDebtCap = 500 ether => max credit interest = 50 ether.
+        credit.mint(BOB, 51 ether);
+        vm.prank(BOB);
+        credit.approve(address(polend50), 51 ether);
+        vm.prank(BOB);
+        polend50.leveragedGenesisWithCredit(verseId, 50 ether, BOB);
+
+        vm.prank(BOB);
+        vm.expectRevert(IPOLend.CreditDebtCapExceeded.selector);
+        polend50.leveragedGenesisWithCredit(verseId, 1, BOB);
+
+        // Real leveragedGenesis can still consume the remaining 500 ether debt (50 ether interest).
+        uAsset.mint(ALICE, 50 ether);
+        vm.prank(ALICE);
+        uAsset.approve(address(polend50), 50 ether);
+        vm.prank(ALICE);
+        assertEq(polend50.leveragedGenesis(verseId, 50 ether, ALICE), 500 ether, "real leverage unblocked");
     }
 
     // ===== Mixed pool: two verses sharing one uAsset + one GenesisCredit token =====

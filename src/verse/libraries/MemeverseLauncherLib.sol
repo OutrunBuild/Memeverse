@@ -67,6 +67,48 @@ library MemeverseLauncherLib {
         }
     }
 
+    /// @notice Evaluates whether real genesis funding (`normalFunds + realLeveragedInterest`) meets
+    ///         the configured minimum total fund threshold.
+    /// @dev Plain Solidity 0.8 checked addition: callers already hold the cumulative inputs, so
+    ///      `MemeverseLaunchImpl._handleGenesisStage` reads the scalar bool directly without
+    ///      materializing a `GenesisLaunchProgress` memory struct. The same predicate backs
+    ///      `MemeverseLauncherUpgradeable.getGenesisLaunchProgress`.
+    /// @param normalFunds Cumulative normal genesis uAsset funds for the verse.
+    /// @param realLeveragedInterest Cumulative real-uAsset leveraged interest (excluding GenesisCredit).
+    /// @param minTotalFund Configured minimum total fund threshold for the verse uAsset.
+    /// @return meetMinTotalFund True when `normalFunds + realLeveragedInterest >= minTotalFund`.
+    function meetsMinTotalFund(uint256 normalFunds, uint256 realLeveragedInterest, uint256 minTotalFund)
+        internal
+        pure
+        returns (bool meetMinTotalFund)
+    {
+        meetMinTotalFund = (normalFunds + realLeveragedInterest) >= minTotalFund;
+    }
+
+    /// @notice Aggregates real genesis funding and evaluates whether the launch minimum is met.
+    /// @dev Uses plain Solidity 0.8 checked addition rather than `checkedTotalGenesisFunds`, so
+    ///      read-only progress queries never enforce `MAX_SUPPORTED_TOTAL_GENESIS_FUNDS`. Shared by
+    ///      `MemeverseLaunchImpl._handleGenesisStage` (via `meetsMinTotalFund`) and
+    ///      `MemeverseLauncherUpgradeable.getGenesisLaunchProgress` so execution and preview stay aligned.
+    /// @param normalFunds Cumulative normal genesis uAsset funds for the verse.
+    /// @param realLeveragedInterest Cumulative real-uAsset leveraged interest (excluding GenesisCredit).
+    /// @param minTotalFund Configured minimum total fund threshold for the verse uAsset.
+    /// @return progress Breakdown of real genesis funding and threshold satisfaction.
+    function evaluateGenesisLaunchProgress(uint256 normalFunds, uint256 realLeveragedInterest, uint256 minTotalFund)
+        internal
+        pure
+        returns (IMemeverseLauncher.GenesisLaunchProgress memory progress)
+    {
+        uint256 totalRealFunds = normalFunds + realLeveragedInterest;
+        progress = IMemeverseLauncher.GenesisLaunchProgress({
+            totalNormalFunds: normalFunds,
+            totalRealLeveragedInterest: realLeveragedInterest,
+            totalRealFunds: totalRealFunds,
+            minTotalFund: minTotalFund,
+            meetMinTotalFund: meetsMinTotalFund(normalFunds, realLeveragedInterest, minTotalFund)
+        });
+    }
+
     /// @notice Order two collected pair-fee amounts so the returned tuple matches `(tokenA, tokenB)`
     ///         regardless of pool token0/token1 ordering.
     /// @dev Shared by `MemeverseSettlementImpl._claimPairFees` and `MemeverseFeePreviewReader._mapPairFees`

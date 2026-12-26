@@ -64,6 +64,15 @@ interface IMemeverseLauncher is IMemeverseOFTEnum, ICrossChainSendErrors {
         uint256 fundBasedAmount; // The number of Memecoins minted per raw unit of uAsset (the fundraising token)
     }
 
+    /// @notice Snapshot of real-uAsset genesis funding progress relative to `minTotalFund`.
+    struct GenesisLaunchProgress {
+        uint256 totalNormalFunds;
+        uint256 totalRealLeveragedInterest;
+        uint256 totalRealFunds;
+        uint256 minTotalFund;
+        bool meetMinTotalFund;
+    }
+
     struct GenesisData {
         // uint128 narrows safely because `_genesis` rejects any deposit whose projected total genesis funds
         // exceeds MemeverseLauncherLib.MAX_SUPPORTED_TOTAL_GENESIS_FUNDS (= uint128.max) before this field is
@@ -197,6 +206,17 @@ interface IMemeverseLauncher is IMemeverseOFTEnum, ICrossChainSendErrors {
     /// @param verseId Verse id to inspect.
     /// @return remaining Remaining aggregate capacity for `totalNormalFunds + totalLeveragedDebt`.
     function remainingGenesisCapacity(uint256 verseId) external view returns (uint256 remaining);
+
+    /// @notice Returns real-uAsset genesis funding progress against the current `minTotalFund`.
+    /// @dev Reverts `InvalidVerseId` when `verseId` is unregistered. Reads cumulative `totalNormalFunds`,
+    ///      `IPOLend.getTotalRealLeveragedInterest(verseId)`, and live `fundMetaDatas[uAsset].minTotalFund`
+    ///      across all registered stages (stage-agnostic live read, not a frozen historical outcome):
+    ///      outside `Stage.Genesis`, subsequent `setFundMetaData` updates change `minTotalFund` and
+    ///      `meetMinTotalFund`, so callers checking terminal status should read `getStageByVerseId`.
+    ///      In `Stage.Genesis`, `meetMinTotalFund` matches the funding gate evaluated by `changeStage`.
+    /// @param verseId Verse id to inspect.
+    /// @return progress Real-fund launch progress snapshot.
+    function getGenesisLaunchProgress(uint256 verseId) external view returns (GenesisLaunchProgress memory progress);
 
     /// @notice Resolves a memecoin back to its registered verse id.
     /// @dev Returns zero when the memecoin has never been registered through the launcher.

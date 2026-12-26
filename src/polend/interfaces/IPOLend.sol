@@ -38,12 +38,31 @@ interface IPOLend {
         uint256 residualMemecoin;
     }
 
+    /// @notice Consolidated leveraged-debt snapshot for a registered verse.
+    /// @dev Field order is positional ABI: 1-3 are interest raw units (real + GenesisCredit); 4 is
+    ///      derived uAsset debt principal (`interest * 1e18 / interestRate`, debt units); 5 is the
+    ///      1e18-scaled fixed market rate in `(0, 1e18]`; 6-9 are effective capacity figures.
     struct LeveragedDebtInfo {
+        /// @notice Combined interest paid into the verse (`real + credit`, 18-dec raw units).
         uint256 totalLeveragedInterest;
+        /// @notice Real-uAsset sliced interest (`totalLeveragedInterest - totalCreditInterest`, 18-dec raw units).
+        uint256 totalRealLeveragedInterest;
+        /// @notice GenesisCredit sliced interest (18-dec raw units).
+        uint256 totalCreditInterest;
+        /// @notice Derived aggregate leveraged debt principal (`totalLeveragedInterest * 1e18 / interestRate`, 18-dec raw units).
         uint256 totalLeveragedDebt;
+        /// @notice Fixed market interest rate at registration (1e18-scaled, `(0, 1e18]`).
         uint256 interestRate;
+        /// @notice Effective total debt cap clamped by aggregate genesis funds (debt units); `0` when inactive/closed.
         uint256 debtCap;
+        /// @notice Max additional combined interest fitting under `debtCap` (interest raw units); `0` when inactive/closed.
         uint256 remainingAdditionalInterest;
+        /// @notice Credit sub-cap (`Math.mulDiv(debtCap, creditDebtCapRatio, 10000)`, debt units); `0` when inactive/closed.
+        uint256 creditDebtCap;
+        /// @notice Additional Credit interest headroom under BOTH total and credit sub-caps.
+        /// @dev Equals `min(remainingAdditionalInterest, remainingCreditSubCap)` (interest raw units), NOT isolated sub-cap
+        ///      headroom when the shared total `debtCap` is tighter; `0` when inactive/closed.
+        uint256 remainingAdditionalCreditInterest;
     }
 
     struct SettlementDustState {
@@ -55,6 +74,9 @@ interface IPOLend {
     error InvalidClaim();
     error InvalidConfig();
     error DebtCapExceeded();
+    /// @notice Reverts when `leveragedGenesisWithCredit` would push a verse's credit-derived
+    ///         leveraged debt above the single-verse credit debt sub-cap (`creditDebtCap`).
+    error CreditDebtCapExceeded();
     error PermissionDenied();
     error ZeroInput();
     error SettlementDustReserveExceeded(uint256 amount, uint256 capacity);
@@ -72,6 +94,10 @@ interface IPOLend {
     event ProtocolTreasuryChanged(address indexed oldTreasury, address indexed newTreasury);
     event DefaultInterestRateChanged(uint256 oldRate, uint256 newRate);
     event LeveragedDebtFactorChanged(uint256 oldFactor, uint256 newFactor);
+    /// @notice Emitted when the owner updates the single-verse GenesisCredit debt sub-cap ratio.
+    /// @param oldRatio Previous ratio in basis points (`0..10000`).
+    /// @param newRatio New ratio in basis points (`0..10000`).
+    event CreditDebtCapRatioChanged(uint256 oldRatio, uint256 newRatio);
     event LeveragedGenesis(
         uint256 indexed verseId, address indexed payer, address indexed user, uint256 interestAmount
     );
@@ -152,6 +178,13 @@ interface IPOLend {
 
     function setLeveragedDebtFactor(uint256 newFactor) external;
 
+    /// @notice Update the single-verse GenesisCredit debt sub-cap ratio (onlyOwner).
+    /// @dev Reverts `InvalidConfig` if `newRatio > 10000` (`0` pauses new credit entries; `10000`
+    ///      disables the independent sub-cap). Non-retroactive: only affects subsequent
+    ///      `leveragedGenesisWithCredit` writes and capacity previews for active Genesis markets.
+    /// @param newRatio New ratio in basis points (`0..10000`).
+    function setCreditDebtCapRatio(uint256 newRatio) external;
+
     function setMaxSettlementDustReserve(address uAsset, uint128 maxReserve) external;
 
     function setCreditFactory(address newFactory) external;
@@ -172,6 +205,11 @@ interface IPOLend {
     /// @notice Open or add to a leveraged-genesis position by paying interest in GenesisCredit
     ///         instead of the verse's uAsset. The credit token is escrowed (not burned) by POLendUpgradeable.
     ///         Pulled from the payer (`msg.sender`); the position is credited to `user`.
+    /// @dev Reverts in strict precedence: aggregate genesis-funds ceiling `InvalidConfig()`, total debt
+    ///      cap `DebtCapExceeded()`, then single-verse credit sub-cap `CreditDebtCapExceeded()` where
+    ///      `previewCreditDebt > Math.mulDiv(effectiveDebtCap, creditDebtCapRatio, 10000)` (equivalently
+    ///      `nextTotalCreditInterest > ((creditDebtCap + 1) * rate - 1) / 1e18`). Also reverts
+    ///      `NoCreditForUAsset()` / `CreditDecimalsMismatch` when first resolving the verse credit token.
     /// @param verseId Memeverse identifier.
     /// @param creditAmount Amount of GenesisCredit to escrow as interest.
     /// @param user Address credited with the leveraged position (may differ from the payer).
@@ -208,9 +246,29 @@ interface IPOLend {
 
     function settlementDustStates(address uAsset) external view returns (uint128 reserve, uint128 maxReserve);
 
+    /// @notice Returns the single-verse GenesisCredit debt sub-cap ratio in basis points (`0..10000`).
+    /// @return Configured ratio applied to the clamped effective debt cap.
+    function creditDebtCapRatio() external view returns (uint256);
+
+    /// @notice Consolidated leveraged-debt snapshot for a registered verse.
+    /// @dev Reverts `InvalidState()` when the verse market is unregistered (`market.interestRate == 0`).
+    ///      For all registered `MarketState`s (`None`/`Genesis`/`Locked`/`Settled`/`Refund`, regardless of
+    ///      `maxReserve`), fields 1-5 hold cumulative totals and rate (`None` => `0` totals). Fields 6-9
+    ///      (capacity figures) are computed only while market is `None`/`Genesis`, `maxReserve > 0`,
+    ///      Launcher is in `Stage.Genesis`, and `totalNormalFunds < MAX_SUPPORTED_TOTAL_GENESIS_FUNDS`;
+    ///      in all other states/conditions all four capacity fields return `0`.
+    /// @param verseId Verse identifier.
+    /// @return LeveragedDebtInfo struct with totals, rate, and capacity headroom.
     function getLeveragedDebtInfo(uint256 verseId) external view returns (LeveragedDebtInfo memory);
 
     function getTotalLeveragedInterest(uint256 verseId) external view returns (uint256);
+
+    /// @notice Real-uAsset leveraged interest slice for a verse (aggregate minus GenesisCredit).
+    /// @dev Returns `0` when the verse market is unregistered, matching `getTotalLeveragedInterest`
+    ///      and `getTotalCreditInterest`.
+    /// @param verseId Verse identifier.
+    /// @return Real-uAsset interest paid into the verse's leveraged genesis.
+    function getTotalRealLeveragedInterest(uint256 verseId) external view returns (uint256);
 
     function getTotalCreditInterest(uint256 verseId) external view returns (uint256);
 

@@ -133,7 +133,7 @@ contract POLRedeemMemecoinLockTest is Test, MemeverseLauncherTestHelper {
                     address(polendImpl),
                     abi.encodeCall(
                         POLendUpgradeable.initialize,
-                        (address(this), 1e17, 10e18, address(this), launcherProxy, address(0xD12), address(this))
+                        (address(this), 1e17, 10e18, address(this), launcherProxy, address(0xD12), address(this), 10000)
                     )
                 )
             )
@@ -256,7 +256,16 @@ contract POLendDonationSettlementTest is Test, POLendStorageHelper {
                     address(implementation),
                     abi.encodeCall(
                         POLendUpgradeable.initialize,
-                        (address(this), 1e17, 10e18, address(this), address(launcher), address(splitter), address(this))
+                        (
+                            address(this),
+                            1e17,
+                            10e18,
+                            address(this),
+                            address(launcher),
+                            address(splitter),
+                            address(this),
+                            10000
+                        )
                     )
                 )
             )
@@ -511,7 +520,16 @@ contract ResidualSolvencyHandler is Test {
                     address(implementation),
                     abi.encodeCall(
                         POLendUpgradeable.initialize,
-                        (address(this), 1e17, 10e18, address(this), address(launcher), address(0xD12), address(this))
+                        (
+                            address(this),
+                            1e17,
+                            10e18,
+                            address(this),
+                            address(launcher),
+                            address(0xD12),
+                            address(this),
+                            10000
+                        )
                     )
                 )
             )

@@ -35,6 +35,7 @@ contract POLendTest is Test, POLendStorageHelper {
     event ProtocolTreasuryChanged(address indexed oldTreasury, address indexed newTreasury);
     event DefaultInterestRateChanged(uint256 oldRate, uint256 newRate);
     event LeveragedDebtFactorChanged(uint256 oldFactor, uint256 newFactor);
+    event CreditDebtCapRatioChanged(uint256 oldRatio, uint256 newRatio);
     event LeveragedGenesis(
         uint256 indexed verseId, address indexed payer, address indexed user, uint256 interestAmount
     );
@@ -139,9 +140,33 @@ contract POLendTest is Test, POLendStorageHelper {
         address splitter_,
         address creditFactory_
     ) internal returns (POLendUpgradeable deployed) {
+        return _deployPOLendWithRatio(
+            implementation, interestRate, leveragedDebtFactor, treasury, launcher_, splitter_, creditFactory_, 10000
+        );
+    }
+
+    function _deployPOLendWithRatio(
+        POLendUpgradeable implementation,
+        uint256 interestRate,
+        uint256 leveragedDebtFactor,
+        address treasury,
+        address launcher_,
+        address splitter_,
+        address creditFactory_,
+        uint256 creditDebtCapRatio_
+    ) internal returns (POLendUpgradeable deployed) {
         bytes memory data = abi.encodeCall(
             POLendUpgradeable.initialize,
-            (address(this), interestRate, leveragedDebtFactor, treasury, launcher_, splitter_, creditFactory_)
+            (
+                address(this),
+                interestRate,
+                leveragedDebtFactor,
+                treasury,
+                launcher_,
+                splitter_,
+                creditFactory_,
+                creditDebtCapRatio_
+            )
         );
         return POLendUpgradeable(address(new ERC1967Proxy(address(implementation), data)));
     }
@@ -233,7 +258,7 @@ contract POLendTest is Test, POLendStorageHelper {
 
         vm.expectRevert(INVALID_INITIALIZATION_SELECTOR);
         implementation.initialize(
-            address(this), 1e17, 10e18, address(this), address(launcher), address(splitter), address(this)
+            address(this), 1e17, 10e18, address(this), address(launcher), address(splitter), address(this), 10000
         );
     }
 
@@ -859,14 +884,17 @@ contract POLendTest is Test, POLendStorageHelper {
 
     function testGetLeveragedDebtInfo_ReturnsZeroCapacityWhenDustCapUnset() external {
         seedSettlementDustStateForTest(address(polend), address(uAsset), 0, 0);
-        (uint256 totalInterest, uint256 totalDebt, uint256 rate, uint256 debtCap, uint256 remaining) =
-            _getLeveragedDebtInfo(VERSE_ID);
+        IPOLend.LeveragedDebtInfo memory info = _getLeveragedDebtInfo(VERSE_ID);
 
-        assertEq(totalInterest, 0, "interest");
-        assertEq(totalDebt, 0, "debt");
-        assertEq(rate, 1e17, "rate");
-        assertEq(debtCap, 0, "debt cap");
-        assertEq(remaining, 0, "remaining");
+        assertEq(info.totalLeveragedInterest, 0, "interest");
+        assertEq(info.totalRealLeveragedInterest, 0, "real interest");
+        assertEq(info.totalCreditInterest, 0, "credit interest");
+        assertEq(info.totalLeveragedDebt, 0, "debt");
+        assertEq(info.interestRate, 1e17, "rate");
+        assertEq(info.debtCap, 0, "debt cap");
+        assertEq(info.remainingAdditionalInterest, 0, "remaining");
+        assertEq(info.creditDebtCap, 0, "credit debt cap");
+        assertEq(info.remainingAdditionalCreditInterest, 0, "remaining credit");
     }
 
     function testFinalizeLeveragedGenesis_LocksMarketMintsDebtAndSweepsInterest() external {
@@ -1932,13 +1960,16 @@ contract POLendTest is Test, POLendStorageHelper {
 
     function testGetLeveragedDebtInfo_CoversGenesisCapAndClosedStates() external {
         polend.setMaxSettlementDustReserve(address(uAsset), uint128(MAX_SETTLEMENT_DUST));
-        (uint256 totalInterest, uint256 totalDebt, uint256 rate, uint256 debtCap, uint256 remaining) =
-            _getLeveragedDebtInfo(VERSE_ID);
-        assertEq(totalInterest, 0, "none interest");
-        assertEq(totalDebt, 0, "none debt");
-        assertEq(rate, 1e17, "rate");
-        assertEq(debtCap, 10_000 ether, "none cap");
-        assertEq(remaining, 1_000 ether, "none remaining");
+        IPOLend.LeveragedDebtInfo memory info = _getLeveragedDebtInfo(VERSE_ID);
+        assertEq(info.totalLeveragedInterest, 0, "none interest");
+        assertEq(info.totalRealLeveragedInterest, 0, "none real interest");
+        assertEq(info.totalCreditInterest, 0, "none credit interest");
+        assertEq(info.totalLeveragedDebt, 0, "none debt");
+        assertEq(info.interestRate, 1e17, "rate");
+        assertEq(info.debtCap, 10_000 ether, "none cap");
+        assertEq(info.remainingAdditionalInterest, 1_000 ether, "none remaining");
+        assertEq(info.creditDebtCap, 10_000 ether, "none credit cap");
+        assertEq(info.remainingAdditionalCreditInterest, 1_000 ether, "none remaining credit");
 
         uAsset.mint(ALICE, 10 ether);
         vm.prank(ALICE);
@@ -1946,22 +1977,30 @@ contract POLendTest is Test, POLendStorageHelper {
         vm.prank(ALICE);
         polend.leveragedGenesis(VERSE_ID, 10 ether, ALICE);
 
-        (totalInterest, totalDebt, rate, debtCap, remaining) = _getLeveragedDebtInfo(VERSE_ID);
-        assertEq(totalInterest, 10 ether, "genesis interest");
-        assertEq(totalDebt, 100 ether, "genesis debt");
-        assertEq(rate, 1e17, "genesis rate");
-        assertEq(debtCap, 10_000 ether, "genesis cap");
-        assertEq(remaining, 990 ether, "genesis remaining");
+        info = _getLeveragedDebtInfo(VERSE_ID);
+        assertEq(info.totalLeveragedInterest, 10 ether, "genesis interest");
+        assertEq(info.totalRealLeveragedInterest, 10 ether, "genesis real interest");
+        assertEq(info.totalCreditInterest, 0, "genesis credit interest");
+        assertEq(info.totalLeveragedDebt, 100 ether, "genesis debt");
+        assertEq(info.interestRate, 1e17, "genesis rate");
+        assertEq(info.debtCap, 10_000 ether, "genesis cap");
+        assertEq(info.remainingAdditionalInterest, 990 ether, "genesis remaining");
+        assertEq(info.creditDebtCap, 10_000 ether, "genesis credit cap");
+        assertEq(info.remainingAdditionalCreditInterest, 990 ether, "genesis remaining credit");
 
         setLockedStateForTest(address(polend), VERSE_ID, 0);
-        (,,, debtCap, remaining) = _getLeveragedDebtInfo(VERSE_ID);
-        assertEq(debtCap, 0, "locked cap");
-        assertEq(remaining, 0, "locked remaining");
+        info = _getLeveragedDebtInfo(VERSE_ID);
+        assertEq(info.debtCap, 0, "locked cap");
+        assertEq(info.remainingAdditionalInterest, 0, "locked remaining");
+        assertEq(info.creditDebtCap, 0, "locked credit cap");
+        assertEq(info.remainingAdditionalCreditInterest, 0, "locked remaining credit");
 
         setRefundStateForTest(address(polend), VERSE_ID);
-        (,,, debtCap, remaining) = _getLeveragedDebtInfo(VERSE_ID);
-        assertEq(debtCap, 0, "refund cap");
-        assertEq(remaining, 0, "refund remaining");
+        info = _getLeveragedDebtInfo(VERSE_ID);
+        assertEq(info.debtCap, 0, "refund cap");
+        assertEq(info.remainingAdditionalInterest, 0, "refund remaining");
+        assertEq(info.creditDebtCap, 0, "refund credit cap");
+        assertEq(info.remainingAdditionalCreditInterest, 0, "refund remaining credit");
 
         _expectLowLevelRevert(
             abi.encodeWithSignature("getLeveragedDebtInfo(uint256)", 999), IPOLend.InvalidState.selector
@@ -2575,21 +2614,882 @@ contract POLendTest is Test, POLendStorageHelper {
         amount = abi.decode(data, (uint256));
     }
 
-    function _getLeveragedDebtInfo(uint256 verseId)
-        internal
-        returns (
-            uint256 totalLeveragedInterest,
-            uint256 totalLeveragedDebt,
-            uint256 interestRate,
-            uint256 debtCap,
-            uint256 remainingAdditionalInterest
-        )
-    {
+    function _getLeveragedDebtInfo(uint256 verseId) internal returns (IPOLend.LeveragedDebtInfo memory info) {
         (bool success, bytes memory data) =
             address(polend).call(abi.encodeWithSignature("getLeveragedDebtInfo(uint256)", verseId));
         assertTrue(success, "getLeveragedDebtInfo call");
-        (totalLeveragedInterest, totalLeveragedDebt, interestRate, debtCap, remainingAdditionalInterest) =
-            abi.decode(data, (uint256, uint256, uint256, uint256, uint256));
+        info = abi.decode(data, (IPOLend.LeveragedDebtInfo));
+    }
+
+    // --- Credit debt sub-cap & real leveraged interest views ---
+
+    function testInitialize_CreditDebtCapRatioBounds() external {
+        POLendUpgradeable zeroPolend = _deployPOLendWithRatio(
+            new POLendUpgradeable(), 1e17, 10e18, address(this), address(launcher), address(splitter), address(this), 0
+        );
+        assertEq(zeroPolend.creditDebtCapRatio(), 0, "ratio 0 allowed");
+
+        POLendUpgradeable fullPolend = _deployPOLendWithRatio(
+            new POLendUpgradeable(),
+            1e17,
+            10e18,
+            address(this),
+            address(launcher),
+            address(splitter),
+            address(this),
+            10000
+        );
+        assertEq(fullPolend.creditDebtCapRatio(), 10000, "ratio 10000 allowed");
+
+        POLendUpgradeable invalidImpl = new POLendUpgradeable();
+        vm.expectRevert(IPOLend.InvalidConfig.selector);
+        _deployPOLendWithRatio(
+            invalidImpl, 1e17, 10e18, address(this), address(launcher), address(splitter), address(this), 10001
+        );
+    }
+
+    function testSetCreditDebtCapRatio_OnlyOwnerBoundsAndEvent() external {
+        vm.prank(ALICE);
+        vm.expectRevert(abi.encodeWithSelector(bytes4(keccak256("OwnableUnauthorizedAccount(address)")), ALICE));
+        polend.setCreditDebtCapRatio(5000);
+
+        vm.expectRevert(IPOLend.InvalidConfig.selector);
+        polend.setCreditDebtCapRatio(10001);
+
+        vm.expectEmit(false, false, false, true);
+        emit CreditDebtCapRatioChanged(10000, 5000);
+        polend.setCreditDebtCapRatio(5000);
+        assertEq(polend.creditDebtCapRatio(), 5000, "updated to 5000");
+
+        vm.expectEmit(false, false, false, true);
+        emit CreditDebtCapRatioChanged(5000, 0);
+        polend.setCreditDebtCapRatio(0);
+        assertEq(polend.creditDebtCapRatio(), 0, "updated to 0");
+
+        vm.expectEmit(false, false, false, true);
+        emit CreditDebtCapRatioChanged(0, 10000);
+        polend.setCreditDebtCapRatio(10000);
+        assertEq(polend.creditDebtCapRatio(), 10000, "raised back to 10000");
+    }
+
+    function testSetCreditDebtCapRatio_LoweringIsNonRetroactiveAndFinalizeProceeds() external {
+        (BurnableMockERC20 credit,) = _setupCreditPath(ALICE, 600 ether);
+        vm.prank(ALICE);
+        polend.leveragedGenesisWithCredit(VERSE_ID, 600 ether, ALICE);
+
+        polend.setCreditDebtCapRatio(2000);
+        IPOLend.LeveragedDebtInfo memory info = polend.getLeveragedDebtInfo(VERSE_ID);
+        assertEq(info.creditDebtCap, 2_000 ether, "lowered credit cap");
+        assertEq(info.remainingAdditionalCreditInterest, 0, "no remaining credit");
+
+        vm.prank(ALICE);
+        vm.expectRevert(IPOLend.CreditDebtCapExceeded.selector);
+        polend.leveragedGenesisWithCredit(VERSE_ID, 1, ALICE);
+
+        vm.prank(address(launcher));
+        polend.finalizeLeveragedGenesis(VERSE_ID);
+        assertEq(credit.burnedAmount(), 600 ether, "existing credit burned on finalize");
+    }
+
+    function testSetCreditDebtCapRatio_LoweringAndZeroRatioDoNotBlockClaimRefund() external {
+        // Verse 1: ratio lowered below existing credit debt (2_000 ether < 6_000 ether).
+        (BurnableMockERC20 credit,) = _setupCreditPath(ALICE, 600 ether);
+        vm.prank(ALICE);
+        polend.leveragedGenesisWithCredit(VERSE_ID, 600 ether, ALICE);
+
+        polend.setCreditDebtCapRatio(2000);
+        assertEq(polend.getLeveragedDebtInfo(VERSE_ID).remainingAdditionalCreditInterest, 0, "no remaining credit");
+
+        vm.prank(address(launcher));
+        polend.markRefundable(VERSE_ID);
+        vm.prank(ALICE);
+        assertEq(_claimRefund(VERSE_ID, CAROL), 0, "no real refund");
+        assertEq(credit.balanceOf(CAROL), 600 ether, "full credit refunded after lowering ratio");
+        assertEq(credit.balanceOf(address(polend)), 0, "escrow cleared for lowered ratio verse");
+
+        // Verse 2: ratio set to 0 after credit is already escrowed.
+        uint256 verseZero = 403;
+        launcher.setVerseUAsset(verseZero, address(uAsset));
+        launcher.setGenesisFunds(verseZero, 1_000 ether);
+        vm.prank(address(launcher));
+        polend.registerLendMarket(verseZero);
+
+        polend.setCreditDebtCapRatio(10000);
+        credit.mint(BOB, 250 ether);
+        vm.prank(BOB);
+        credit.approve(address(polend), 250 ether);
+        vm.prank(BOB);
+        polend.leveragedGenesisWithCredit(verseZero, 250 ether, BOB);
+
+        polend.setCreditDebtCapRatio(0);
+        vm.prank(address(launcher));
+        polend.markRefundable(verseZero);
+        vm.prank(BOB);
+        assertEq(_claimRefund(verseZero, CAROL), 0, "no real refund at zero ratio");
+        assertEq(credit.balanceOf(CAROL), 850 ether, "full credit refunded after ratio zeroed");
+        assertEq(credit.balanceOf(address(polend)), 0, "escrow cleared for zero ratio verse");
+    }
+
+    function testCreditDebtCap_SaturatedRawDebtCapClampsToAggregateCap() external {
+        // Choose minTotalFund > type(uint128).max + 2 with MAX_LEVERAGED_DEBT_FACTOR so
+        // _mulDiv1e18Saturating returns type(uint256).max and aggregateDebtCap becomes the binding cap.
+        uint256 verseId = 404;
+        uint256 rate = 0.5 ether;
+        uint256 ratio = 3333;
+        uint256 normalFunds = 1_000 ether;
+        uint256 minTotalFund = uint256(type(uint128).max) + 10;
+        POLendUpgradeable localPolend = _deployPOLendWithRatio(
+            new POLendUpgradeable(),
+            rate,
+            MAX_LEVERAGED_DEBT_FACTOR,
+            address(this),
+            address(launcher),
+            address(splitter),
+            address(this),
+            ratio
+        );
+        launcher.setVerseUAsset(verseId, address(uAsset));
+        launcher.setGenesisFunds(verseId, normalFunds);
+        launcher.setFundMetaData(address(uAsset), minTotalFund, 1);
+        localPolend.setMaxSettlementDustReserve(address(uAsset), uint128(MAX_SETTLEMENT_DUST));
+        vm.prank(address(launcher));
+        localPolend.registerLendMarket(verseId);
+
+        MockGenesisCreditRegistry factory = new MockGenesisCreditRegistry();
+        BurnableMockERC20 credit = new BurnableMockERC20("CREDIT", "CREDIT");
+        factory.setCreditOf(address(uAsset), address(credit));
+        localPolend.setCreditFactory(address(factory));
+
+        uint256 expectedAggregateCap = uint256(type(uint128).max) - normalFunds;
+        uint256 expectedCreditCap = Math.mulDiv(expectedAggregateCap, ratio, 10000);
+        IPOLend.LeveragedDebtInfo memory info = localPolend.getLeveragedDebtInfo(verseId);
+        assertEq(info.debtCap, expectedAggregateCap, "clamped aggregate debt cap");
+        assertEq(info.creditDebtCap, expectedCreditCap, "credit cap derived from clamped debt cap");
+
+        credit.mint(ALICE, info.remainingAdditionalCreditInterest + 1);
+        vm.prank(ALICE);
+        credit.approve(address(localPolend), info.remainingAdditionalCreditInterest + 1);
+        vm.prank(ALICE);
+        localPolend.leveragedGenesisWithCredit(verseId, info.remainingAdditionalCreditInterest, ALICE);
+
+        vm.prank(ALICE);
+        vm.expectRevert(IPOLend.CreditDebtCapExceeded.selector);
+        localPolend.leveragedGenesisWithCredit(verseId, 1, ALICE);
+    }
+
+    function testCreditDebtCap_ZeroOrderDependencyAtZeroNormalFunds() external {
+        launcher.setGenesisFunds(VERSE_ID, 0);
+        polend.setCreditDebtCapRatio(5000);
+        (BurnableMockERC20 credit,) = _setupCreditPath(ALICE, 501 ether);
+
+        // debtCapBase = minTotalFund = 1000 ether, debtCap = 10000 ether, creditDebtCap = 5000 ether.
+        vm.prank(ALICE);
+        polend.leveragedGenesisWithCredit(VERSE_ID, 500 ether, ALICE);
+        assertEq(credit.balanceOf(address(polend)), 500 ether, "credit accepted with zero normal funds");
+
+        vm.prank(ALICE);
+        vm.expectRevert(IPOLend.CreditDebtCapExceeded.selector);
+        polend.leveragedGenesisWithCredit(VERSE_ID, 1, ALICE);
+    }
+
+    function testCreditDebtCap_ZeroRatioBlocksNewCreditOnly() external {
+        (BurnableMockERC20 credit,) = _setupCreditPath(ALICE, 20 ether);
+        vm.prank(ALICE);
+        polend.leveragedGenesisWithCredit(VERSE_ID, 10 ether, ALICE);
+
+        polend.setCreditDebtCapRatio(0);
+        vm.prank(ALICE);
+        vm.expectRevert(IPOLend.CreditDebtCapExceeded.selector);
+        polend.leveragedGenesisWithCredit(VERSE_ID, 1, ALICE);
+
+        uAsset.mint(BOB, 10 ether);
+        vm.prank(BOB);
+        uAsset.approve(address(polend), 10 ether);
+        vm.prank(BOB);
+        assertEq(polend.leveragedGenesis(VERSE_ID, 10 ether, BOB), 100 ether, "real leverage still works");
+
+        vm.prank(address(launcher));
+        polend.finalizeLeveragedGenesis(VERSE_ID);
+        assertEq(credit.burnedAmount(), 10 ether, "existing credit finalized");
+    }
+
+    function testCreditDebtCap_CreditFullDoesNotBlockRealLeverage() external {
+        polend.setCreditDebtCapRatio(5000);
+        _setupCreditPath(ALICE, 501 ether);
+        vm.prank(ALICE);
+        polend.leveragedGenesisWithCredit(VERSE_ID, 500 ether, ALICE);
+
+        vm.prank(ALICE);
+        vm.expectRevert(IPOLend.CreditDebtCapExceeded.selector);
+        polend.leveragedGenesisWithCredit(VERSE_ID, 1, ALICE);
+
+        uAsset.mint(BOB, 501 ether);
+        vm.prank(BOB);
+        uAsset.approve(address(polend), 501 ether);
+        vm.prank(BOB);
+        assertEq(polend.leveragedGenesis(VERSE_ID, 500 ether, BOB), 5_000 ether, "real fills remaining cap");
+
+        vm.prank(BOB);
+        vm.expectRevert(IPOLend.DebtCapExceeded.selector);
+        polend.leveragedGenesis(VERSE_ID, 1, BOB);
+    }
+
+    function testCreditDebtCap_ErrorPrecedence_InvalidConfigThenDebtCapThenCreditDebtCap() external {
+        // Case 1: aggregate cap violated => InvalidConfig (even with ratio == 0).
+        uint256 verseAgg = 401;
+        POLendUpgradeable localAgg = _deployPOLendWithRatio(
+            new POLendUpgradeable(), 1e18, 2e18, address(this), address(launcher), address(splitter), address(this), 0
+        );
+        launcher.setVerseUAsset(verseAgg, address(uAsset));
+        launcher.setGenesisFunds(verseAgg, type(uint128).max);
+        launcher.setFundMetaData(address(uAsset), 1, 1);
+        localAgg.setMaxSettlementDustReserve(address(uAsset), uint128(MAX_SETTLEMENT_DUST));
+        vm.prank(address(launcher));
+        localAgg.registerLendMarket(verseAgg);
+
+        MockGenesisCreditRegistry factory = new MockGenesisCreditRegistry();
+        BurnableMockERC20 credit = new BurnableMockERC20("CREDIT", "CREDIT");
+        factory.setCreditOf(address(uAsset), address(credit));
+        localAgg.setCreditFactory(address(factory));
+        credit.mint(ALICE, 200);
+        vm.prank(ALICE);
+        credit.approve(address(localAgg), 200);
+
+        vm.prank(ALICE);
+        vm.expectRevert(IPOLend.InvalidConfig.selector);
+        localAgg.leveragedGenesisWithCredit(verseAgg, 1, ALICE);
+
+        // Case 2: aggregate ok, total debt cap violated => DebtCapExceeded (even with ratio == 0).
+        uint256 verseDebt = 402;
+        launcher.setVerseUAsset(verseDebt, address(uAsset));
+        launcher.setGenesisFunds(verseDebt, 0);
+        launcher.setFundMetaData(address(uAsset), 100, 1);
+        vm.prank(address(launcher));
+        localAgg.registerLendMarket(verseDebt);
+
+        vm.prank(ALICE);
+        vm.expectRevert(IPOLend.DebtCapExceeded.selector);
+        localAgg.leveragedGenesisWithCredit(verseDebt, 201, ALICE);
+
+        // Case 3: aggregate ok, total debt cap ok, credit sub-cap violated => CreditDebtCapExceeded.
+        vm.prank(ALICE);
+        vm.expectRevert(IPOLend.CreditDebtCapExceeded.selector);
+        localAgg.leveragedGenesisWithCredit(verseDebt, 1, ALICE);
+    }
+
+    function testGetTotalRealLeveragedInterest_UnregisteredAndMixed() external {
+        assertEq(polend.getTotalRealLeveragedInterest(999), 0, "unregistered returns zero");
+
+        uAsset.mint(ALICE, 12 ether);
+        vm.prank(ALICE);
+        uAsset.approve(address(polend), 12 ether);
+        vm.prank(ALICE);
+        polend.leveragedGenesis(VERSE_ID, 12 ether, ALICE);
+
+        _setupCreditPath(BOB, 7 ether);
+        vm.prank(BOB);
+        polend.leveragedGenesisWithCredit(VERSE_ID, 7 ether, BOB);
+
+        assertEq(polend.getTotalLeveragedInterest(VERSE_ID), 19 ether, "total interest");
+        assertEq(polend.getTotalCreditInterest(VERSE_ID), 7 ether, "credit interest");
+        assertEq(polend.getTotalRealLeveragedInterest(VERSE_ID), 12 ether, "real interest");
+        assertEq(
+            polend.getTotalRealLeveragedInterest(VERSE_ID),
+            polend.getTotalLeveragedInterest(VERSE_ID) - polend.getTotalCreditInterest(VERSE_ID),
+            "matches difference"
+        );
+    }
+
+    function testGetLeveragedDebtInfo_StateMatrix() external {
+        vm.expectRevert(IPOLend.InvalidState.selector);
+        polend.getLeveragedDebtInfo(999);
+
+        polend.setCreditDebtCapRatio(5000);
+        // None with maxReserve == 0: totals/rate populated, capacity zeroed.
+        seedSettlementDustStateForTest(address(polend), address(uAsset), 0, 0);
+        IPOLend.LeveragedDebtInfo memory noneNoReserve = polend.getLeveragedDebtInfo(VERSE_ID);
+        assertEq(noneNoReserve.interestRate, 1e17, "none no-reserve rate");
+        assertEq(noneNoReserve.totalLeveragedInterest, 0, "none no-reserve total interest");
+        assertEq(noneNoReserve.totalRealLeveragedInterest, 0, "none no-reserve real interest");
+        assertEq(noneNoReserve.totalCreditInterest, 0, "none no-reserve credit interest");
+        assertEq(noneNoReserve.totalLeveragedDebt, 0, "none no-reserve debt");
+        assertEq(noneNoReserve.debtCap, 0, "none no-reserve debtCap");
+        assertEq(noneNoReserve.remainingAdditionalInterest, 0, "none no-reserve remaining");
+        assertEq(noneNoReserve.creditDebtCap, 0, "none no-reserve creditDebtCap");
+        assertEq(noneNoReserve.remainingAdditionalCreditInterest, 0, "none no-reserve remaining credit");
+
+        // None with maxReserve > 0 and launcher stage != Genesis: all 4 capacity fields zero.
+        polend.setMaxSettlementDustReserve(address(uAsset), uint128(MAX_SETTLEMENT_DUST));
+        launcher.setVerseStage(VERSE_ID, IMemeverseLauncher.Stage.Locked);
+        _assertClosedDebtInfo(polend.getLeveragedDebtInfo(VERSE_ID), 0, 0, 0, 0);
+        launcher.setVerseStage(VERSE_ID, IMemeverseLauncher.Stage.Genesis);
+
+        // Populate mixed Genesis state.
+        uAsset.mint(ALICE, 20 ether);
+        vm.prank(ALICE);
+        uAsset.approve(address(polend), 20 ether);
+        vm.prank(ALICE);
+        polend.leveragedGenesis(VERSE_ID, 20 ether, ALICE);
+        _setupCreditPath(BOB, 10 ether);
+        vm.prank(BOB);
+        polend.leveragedGenesisWithCredit(VERSE_ID, 10 ether, BOB);
+
+        IPOLend.LeveragedDebtInfo memory genesisInfo = polend.getLeveragedDebtInfo(VERSE_ID);
+        assertEq(genesisInfo.totalLeveragedInterest, 30 ether, "genesis total");
+        assertEq(genesisInfo.totalRealLeveragedInterest, 20 ether, "genesis real");
+        assertEq(genesisInfo.totalCreditInterest, 10 ether, "genesis credit");
+        assertEq(genesisInfo.totalLeveragedDebt, 300 ether, "genesis debt");
+        assertEq(genesisInfo.debtCap, 10_000 ether, "genesis debtCap");
+        assertEq(genesisInfo.remainingAdditionalInterest, 970 ether, "genesis remaining");
+        assertEq(genesisInfo.creditDebtCap, 5_000 ether, "genesis creditDebtCap");
+        assertEq(genesisInfo.remainingAdditionalCreditInterest, 490 ether, "genesis remaining credit");
+
+        // Genesis with maxReserve > 0 and launcher stage != Genesis: all 4 capacity fields zero.
+        launcher.setVerseStage(VERSE_ID, IMemeverseLauncher.Stage.Locked);
+        _assertClosedDebtInfo(polend.getLeveragedDebtInfo(VERSE_ID), 30 ether, 20 ether, 10 ether, 300 ether);
+        launcher.setVerseStage(VERSE_ID, IMemeverseLauncher.Stage.Genesis);
+
+        // Genesis with maxReserve > 0 and actualNormalFunds >= MAX_SUPPORTED_TOTAL_GENESIS_FUNDS: zero capacity.
+        launcher.setGenesisFunds(VERSE_ID, type(uint128).max);
+        _assertClosedDebtInfo(polend.getLeveragedDebtInfo(VERSE_ID), 30 ether, 20 ether, 10 ether, 300 ether);
+        launcher.setGenesisFunds(VERSE_ID, 1_000 ether);
+
+        // Closed states with maxReserve > 0: totals/rate stay populated, 4 capacity fields zero.
+        setLockedStateForTest(address(polend), VERSE_ID, 0);
+        _assertClosedDebtInfo(polend.getLeveragedDebtInfo(VERSE_ID), 30 ether, 20 ether, 10 ether, 300 ether);
+
+        seedResidualForTest(address(polend), VERSE_ID, 0, 0, 30 ether);
+        _assertClosedDebtInfo(polend.getLeveragedDebtInfo(VERSE_ID), 30 ether, 20 ether, 10 ether, 300 ether);
+
+        setRefundStateForTest(address(polend), VERSE_ID);
+        _assertClosedDebtInfo(polend.getLeveragedDebtInfo(VERSE_ID), 30 ether, 20 ether, 10 ether, 300 ether);
+    }
+
+    function _assertClosedDebtInfo(
+        IPOLend.LeveragedDebtInfo memory info,
+        uint256 totalInterest,
+        uint256 realInterest,
+        uint256 creditInterest,
+        uint256 totalDebt
+    ) internal pure {
+        assertEq(info.totalLeveragedInterest, totalInterest, "closed total interest");
+        assertEq(info.totalRealLeveragedInterest, realInterest, "closed real interest");
+        assertEq(info.totalCreditInterest, creditInterest, "closed credit interest");
+        assertEq(info.totalLeveragedDebt, totalDebt, "closed debt");
+        assertEq(info.interestRate, 1e17, "closed rate");
+        assertEq(info.debtCap, 0, "closed debtCap");
+        assertEq(info.remainingAdditionalInterest, 0, "closed remaining");
+        assertEq(info.creditDebtCap, 0, "closed creditDebtCap");
+        assertEq(info.remainingAdditionalCreditInterest, 0, "closed remaining credit");
+    }
+
+    function testFuzz_RemainingAdditionalCreditInterest_WeiExact(
+        uint256 rateSeed,
+        uint256 ratioSeed,
+        uint256 normalFundsSeed,
+        uint256 minTotalFundSeed,
+        uint256 debtFactorSeed,
+        uint256 realInterestSeed,
+        uint256 creditInterestSeed,
+        bool clampScenario
+    ) external {
+        uint256 rate = bound(rateSeed, 1, 1e18);
+        uint256 ratio = bound(ratioSeed, 0, 10000);
+        uint256 minDebtFactor = Math.mulDiv(1e36, 1, rate, Math.Rounding.Ceil);
+        uint256 debtFactor = bound(debtFactorSeed, minDebtFactor, MAX_LEVERAGED_DEBT_FACTOR);
+
+        uint256 normalFunds;
+        uint256 minTotalFund;
+        if (clampScenario) {
+            normalFunds = bound(normalFundsSeed, 0, type(uint128).max);
+            minTotalFund = uint256(type(uint128).max) + 1 + bound(minTotalFundSeed, 0, 1e30);
+        } else {
+            normalFunds = bound(normalFundsSeed, 0, 1_000_000 ether);
+            minTotalFund = bound(minTotalFundSeed, 1, 1_000_000 ether);
+        }
+
+        uint256 verseId = 900;
+        MockSplitterForPOLend localSplitter = new MockSplitterForPOLend();
+        POLendUpgradeable localPolend = _deployPOLendWithRatio(
+            new POLendUpgradeable(),
+            rate,
+            debtFactor,
+            address(this),
+            address(launcher),
+            address(localSplitter),
+            address(this),
+            ratio
+        );
+        launcher.setVerseUAsset(verseId, address(uAsset));
+        launcher.setGenesisFunds(verseId, normalFunds);
+        launcher.setFundMetaData(address(uAsset), minTotalFund, 1);
+        localPolend.setMaxSettlementDustReserve(address(uAsset), uint128(MAX_SETTLEMENT_DUST));
+        vm.prank(address(launcher));
+        localPolend.registerLendMarket(verseId);
+
+        MockGenesisCreditRegistry factory = new MockGenesisCreditRegistry();
+        BurnableMockERC20 credit = new BurnableMockERC20("CREDIT", "CREDIT");
+        factory.setCreditOf(address(uAsset), address(credit));
+        localPolend.setCreditFactory(address(factory));
+
+        IPOLend.LeveragedDebtInfo memory initInfo = localPolend.getLeveragedDebtInfo(verseId);
+        uint256 existingReal = initInfo.remainingAdditionalInterest > 0
+            ? bound(realInterestSeed, 0, initInfo.remainingAdditionalInterest)
+            : 0;
+        if (existingReal > 0) {
+            uAsset.mint(BOB, existingReal);
+            vm.prank(BOB);
+            uAsset.approve(address(localPolend), existingReal);
+            vm.prank(BOB);
+            localPolend.leveragedGenesis(verseId, existingReal, BOB);
+        }
+
+        IPOLend.LeveragedDebtInfo memory afterReal = localPolend.getLeveragedDebtInfo(verseId);
+        uint256 existingCredit = afterReal.remainingAdditionalCreditInterest > 0
+            ? bound(creditInterestSeed, 0, afterReal.remainingAdditionalCreditInterest)
+            : 0;
+        if (existingCredit > 0) {
+            credit.mint(ALICE, existingCredit);
+            vm.prank(ALICE);
+            credit.approve(address(localPolend), existingCredit);
+            vm.prank(ALICE);
+            localPolend.leveragedGenesisWithCredit(verseId, existingCredit, ALICE);
+        }
+
+        IPOLend.LeveragedDebtInfo memory info = localPolend.getLeveragedDebtInfo(verseId);
+        uint256 expectedTotalInterest = existingReal + existingCredit;
+        uint256 aggregateDebtCap = uint256(type(uint128).max) - normalFunds;
+        uint256 rawDebtCap = _expectedRawDebtCap(debtFactor, normalFunds > minTotalFund ? normalFunds : minTotalFund);
+        uint256 expectedDebtCap = Math.min(rawDebtCap, aggregateDebtCap);
+        uint256 expectedCreditDebtCap = Math.mulDiv(expectedDebtCap, ratio, 10000);
+        uint256 expectedRemainingTotal = _expectedMaxTotalInterest(expectedDebtCap, rate) > expectedTotalInterest
+            ? _expectedMaxTotalInterest(expectedDebtCap, rate) - expectedTotalInterest
+            : 0;
+        uint256 expectedRemainingCreditSub = _expectedMaxTotalInterest(expectedCreditDebtCap, rate) > existingCredit
+            ? _expectedMaxTotalInterest(expectedCreditDebtCap, rate) - existingCredit
+            : 0;
+        uint256 expectedRemainingCredit = Math.min(expectedRemainingTotal, expectedRemainingCreditSub);
+
+        assertEq(info.totalLeveragedInterest, expectedTotalInterest, "total interest matches");
+        assertEq(info.totalRealLeveragedInterest, existingReal, "real interest matches");
+        assertEq(info.totalCreditInterest, existingCredit, "credit interest matches");
+        assertEq(info.totalLeveragedDebt, Math.mulDiv(expectedTotalInterest, 1e18, rate), "total debt matches");
+        assertEq(info.interestRate, rate, "interest rate matches");
+        assertEq(info.debtCap, expectedDebtCap, "debtCap matches effective cap");
+        assertEq(info.remainingAdditionalInterest, expectedRemainingTotal, "remaining total interest matches");
+        assertEq(info.creditDebtCap, expectedCreditDebtCap, "creditDebtCap matches ratio");
+        assertEq(info.remainingAdditionalCreditInterest, expectedRemainingCredit, "remaining credit interest matches");
+        assertEq(localPolend.getTotalRealLeveragedInterest(verseId), existingReal, "real getter matches");
+
+        // Independent forward-cap sanity checks on the inverse headroom formula.
+        uint256 maxTotalInterest = expectedTotalInterest + expectedRemainingTotal;
+        assertLe(Math.mulDiv(maxTotalInterest, 1e18, rate), expectedDebtCap, "remaining total stays within cap");
+        assertGt(Math.mulDiv(maxTotalInterest + 1, 1e18, rate), expectedDebtCap, "remaining total + 1 exceeds cap");
+
+        if (info.remainingAdditionalCreditInterest > 0) {
+            credit.mint(ALICE, info.remainingAdditionalCreditInterest + 1);
+            vm.prank(ALICE);
+            credit.approve(address(localPolend), info.remainingAdditionalCreditInterest + 1);
+            vm.prank(ALICE);
+            localPolend.leveragedGenesisWithCredit(verseId, info.remainingAdditionalCreditInterest, ALICE);
+            IPOLend.LeveragedDebtInfo memory exactFilled = localPolend.getLeveragedDebtInfo(verseId);
+            assertEq(
+                exactFilled.remainingAdditionalCreditInterest,
+                0,
+                "exact credit headroom deposit exhausts remaining credit interest"
+            );
+            assertEq(
+                exactFilled.totalCreditInterest,
+                existingCredit + info.remainingAdditionalCreditInterest,
+                "exact fill credit total matches"
+            );
+            assertLe(
+                Math.mulDiv(exactFilled.totalCreditInterest, 1e18, rate),
+                exactFilled.creditDebtCap,
+                "exact fill implied credit debt stays within creditDebtCap"
+            );
+        } else {
+            credit.mint(ALICE, 1);
+            vm.prank(ALICE);
+            credit.approve(address(localPolend), 1);
+        }
+
+        // Exact +1 wei beyond remainingAdditionalCreditInterest must revert with the exact cap error
+        // dictated by POLendUpgradeable's check precedence: aggregate cap -> raw debt cap -> credit sub-cap.
+        uint256 nextTotalInterest = existingReal + existingCredit + info.remainingAdditionalCreditInterest + 1;
+        uint256 nextCreditInterest = existingCredit + info.remainingAdditionalCreditInterest + 1;
+        uint256 previewTotalDebt = Math.mulDiv(nextTotalInterest, 1e18, rate);
+        uint256 previewCreditDebt = Math.mulDiv(nextCreditInterest, 1e18, rate);
+        bytes4 expectedSel;
+        if (previewTotalDebt > aggregateDebtCap) {
+            expectedSel = IPOLend.InvalidConfig.selector;
+        } else if (previewTotalDebt > rawDebtCap) {
+            expectedSel = IPOLend.DebtCapExceeded.selector;
+        } else if (previewCreditDebt > info.creditDebtCap) {
+            expectedSel = IPOLend.CreditDebtCapExceeded.selector;
+        } else {
+            revert("expected cap revert");
+        }
+
+        vm.prank(ALICE);
+        (bool ok, bytes memory ret) =
+            address(localPolend).call(abi.encodeCall(IPOLend.leveragedGenesisWithCredit, (verseId, 1, ALICE)));
+        assertFalse(ok, "remaining + 1 must revert");
+        assertEq(bytes4(ret), expectedSel, "exact cap revert selector");
+    }
+
+    function _expectedMaxTotalInterest(uint256 cap, uint256 rate) internal pure returns (uint256) {
+        return ((cap + 1) * rate - 1) / 1e18;
+    }
+
+    function _expectedRawDebtCap(uint256 a, uint256 b) internal pure returns (uint256) {
+        // Independent saturation check: floor(a*b / 1e18) saturates to type(uint256).max iff
+        // a*b >= type(uint256).max * 1e18, compared in 512-bit space via Math.mul512.
+        (uint256 prod1, uint256 prod0) = Math.mul512(a, b);
+        (uint256 max1, uint256 max0) = Math.mul512(type(uint256).max, 1e18);
+        if (prod1 > max1 || (prod1 == max1 && prod0 >= max0)) return type(uint256).max;
+        return Math.mulDiv(a, b, 1e18);
+    }
+
+    function testSetLeveragedDebtFactor_LoweringMidGenesisZeroesRemainingCreditCapacity() external {
+        uint256 verseId = 901;
+        MockSplitterForPOLend localSplitter = new MockSplitterForPOLend();
+        POLendUpgradeable localPolend = _deployPOLendWithRatio(
+            new POLendUpgradeable(),
+            1e17,
+            20e18,
+            address(this),
+            address(launcher),
+            address(localSplitter),
+            address(this),
+            5000
+        );
+        launcher.setVerseUAsset(verseId, address(uAsset));
+        launcher.setGenesisFunds(verseId, 0);
+        launcher.setFundMetaData(address(uAsset), 1_000 ether, 1);
+        localPolend.setMaxSettlementDustReserve(address(uAsset), uint128(MAX_SETTLEMENT_DUST));
+        vm.prank(address(launcher));
+        localPolend.registerLendMarket(verseId);
+
+        MockGenesisCreditRegistry factory = new MockGenesisCreditRegistry();
+        BurnableMockERC20 credit = new BurnableMockERC20("CREDIT", "CREDIT");
+        factory.setCreditOf(address(uAsset), address(credit));
+        localPolend.setCreditFactory(address(factory));
+
+        uint256 realInterest = 600 ether;
+        uAsset.mint(BOB, realInterest);
+        vm.prank(BOB);
+        uAsset.approve(address(localPolend), realInterest);
+        vm.prank(BOB);
+        localPolend.leveragedGenesis(verseId, realInterest, BOB);
+
+        uint256 creditInterest = 500 ether;
+        credit.mint(ALICE, creditInterest + 1);
+        vm.prank(ALICE);
+        credit.approve(address(localPolend), creditInterest + 1);
+        vm.prank(ALICE);
+        localPolend.leveragedGenesisWithCredit(verseId, creditInterest, ALICE);
+
+        IPOLend.LeveragedDebtInfo memory beforeLower = localPolend.getLeveragedDebtInfo(verseId);
+        assertEq(beforeLower.debtCap, 20_000 ether, "factor 20x debt cap");
+        assertEq(beforeLower.creditDebtCap, 10_000 ether, "factor 20x credit cap");
+        assertGt(beforeLower.remainingAdditionalCreditInterest, 0, "credit headroom before lowering");
+
+        // Lower from 20x to 10x (still valid: 10e18 * 1e17 == 1e36).
+        localPolend.setLeveragedDebtFactor(10e18);
+
+        IPOLend.LeveragedDebtInfo memory afterLower = localPolend.getLeveragedDebtInfo(verseId);
+        assertEq(afterLower.debtCap, 10_000 ether, "factor 10x debt cap");
+        assertEq(afterLower.creditDebtCap, 5_000 ether, "factor 10x credit cap");
+        assertEq(afterLower.totalLeveragedInterest, 1_100 ether, "existing total interest untouched");
+        assertEq(afterLower.remainingAdditionalInterest, 0, "total headroom zeroed by lowering");
+        assertEq(afterLower.remainingAdditionalCreditInterest, 0, "credit headroom zeroed by lowering");
+
+        // Subsequent credit entry must revert with DebtCapExceeded (total cap precedes sub-cap).
+        vm.prank(ALICE);
+        vm.expectRevert(IPOLend.DebtCapExceeded.selector);
+        localPolend.leveragedGenesisWithCredit(verseId, 1, ALICE);
+
+        // Lowering the debt factor is non-retroactive for finalize: existing credit still burns.
+        vm.prank(address(launcher));
+        localPolend.finalizeLeveragedGenesis(verseId);
+        assertEq(
+            uint256(localPolend.getLendMarket(verseId).state),
+            uint256(IPOLend.MarketState.Locked),
+            "lowered factor still finalizes"
+        );
+        assertEq(localPolend.getTotalLeveragedDebt(verseId), 11_000 ether, "aggregate debt preserved");
+        assertEq(credit.balanceOf(address(localPolend)), 0, "credit escrow burned at finalize");
+        assertEq(credit.burnedAmount(), creditInterest, "exact credit burned at finalize");
+    }
+
+    function testCreditDebtCap_ActualNormalFundsAboveAggregateMax_RevertsInvalidConfig() external {
+        launcher.setGenesisFunds(VERSE_ID, uint256(type(uint128).max) + 1);
+        _setupCreditPath(ALICE, 10);
+        uAsset.mint(ALICE, 1);
+        vm.prank(ALICE);
+        uAsset.approve(address(polend), 1);
+
+        vm.prank(ALICE);
+        vm.expectRevert(IPOLend.InvalidConfig.selector);
+        polend.leveragedGenesis(VERSE_ID, 1, ALICE);
+
+        vm.prank(ALICE);
+        vm.expectRevert(IPOLend.InvalidConfig.selector);
+        polend.leveragedGenesisWithCredit(VERSE_ID, 1, ALICE);
+
+        IPOLend.LeveragedDebtInfo memory info = polend.getLeveragedDebtInfo(VERSE_ID);
+        assertEq(info.debtCap, 0, "overflowed normal funds zero capacity");
+        assertEq(info.creditDebtCap, 0, "overflowed normal funds zero credit capacity");
+        assertEq(info.remainingAdditionalInterest, 0, "no total headroom");
+        assertEq(info.remainingAdditionalCreditInterest, 0, "no credit headroom");
+        assertEq(info.totalLeveragedInterest, 0, "no interest accrued");
+    }
+
+    function testCreditDebtCap_ErrorPrecedence_AggregateOutranksRawDebtCapWhenBothExceeded() external {
+        uint256 verseId = 405;
+        uint256 normalFunds = uint256(type(uint128).max) - 10;
+        POLendUpgradeable localPolend = _deployPOLendWithRatio(
+            new POLendUpgradeable(),
+            1e18,
+            2e18,
+            address(this),
+            address(launcher),
+            address(splitter),
+            address(this),
+            10000
+        );
+        launcher.setVerseUAsset(verseId, address(uAsset));
+        launcher.setGenesisFunds(verseId, normalFunds);
+        launcher.setFundMetaData(address(uAsset), 1, 1);
+        localPolend.setMaxSettlementDustReserve(address(uAsset), uint128(MAX_SETTLEMENT_DUST));
+        vm.prank(address(launcher));
+        localPolend.registerLendMarket(verseId);
+
+        MockGenesisCreditRegistry factory = new MockGenesisCreditRegistry();
+        BurnableMockERC20 credit = new BurnableMockERC20("CREDIT", "CREDIT");
+        factory.setCreditOf(address(uAsset), address(credit));
+        localPolend.setCreditFactory(address(factory));
+
+        // rawDebtCap = 2 * (MAX - 10), aggregateDebtCap = 10; amount exceeds both.
+        uint256 amount = 2 * uint256(type(uint128).max);
+        credit.mint(ALICE, amount);
+        vm.prank(ALICE);
+        credit.approve(address(localPolend), amount);
+        vm.prank(ALICE);
+        vm.expectRevert(IPOLend.InvalidConfig.selector);
+        localPolend.leveragedGenesisWithCredit(verseId, amount, ALICE);
+
+        uAsset.mint(ALICE, amount);
+        vm.prank(ALICE);
+        uAsset.approve(address(localPolend), amount);
+        vm.prank(ALICE);
+        vm.expectRevert(IPOLend.InvalidConfig.selector);
+        localPolend.leveragedGenesis(verseId, amount, ALICE);
+    }
+
+    function test_FinalizeLeveragedGenesis_RevertsNoCreditForUAssetWhenCachedCreditTokenMissing() external {
+        (BurnableMockERC20 credit,) = _setupCreditPath(ALICE, 10 ether);
+        vm.prank(ALICE);
+        polend.leveragedGenesisWithCredit(VERSE_ID, 10 ether, ALICE);
+        seedMarketCreditTokenForTest(address(polend), VERSE_ID, address(0));
+
+        vm.prank(address(launcher));
+        vm.expectRevert(IPOLend.NoCreditForUAsset.selector);
+        polend.finalizeLeveragedGenesis(VERSE_ID);
+        assertEq(credit.balanceOf(address(polend)), 10 ether, "credit escrow untouched on revert");
+    }
+
+    function test_ClaimRefund_RevertsNoCreditForUAssetWhenCachedCreditTokenMissing() external {
+        (BurnableMockERC20 credit,) = _setupCreditPath(ALICE, 10 ether);
+        vm.prank(ALICE);
+        polend.leveragedGenesisWithCredit(VERSE_ID, 10 ether, ALICE);
+        setRefundStateForTest(address(polend), VERSE_ID);
+        assertEq(polend.getLendMarket(VERSE_ID).creditToken, address(0), "cache zero seeded");
+
+        vm.prank(ALICE);
+        vm.expectRevert(IPOLend.NoCreditForUAsset.selector);
+        polend.claimRefund(VERSE_ID, CAROL);
+        assertEq(credit.balanceOf(address(polend)), 10 ether, "credit escrow untouched on revert");
+        assertEq(credit.balanceOf(CAROL), 0, "no credit paid");
+    }
+
+    function test_SetCreditDebtCapRatio_RaisingMidGenesisReopensCreditHeadroom() external {
+        uint256 verseId = 902;
+        POLendUpgradeable localPolend = _deployPOLendWithRatio(
+            new POLendUpgradeable(), 1e17, 10e18, address(this), address(launcher), address(splitter), address(this), 0
+        );
+        launcher.setVerseUAsset(verseId, address(uAsset));
+        launcher.setGenesisFunds(verseId, 0);
+        launcher.setFundMetaData(address(uAsset), 1_000 ether, 1);
+        localPolend.setMaxSettlementDustReserve(address(uAsset), uint128(MAX_SETTLEMENT_DUST));
+        vm.prank(address(launcher));
+        localPolend.registerLendMarket(verseId);
+
+        MockGenesisCreditRegistry factory = new MockGenesisCreditRegistry();
+        BurnableMockERC20 credit = new BurnableMockERC20("CREDIT", "CREDIT");
+        factory.setCreditOf(address(uAsset), address(credit));
+        localPolend.setCreditFactory(address(factory));
+
+        credit.mint(ALICE, 1_001 ether);
+        vm.prank(ALICE);
+        credit.approve(address(localPolend), 1_001 ether);
+
+        vm.prank(ALICE);
+        vm.expectRevert(IPOLend.CreditDebtCapExceeded.selector);
+        localPolend.leveragedGenesisWithCredit(verseId, 1 ether, ALICE);
+
+        IPOLend.LeveragedDebtInfo memory zeroInfo = localPolend.getLeveragedDebtInfo(verseId);
+        assertEq(zeroInfo.debtCap, 10_000 ether, "debtCap at zero ratio");
+        assertEq(zeroInfo.creditDebtCap, 0, "credit cap zero");
+        assertEq(zeroInfo.remainingAdditionalCreditInterest, 0, "no credit headroom at zero ratio");
+
+        localPolend.setCreditDebtCapRatio(5000);
+        IPOLend.LeveragedDebtInfo memory halfInfo = localPolend.getLeveragedDebtInfo(verseId);
+        assertEq(halfInfo.creditDebtCap, 5_000 ether, "credit cap at 5000");
+        assertEq(halfInfo.remainingAdditionalCreditInterest, 500 ether, "credit headroom reopened at 5000");
+
+        vm.prank(ALICE);
+        localPolend.leveragedGenesisWithCredit(verseId, 500 ether, ALICE);
+        IPOLend.LeveragedDebtInfo memory filled = localPolend.getLeveragedDebtInfo(verseId);
+        assertEq(filled.remainingAdditionalCreditInterest, 0, "headroom exhausted");
+        assertEq(filled.remainingAdditionalInterest, 500 ether, "total headroom remains");
+        assertEq(credit.balanceOf(address(localPolend)), 500 ether, "exact credit accepted");
+
+        vm.prank(ALICE);
+        vm.expectRevert(IPOLend.CreditDebtCapExceeded.selector);
+        localPolend.leveragedGenesisWithCredit(verseId, 1, ALICE);
+
+        localPolend.setCreditDebtCapRatio(10000);
+        IPOLend.LeveragedDebtInfo memory fullInfo = localPolend.getLeveragedDebtInfo(verseId);
+        assertEq(fullInfo.creditDebtCap, 10_000 ether, "credit cap at 10000");
+        assertEq(fullInfo.totalCreditInterest, 500 ether, "existing credit unchanged");
+        assertEq(fullInfo.totalLeveragedInterest, 500 ether, "existing total unchanged");
+        assertEq(fullInfo.remainingAdditionalInterest, 500 ether, "total headroom 500");
+        assertEq(fullInfo.remainingAdditionalCreditInterest, 500 ether, "credit headroom reopened to total bound");
+
+        vm.prank(ALICE);
+        localPolend.leveragedGenesisWithCredit(verseId, 500 ether, ALICE);
+        IPOLend.LeveragedDebtInfo memory fullFilled = localPolend.getLeveragedDebtInfo(verseId);
+        assertEq(fullFilled.totalCreditInterest, 1_000 ether, "full credit cap filled");
+        assertEq(fullFilled.remainingAdditionalInterest, 0, "total cap exhausted");
+        assertEq(fullFilled.remainingAdditionalCreditInterest, 0, "credit cap exhausted");
+        assertEq(credit.balanceOf(address(localPolend)), 1_000 ether, "credit escrow counts");
+    }
+
+    function test_SetLeveragedDebtFactor_RaisingMidGenesisExpandsCreditHeadroom() external {
+        uint256 verseId = 903;
+        POLendUpgradeable localPolend = _deployPOLendWithRatio(
+            new POLendUpgradeable(),
+            1e17,
+            10e18,
+            address(this),
+            address(launcher),
+            address(splitter),
+            address(this),
+            5000
+        );
+        launcher.setVerseUAsset(verseId, address(uAsset));
+        launcher.setGenesisFunds(verseId, 0);
+        launcher.setFundMetaData(address(uAsset), 1_000 ether, 1);
+        localPolend.setMaxSettlementDustReserve(address(uAsset), uint128(MAX_SETTLEMENT_DUST));
+        vm.prank(address(launcher));
+        localPolend.registerLendMarket(verseId);
+
+        MockGenesisCreditRegistry factory = new MockGenesisCreditRegistry();
+        BurnableMockERC20 credit = new BurnableMockERC20("CREDIT", "CREDIT");
+        factory.setCreditOf(address(uAsset), address(credit));
+        localPolend.setCreditFactory(address(factory));
+
+        credit.mint(ALICE, 1_001 ether);
+        vm.prank(ALICE);
+        credit.approve(address(localPolend), 1_001 ether);
+        vm.prank(ALICE);
+        localPolend.leveragedGenesisWithCredit(verseId, 500 ether, ALICE);
+
+        IPOLend.LeveragedDebtInfo memory beforeRaise = localPolend.getLeveragedDebtInfo(verseId);
+        assertEq(beforeRaise.debtCap, 10_000 ether, "10x debtCap");
+        assertEq(beforeRaise.creditDebtCap, 5_000 ether, "10x creditDebtCap");
+        assertEq(beforeRaise.remainingAdditionalCreditInterest, 0, "credit headroom filled at 10x");
+
+        localPolend.setLeveragedDebtFactor(20e18);
+        IPOLend.LeveragedDebtInfo memory afterRaise = localPolend.getLeveragedDebtInfo(verseId);
+        assertEq(afterRaise.debtCap, 20_000 ether, "20x debtCap");
+        assertEq(afterRaise.creditDebtCap, 10_000 ether, "20x creditDebtCap");
+        assertEq(afterRaise.totalLeveragedInterest, 500 ether, "existing total unchanged");
+        assertEq(afterRaise.totalCreditInterest, 500 ether, "existing credit unchanged");
+        assertEq(afterRaise.remainingAdditionalInterest, 1_500 ether, "total headroom expanded");
+        assertEq(afterRaise.remainingAdditionalCreditInterest, 500 ether, "credit headroom expanded");
+
+        vm.prank(ALICE);
+        localPolend.leveragedGenesisWithCredit(verseId, 500 ether, ALICE);
+        IPOLend.LeveragedDebtInfo memory filled = localPolend.getLeveragedDebtInfo(verseId);
+        assertEq(filled.totalCreditInterest, 1_000 ether, "credit cap filled at 20x");
+        assertEq(filled.remainingAdditionalCreditInterest, 0, "credit headroom exhausted at 20x");
+        assertEq(filled.remainingAdditionalInterest, 1_000 ether, "total headroom remains at 20x");
+    }
+
+    function test_LeveragedDebtInfo_PositionalAbiMatchesNineFieldLayout() external {
+        polend.setCreditDebtCapRatio(5000);
+        uAsset.mint(ALICE, 20 ether);
+        vm.prank(ALICE);
+        uAsset.approve(address(polend), 20 ether);
+        vm.prank(ALICE);
+        polend.leveragedGenesis(VERSE_ID, 20 ether, ALICE);
+        _setupCreditPath(BOB, 10 ether);
+        vm.prank(BOB);
+        polend.leveragedGenesisWithCredit(VERSE_ID, 10 ether, BOB);
+
+        (bool ok, bytes memory raw) =
+            address(polend).staticcall(abi.encodeWithSignature("getLeveragedDebtInfo(uint256)", VERSE_ID));
+        assertTrue(ok, "staticcall getLeveragedDebtInfo");
+        uint256[9] memory words = abi.decode(raw, (uint256[9]));
+        assertEq(words[0], 30 ether, "word0 totalLeveragedInterest");
+        assertEq(words[1], 20 ether, "word1 totalRealLeveragedInterest");
+        assertEq(words[2], 10 ether, "word2 totalCreditInterest");
+        assertEq(words[3], 300 ether, "word3 totalLeveragedDebt");
+        assertEq(words[4], 1e17, "word4 interestRate");
+        assertEq(words[5], 10_000 ether, "word5 debtCap");
+        assertEq(words[6], 970 ether, "word6 remainingAdditionalInterest");
+        assertEq(words[7], 5_000 ether, "word7 creditDebtCap");
+        assertEq(words[8], 490 ether, "word8 remainingAdditionalCreditInterest");
+        IPOLend.LeveragedDebtInfo memory typed = polend.getLeveragedDebtInfo(VERSE_ID);
+        assertEq(raw, abi.encode(typed), "typed struct encoding matches raw tuple");
+    }
+
+    function test_SetCreditFactory_ToEmptyFactoryAfterCache_UsesCacheForWarmEntryFinalizeAndRefund() external {
+        (BurnableMockERC20 credit, MockGenesisCreditRegistry oldFactory) = _setupCreditPath(ALICE, 20 ether);
+        vm.prank(ALICE);
+        polend.leveragedGenesisWithCredit(VERSE_ID, 10 ether, ALICE);
+
+        BurnableMockERC20 credit2 = new BurnableMockERC20("CREDIT2", "CREDIT2");
+        oldFactory.setCreditOf(address(otherUAsset), address(credit2));
+        credit2.mint(BOB, 5 ether);
+        vm.prank(BOB);
+        credit2.approve(address(polend), 5 ether);
+        vm.prank(BOB);
+        polend.leveragedGenesisWithCredit(OTHER_VERSE_ID, 5 ether, BOB);
+
+        MockGenesisCreditRegistry emptyFactory = new MockGenesisCreditRegistry();
+        polend.setCreditFactory(address(emptyFactory));
+
+        // Warm entry uses the cached credit token and never consults the now-empty factory.
+        vm.prank(ALICE);
+        polend.leveragedGenesisWithCredit(VERSE_ID, 10 ether, ALICE);
+        assertEq(polend.getTotalCreditInterest(VERSE_ID), 20 ether, "warm entry bypasses empty factory");
+        assertEq(credit.balanceOf(address(polend)), 20 ether, "cached credit escrowed");
+
+        vm.prank(address(launcher));
+        polend.finalizeLeveragedGenesis(VERSE_ID);
+        assertEq(credit.burnedAmount(), 20 ether, "finalize burned via cached credit token");
+
+        vm.prank(address(launcher));
+        polend.markRefundable(OTHER_VERSE_ID);
+        vm.prank(BOB);
+        uint256 refunded = polend.claimRefund(OTHER_VERSE_ID, CAROL);
+        assertEq(refunded, 0, "credit-only refund returns no real uAsset");
+        assertEq(credit2.balanceOf(CAROL), 5 ether, "refund paid via cached credit token");
+        assertEq(credit2.balanceOf(address(polend)), 0, "escrow drained");
     }
 
     function _expectLowLevelRevert(bytes memory callData, bytes4 selector) internal {

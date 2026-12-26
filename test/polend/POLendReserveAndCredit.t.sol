@@ -60,7 +60,8 @@ abstract contract POLendSharedReserveFixture is Test, POLendStorageHelper {
                 address(this), // protocolTreasury
                 address(launcher),
                 address(0xD12), // polSplitter stub
-                address(this) // creditFactory (replaced per-test)
+                address(this), // creditFactory (replaced per-test)
+                10000 // creditDebtCapRatio
             )
         );
         polend = POLendUpgradeable(address(new ERC1967Proxy(address(implementation), initData)));

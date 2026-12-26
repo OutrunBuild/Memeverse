@@ -34,6 +34,10 @@ contract MockPOLendForPreorderIntegration {
         return 0;
     }
 
+    function getTotalRealLeveragedInterest(uint256) external pure returns (uint256) {
+        return 0;
+    }
+
     function getLendMarket(uint256) external view returns (IPOLend.LendMarket memory market) {
         market.yt = yt_;
     }

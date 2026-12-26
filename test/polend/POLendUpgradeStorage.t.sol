@@ -10,6 +10,7 @@ import {BurnableMockERC20} from "../mocks/polend/POLendMocks.sol";
 import {MockLauncherForPOLend, MockSplitterForPOLend} from "../mocks/polend/POLendTestMocks.sol";
 import {POLendStorageHelper} from "../mocks/polend/POLendStorageHelper.sol";
 import {POLendUpgradeableV2} from "../mocks/upgrade/POLendUpgradeableV2.sol";
+import {MockGenesisCreditRegistry} from "../mocks/credit/MockGenesisCreditRegistry.sol";
 import {OutrunOwnable} from "../../src/common/access/OutrunOwnable.sol";
 
 /// @title POLendUpgradeStorageTest
@@ -28,6 +29,7 @@ contract POLendUpgradeStorageTest is Test, POLendStorageHelper {
     uint256 internal constant MAX_SETTLEMENT_DUST = 1e9;
     uint256 internal constant LEVERAGED_DEBT_FACTOR = 10e18;
     uint256 internal constant INTEREST_RATE = 1e17;
+    uint256 internal constant CREDIT_DEBT_CAP_RATIO = 5000;
 
     address internal constant ALICE = address(0xA11CE);
     address internal constant OUTSIDER = address(0xBAD);
@@ -57,7 +59,8 @@ contract POLendUpgradeStorageTest is Test, POLendStorageHelper {
                             TREASURY,
                             address(launcher),
                             address(splitter),
-                            address(this)
+                            address(this),
+                            CREDIT_DEBT_CAP_RATIO
                         )
                     )
                 )
@@ -86,6 +89,7 @@ contract POLendUpgradeStorageTest is Test, POLendStorageHelper {
         bytes32 treasurySlot = bytes32(uint256(POLEND_SLOT) + 2);
         bytes32 launcherSlot = bytes32(uint256(POLEND_SLOT) + 3);
         bytes32 splitterSlot = bytes32(uint256(POLEND_SLOT) + 4);
+        bytes32 creditDebtCapRatioSlot = bytes32(uint256(POLEND_SLOT) + 13);
 
         // Pre-upgrade assertions double as a self-check of every slot derivation used below.
         assertEq(vm.load(address(polend), interestRateSlot), bytes32(INTEREST_RATE), "pre: interest rate slot");
@@ -96,6 +100,12 @@ contract POLendUpgradeStorageTest is Test, POLendStorageHelper {
         );
         assertEq(
             vm.load(address(polend), splitterSlot), bytes32(uint256(uint160(address(splitter)))), "pre: splitter slot"
+        );
+        assertEq(polend.creditDebtCapRatio(), CREDIT_DEBT_CAP_RATIO, "pre: getter reads credit debt cap ratio");
+        assertEq(
+            vm.load(address(polend), creditDebtCapRatioSlot),
+            bytes32(CREDIT_DEBT_CAP_RATIO),
+            "pre: credit debt cap ratio slot"
         );
 
         bytes32 globalDebtSlot = _mappingAddrSlot(OFF_GLOBAL_DEBT_BY_UASSET, address(uAsset));
@@ -116,6 +126,7 @@ contract POLendUpgradeStorageTest is Test, POLendStorageHelper {
         bytes32 treasuryBefore = vm.load(address(polend), treasurySlot);
         bytes32 launcherBefore = vm.load(address(polend), launcherSlot);
         bytes32 splitterBefore = vm.load(address(polend), splitterSlot);
+        bytes32 creditDebtCapRatioBefore = vm.load(address(polend), creditDebtCapRatioSlot);
         bytes32 globalDebtBefore = vm.load(address(polend), globalDebtSlot);
         bytes32 leveragedPositionBefore = vm.load(address(polend), leveragedPositionSlot);
 
@@ -130,6 +141,11 @@ contract POLendUpgradeStorageTest is Test, POLendStorageHelper {
         assertEq(vm.load(address(polend), treasurySlot), treasuryBefore, "treasury preserved");
         assertEq(vm.load(address(polend), launcherSlot), launcherBefore, "launcher preserved");
         assertEq(vm.load(address(polend), splitterSlot), splitterBefore, "splitter preserved");
+        assertEq(
+            vm.load(address(polend), creditDebtCapRatioSlot),
+            creditDebtCapRatioBefore,
+            "credit debt cap ratio preserved"
+        );
         assertEq(vm.load(address(polend), globalDebtSlot), globalDebtBefore, "global debt ledger preserved");
         assertEq(
             vm.load(address(polend), leveragedPositionSlot), leveragedPositionBefore, "leveraged position preserved"
@@ -187,5 +203,36 @@ contract POLendUpgradeStorageTest is Test, POLendStorageHelper {
         vm.prank(OUTSIDER);
         vm.expectRevert(abi.encodeWithSelector(OutrunOwnable.OwnableUnauthorizedAccount.selector, OUTSIDER));
         polend.upgradeToAndCall(address(shell), "");
+    }
+
+    /// @notice A legacy proxy upgraded without initializing slot 13 reads `creditDebtCapRatio == 0`
+    ///         and fails closed on new credit entries while real leveraged genesis remains usable.
+    function testUpgradeZeroCreditDebtCapRatio_FailsClosedOnNewCreditButKeepsRealLeverage() external {
+        bytes32 creditDebtCapRatioSlot = bytes32(uint256(POLEND_SLOT) + 13);
+        vm.store(address(polend), creditDebtCapRatioSlot, bytes32(0));
+        assertEq(polend.creditDebtCapRatio(), 0, "zeroed slot reads zero ratio");
+
+        IPOLend.LeveragedDebtInfo memory info = polend.getLeveragedDebtInfo(VERSE_ID);
+        assertEq(info.creditDebtCap, 0, "zero ratio yields zero creditDebtCap");
+        assertEq(info.remainingAdditionalCreditInterest, 0, "zero ratio yields zero credit headroom");
+
+        MockGenesisCreditRegistry factory = new MockGenesisCreditRegistry();
+        BurnableMockERC20 credit = new BurnableMockERC20("CREDIT", "CREDIT");
+        factory.setCreditOf(address(uAsset), address(credit));
+        polend.setCreditFactory(address(factory));
+
+        credit.mint(ALICE, 1 ether);
+        vm.prank(ALICE);
+        credit.approve(address(polend), 1 ether);
+        vm.prank(ALICE);
+        vm.expectRevert(IPOLend.CreditDebtCapExceeded.selector);
+        polend.leveragedGenesisWithCredit(VERSE_ID, 1 ether, ALICE);
+
+        uAsset.mint(ALICE, 1 ether);
+        vm.prank(ALICE);
+        uAsset.approve(address(polend), 1 ether);
+        vm.prank(ALICE);
+        polend.leveragedGenesis(VERSE_ID, 1 ether, ALICE);
+        assertEq(polend.getTotalLeveragedInterest(VERSE_ID), 1 ether, "real leverage unaffected");
     }
 }

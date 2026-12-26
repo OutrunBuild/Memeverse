@@ -424,7 +424,7 @@ contract MemeverseLauncherPOLendSettlementInvariantTest is Test, MemeverseLaunch
         POLendUpgradeable implementation = new POLendUpgradeable();
         bytes memory data = abi.encodeCall(
             POLendUpgradeable.initialize,
-            (address(this), 0.1 ether, 10 ether, TREASURY, launcherProxy, splitter_, address(this))
+            (address(this), 0.1 ether, 10 ether, TREASURY, launcherProxy, splitter_, address(this), 10000)
         );
         return POLendUpgradeable(address(new ERC1967Proxy(address(implementation), data)));
     }
@@ -793,7 +793,7 @@ contract SettlementDustInvariantHandler is Test, MemeverseLauncherTestHelper {
         POLendUpgradeable implementation = new POLendUpgradeable();
         bytes memory data = abi.encodeCall(
             POLendUpgradeable.initialize,
-            (address(this), 0.1 ether, 10 ether, TREASURY, launcher_, address(splitter_), address(this))
+            (address(this), 0.1 ether, 10 ether, TREASURY, launcher_, address(splitter_), address(this), 10000)
         );
         return POLendUpgradeable(address(new ERC1967Proxy(address(implementation), data)));
     }

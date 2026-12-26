@@ -116,7 +116,7 @@
 | INV-18 PT settlement backing 偿还 | [invariants.md](invariants.md) | backing 偿还不变量 |
 | INV-19 PT backing ratio 实际额约束 | [invariants.md](invariants.md) | backing ratio 实际额约束 |
 | INV-20 推荐返佣偿付能力、protocol fee 拆分守恒与关系不变量 | [invariants.md](invariants.md) | custody 偿付 + 拆分守恒 + 绑定/档位/期限 |
-| INV-21 GenesisCredit 利息分栏与混池 burn 会计 | [invariants.md](invariants.md) | real/credit 分栏存储 + 混池 burn 量 |
+| INV-21 GenesisCredit 利息分栏与混池 burn 会计 | [invariants.md](invariants.md) | real/credit 分栏 + 排除成盘门槛与单 Verse 子上限 + 混池 burn 量 |
 | INV-22 普通动态 Swap 一次选费四路径结算 | [invariants.md](invariants.md) | 一次选费、四路径、真实 BalanceDelta 唯一结算 |
 | INV-23 Smart EOA transient session 动态费隔离 | [invariants.md](invariants.md) | principal 替换 trader + 地址批次隔离 |
 | INV-24 YT Flash Swap 结算不变量 | [invariants.md](invariants.md) | 恰好一次 swap + 真实 delta + baseline 恢复 |

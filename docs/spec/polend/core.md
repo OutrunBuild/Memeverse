@@ -183,13 +183,13 @@ enum MarketState {
 
 `None` 表示 market 已注册但无人参与杠杆创世。
 
-第一笔 `leveragedGenesis` 成功存入利息后，market 从 `None` 进入 `Genesis`。
+第一笔 `leveragedGenesis` 或 `leveragedGenesisWithCredit` 成功存入利息后，market 从 `None` 进入 `Genesis`。
 
 纯普通创世成功后，market 保持 `None`，不进入 `Locked / Settled / Refund`。
 
 `claimRefund / claimLeveragedYT / claimResidual` 对 `state == None` revert `InvalidState`。
 
-`Genesis → Refund` 的触发条件：创世阶段结束时（`totalNormalFunds < minTotalFund` 且 `totalLeveragedInterest < minTotalFund`），且 `market.state == Genesis`（有人参与杠杆创世）。`Launcher.changeStage` 在此条件下调用 `POLendUpgradeable.markRefundable(verseId)`。若 `market.state == None`（无杠杆参与），不调用 `markRefundable`。
+`Genesis → Refund` 的触发条件：创世阶段结束时 `totalRealFunds = totalNormalFunds + (totalLeveragedInterest - totalCreditInterest) < minTotalFund`（A2 真实资金加总口径，见 [genesis.md §3](genesis.md)），且 `market.state == Genesis`（有人参与杠杆创世，含纯 `GenesisCredit` 参与情形）。`Launcher.changeStage` 在此条件下调用 `POLendUpgradeable.markRefundable(verseId)`（确保纯 Credit 参与者亦可通过 `claimRefund` 全额退回托管的 `GenesisCredit`）。若 `market.state == None`（无杠杆参与），不调用 `markRefundable`。
 
 ### 6.3 用户杠杆状态
 
@@ -216,7 +216,7 @@ realInterest = market.totalLeveragedInterest - market.totalCreditInterest
 
 `totalCreditInterest` / `totalLeveragedInterest` 都是只增累计量，refund 路径不扣减，并用 `refundClaimed` 防重复。`markRefundable` 与 `finalizeLeveragedGenesis` 都 `require market.state == Genesis` 并分别迁移到 `Refund` / `Locked` 终态（状态机互斥），同一 verse 的 refund 与 finalize 不会都发生，故 `totalCreditInterest` 在 finalize 时刻仍精确等于该 verse 未退走的 GenesisCredit 托管量。
 
-`leveragedInterestPaid` 存储 real 部分，与 `creditInterestPaid` 分栏；对外 view `totalInterestPaid(verseId, user)` 返回 real+credit 合计，与 `getUserLeveragedDebt` 合计口径一致。real 部分用 `totalLeveragedInterest - totalCreditInterest` 差值推导仅在 finalize treasury 清扫时用。
+`leveragedInterestPaid` 存储 real 部分，与 `creditInterestPaid` 分栏；对外 view `totalInterestPaid(verseId, user)` 返回 real+credit 合计，与 `getUserLeveragedDebt` 合计口径一致。real 部分用 `totalLeveragedInterest - totalCreditInterest` 差值推导，统一收口在 `POLendUpgradeable.sol::getTotalRealLeveragedInterest` 与 `LeveragedDebtInfo.totalRealLeveragedInterest` 中，用于成盘门槛判定（A2 加总口径）与 finalize treasury 清扫。
 
 per-verse `totalCreditInterest` 必须独立记账的原因：POLendUpgradeable 对某 uAsset 的 GenesisCredit 托管余额是该 uAsset 所有 verse 的 credit 利息合计（混池），finalize verse X 时 burn 的量必须精确等于 verse X 的 `totalCreditInterest`，不能动 verse Y 的份额。
 
@@ -270,9 +270,9 @@ getTotalDebtByUAsset(uAsset)
 
 `Genesis` 阶段的推导债务不计入 `globalDebtByUAsset`。
 
-D mint 量始终基于 `totalLeveragedInterest`（real + credit 合计）按固定利率推导，credit 路径与正常路径口径一致；`globalDebtByUAsset[uAsset]` 在 `finalizeLeveragedGenesis` 时按合计债务增加，不区分来源。credit 利息同样受 `debtCap` + aggregate `MAX_SUPPORTED_TOTAL_GENESIS_FUNDS` 约束（见 §7），不引入额外 uAsset 通胀上限放松。
+D mint 量始终基于 `totalLeveragedInterest`（real + credit 合计）按固定利率推导，credit 路径与正常路径口径一致；`globalDebtByUAsset[uAsset]` 在 `finalizeLeveragedGenesis` 时按合计债务增加，不区分来源。credit 利息同样受 `debtCap` + aggregate `MAX_SUPPORTED_TOTAL_GENESIS_FUNDS` 约束（见 §7），并另受单 Verse Credit 债务子上限 `creditDebtCapRatio` 约束（见 [genesis.md §3 / §4.1](genesis.md)），不引入额外 uAsset 通胀上限放松。
 
-单位一致性前提：`market.totalCreditInterest` 能与真付 `uAsset` 利息 raw-unit 同栏并入 `totalLeveragedInterest`、参与 launch gate / debt 推导 / YT / residual 分配，前提是 GenesisCredit 与该 verse `uAsset` 同为 18-decimal raw-unit 会计口径。Launcher 在 `MemeverseLauncherUpgradeable.sol::setFundMetaData` 处（所有 `uAsset` 的必经配置入口）强制 `uAsset.decimals() == 18`（revert `IMemeverseLauncher.InvalidUAssetDecimals(uint8 actual, uint8 expected)`，见 [config-matrix.md §2](../verse/config-matrix.md)）。作为纵深防御，`GenesisCreditRegistry.sol::deployCredit` 继续校验 `uAsset.decimals() == 18`（revert `InvalidUAssetDecimals`），`POLendUpgradeable.sol::leveragedGenesisWithCredit` 在该 verse 首次解析 credit token 的流程内（经 `creditOf(uAsset)` 取得地址后、写入 `market.creditToken` 缓存前）继续校验 `uAsset` 与 GenesisCredit 均为 18 decimals，不满足时 revert `CreditDecimalsMismatch`（见 §8）。
+单位一致性前提：`market.totalCreditInterest` 能与真付 `uAsset` 利息 raw-unit 同栏并入 `totalLeveragedInterest`、参与 debt 推导 / YT / residual 分配（注意：Credit 不计入成盘门槛，见 [genesis.md §3](genesis.md)），前提是 GenesisCredit 与该 verse `uAsset` 同为 18-decimal raw-unit 会计口径。Launcher 在 `MemeverseLauncherUpgradeable.sol::setFundMetaData` 处（所有 `uAsset` 的必经配置入口）强制 `uAsset.decimals() == 18`（revert `IMemeverseLauncher.InvalidUAssetDecimals(uint8 actual, uint8 expected)`，见 [config-matrix.md §2](../verse/config-matrix.md)）。作为纵深防御，`GenesisCreditRegistry.sol::deployCredit` 继续校验 `uAsset.decimals() == 18`（revert `InvalidUAssetDecimals`），`POLendUpgradeable.sol::leveragedGenesisWithCredit` 在该 verse 首次解析 credit token 的流程内（经 `creditOf(uAsset)` 取得地址后、写入 `market.creditToken` 缓存前）继续校验 `uAsset` 与 GenesisCredit 均为 18 decimals，不满足时 revert `CreditDecimalsMismatch`（见 §8）。
 
 ### 6.7 Settlement dust reserve
 
@@ -357,21 +357,24 @@ totalLeveragedDebt = totalLeveragedInterest * 1e18 / market.interestRate
 userLeveragedDebt = userInterestPaid * 1e18 / market.interestRate
 ```
 
+对称利息只读三件套：`getTotalLeveragedInterest(verseId)`、`getTotalCreditInterest(verseId)`、`POLendUpgradeable.sol::getTotalRealLeveragedInterest`（返回 `market.totalLeveragedInterest - market.totalCreditInterest`）。未注册 market（`interestRate == 0`）时三者均返回 `0`；`getLeveragedDebtInfo(verseId)` 未注册时仍 revert `InvalidState`。
+
 debt view 状态矩阵：
 
-| Market 状态 | `getTotalLeveragedDebt` | `getUserLeveragedDebt` | `debtCap` | `remainingAdditionalInterest` |
+| Market 状态 | `getTotalLeveragedDebt` | `getUserLeveragedDebt` | `debtCap` / `creditDebtCap` | `remainingAdditionalInterest` / `remainingAdditionalCreditInterest` |
 | --- | --- | --- | --- | --- |
-| 未注册 | revert | revert | revert | revert |
+| 未注册（`interestRate == 0`） | revert | revert | revert | revert |
 | `None` 且 Launcher verse 仍处于 `Genesis` | `0` | `0` | 正常计算 | 正常计算 |
 | `None` 且 Launcher verse 已离开 `Genesis` | `0` | `0` | `0` | `0` |
-| `Genesis` | 推导值 | 推导值 | 正常计算 | 正常计算 |
+| `Genesis` 且 Launcher verse 仍处于 `Genesis` | 推导值 | 推导值 | 正常计算 | 正常计算 |
+| `Genesis` 且 Launcher verse 已离开 `Genesis` | 推导值 | 推导值 | `0` | `0` |
 | `Locked` | 推导值 | 推导值 | `0` | `0` |
 | `Settled` | 推导值 | 推导值 | `0` | `0` |
 | `Refund` | 理论推导值 | 理论推导值 | `0` | `0` |
 
-已注册但 `state == None` 时，`getLeveragedDebtInfo(verseId)` 返回 `totalLeveragedInterest=0,totalLeveragedDebt=0,interestRate=market.interestRate`，并按上表返回 `debtCap / remainingAdditionalInterest`。
+所有已注册 `MarketState`（`None / Genesis / Locked / Settled / Refund`，无论 `settlementDustStates[uAsset].maxReserve` 是否为 `0`），`getLeveragedDebtInfo(verseId)` 均填充 5 个累计与利率字段（`totalLeveragedInterest`、`totalRealLeveragedInterest`、`totalCreditInterest`、`totalLeveragedDebt`、`interestRate`；`None` 时各累计量为 `0`）。
 
-若 `settlementDustStates[uAsset].maxReserve == 0`，该 market 对应 `uAsset` 未完成全局 reserve 配置，`getLeveragedDebtInfo(verseId)` 必须返回 `debtCap=0,remainingAdditionalInterest=0`，避免 view 层展示实际运行态会拒绝的可用容量。
+四个容量字段（`debtCap`、`remainingAdditionalInterest`、`creditDebtCap`、`remainingAdditionalCreditInterest`）当且仅当 `(state == None || state == Genesis) && maxReserve > 0 && launcher.getStageByVerseId(verseId) == Stage.Genesis && actualNormalFunds < MAX_SUPPORTED_TOTAL_GENESIS_FUNDS` 时实时计算；其他所有情形下四个容量字段均返回 `0`，避免 view 层展示实际运行态会拒绝的可用容量。
 
 `Refund` 状态下的 `getTotalLeveragedDebt(verseId)` 仍只是理论推导值，不代表真实已 mint 债务。只有成功执行 `finalizeLeveragedGenesis` 后，该 verse 的债务才进入真实系统债务。
 
@@ -380,10 +383,14 @@ debt view 状态矩阵：
 ```solidity
 struct LeveragedDebtInfo {
     uint256 totalLeveragedInterest;
+    uint256 totalRealLeveragedInterest;
+    uint256 totalCreditInterest;
     uint256 totalLeveragedDebt;
     uint256 interestRate;
     uint256 debtCap;
     uint256 remainingAdditionalInterest;
+    uint256 creditDebtCap;
+    uint256 remainingAdditionalCreditInterest;
 }
 ```
 
@@ -393,25 +400,32 @@ struct LeveragedDebtInfo {
 rawDebtCap = fullPrecisionMulDiv(leveragedDebtFactor, max(totalNormalFunds, minTotalFund), 1e18)
 aggregateDebtCap = MAX_SUPPORTED_TOTAL_GENESIS_FUNDS - totalNormalFunds
 debtCap = min(rawDebtCap, aggregateDebtCap)
+totalRealLeveragedInterest = totalLeveragedInterest - totalCreditInterest
 totalLeveragedDebt = totalLeveragedInterest * 1e18 / market.interestRate
+creditDebtCap = Math.mulDiv(debtCap, creditDebtCapRatio, BPS_BASE)
 ```
 
-`debtCap` 是当前可新增杠杆创世状态下的有效上限，已包含 aggregate genesis funds 上限；`rawDebtCap` 只表示 `leveragedDebtFactor` 推导出的原始上限。`remainingAdditionalInterest` 表示在当前 `Genesis` 状态下还能新增的最大利息，使新增后的推导债务仍满足 `totalLeveragedDebt <= debtCap`。
+`debtCap`（即有效杠杆上限 `effectiveDebtCap`）是当前可新增杠杆创世状态下的有效上限，已包含 aggregate genesis funds 上限；`rawDebtCap` 只表示 `leveragedDebtFactor` 推导出的原始上限。`creditDebtCap` 必须基于钳制后的 `debtCap`（恒 `<= type(uint128).max`）计算，不得直接乘以可能饱和至 `type(uint256).max` 的 `rawDebtCap`。`remainingAdditionalInterest` 表示在当前 `Genesis` 状态下还能新增的最大利息，使新增后的推导债务仍满足 `totalLeveragedDebt <= debtCap`；`remainingAdditionalCreditInterest` 表示还能通过 `leveragedGenesisWithCredit` 新增的最大 Credit 利息（同时受总上限与 Credit 子上限约束）。
 
 精确计算：
 
 ```text
 maxTotalLeveragedInterest = ((debtCap + 1) * market.interestRate - 1) / 1e18
-
 if maxTotalLeveragedInterest <= totalLeveragedInterest:
     remainingAdditionalInterest = 0
 else:
     remainingAdditionalInterest = maxTotalLeveragedInterest - totalLeveragedInterest
+
+maxTotalCreditInterest = ((creditDebtCap + 1) * market.interestRate - 1) / 1e18
+remainingCreditSubCapInterest = maxTotalCreditInterest > totalCreditInterest
+    ? maxTotalCreditInterest - totalCreditInterest
+    : 0
+remainingAdditionalCreditInterest = min(remainingAdditionalInterest, remainingCreditSubCapInterest)
 ```
 
-以上容量计算只在 `settlementDustStates[uAsset].maxReserve > 0` 时执行；否则容量返回 0。
+以上容量计算只在前述四项活跃条件同时成立时执行；否则四个容量字段均返回 `0`。
 
-该公式与 `totalLeveragedInterest * 1e18 / market.interestRate` 的向下取整语义严格匹配。实现按 `((debtCap + 1) * rate - 1) / 1e18` 直接计算（等价于 `ceil((debtCap + 1) * rate / 1e18) - 1`，`X >= 1` 时恒等）；`rawDebtCap` 的饱和路径（`POLendUpgradeable.sol::_mulDiv1e18Saturating` 在精确商 ≥ `type(uint256).max` 时返回 `type(uint256).max`）在极端配置（如 `MemeverseLauncherUpgradeable.sol::minTotalFund > uint128.max`）下可触发，但该结果随后在 `POLendUpgradeable.sol::_debtCapacity` 中被 aggregate 钳制，最终 `debtCap` 恒 ≤ `POLendUpgradeable.sol::MAX_SUPPORTED_TOTAL_GENESIS_FUNDS = uint128.max < uint256.max`，故 `(debtCap + 1) * rate ≤ 2^128 * 1e18 < 2^256`，直接乘除不溢出，无需 `debtCap == type(uint256).max` 特殊分支；任何放宽 aggregate 上限的改动必须先重推本公式。
+该公式与 `totalLeveragedInterest * 1e18 / market.interestRate` 及 `totalCreditInterest * 1e18 / market.interestRate` 的向下取整语义严格匹配（与 `previewCreditDebt <= creditDebtCap` 逐 wei 等价）。实现按 `((cap + 1) * rate - 1) / 1e18` 直接计算（等价于 `ceil((cap + 1) * rate / 1e18) - 1`，`X >= 1` 时恒等）；`rawDebtCap` 的饱和路径（`POLendUpgradeable.sol::_mulDiv1e18Saturating` 在精确商 ≥ `type(uint256).max` 时返回 `type(uint256).max`）在极端配置（如 `MemeverseLauncherUpgradeable.sol::minTotalFund > uint128.max`）下可触发，但该结果随后在 `POLendUpgradeable.sol::_debtCapacity` 中被 aggregate 钳制，最终 `creditDebtCap <= debtCap <= POLendUpgradeable.sol::MAX_SUPPORTED_TOTAL_GENESIS_FUNDS = uint128.max < uint256.max`，且 `1 <= rate <= 1e18`，故 `(cap + 1) * rate ≤ 2^128 * 1e18 < 2^256`，直接乘除无下溢亦无溢出（`creditDebtCap == 0` 时 `maxTotalCreditInterest == 0`），无需 `debtCap == type(uint256).max` 特殊分支；任何放宽 aggregate 上限的改动必须先重推本公式。
 
 ## 8. 错误语义
 
@@ -424,10 +438,11 @@ else:
 - `registerLendMarket`：对应 `uAsset` 未完成全局 reserve 配置
 - `fundSettlementDustReserve`：`uAsset` 未完成全局 reserve 配置
 - `initialize / setLeveragedDebtFactor`：`leveragedDebtFactor > uint128.max * 1e18`
+- `POLendUpgradeable.sol::initialize / POLendUpgradeable.sol::setCreditDebtCapRatio`：`creditDebtCapRatio > 10000`（`BPS_BASE`；允许 `0` 与 `10000`）
 - `setMaxSettlementDustReserve`：下调上限低于当前已存 reserve（`state.reserve > maxReserve`）
 - `POLendUpgradeable.sol::initialize / POLendUpgradeable.sol::setDefaultInterestRate`：`interestRate > 1e18`（利率上限）
 - `POLendUpgradeable.sol::initialize / POLendUpgradeable.sol::setDefaultInterestRate / POLendUpgradeable.sol::setLeveragedDebtFactor`：`leveragedDebtFactor < minDebtFactor`（`factor == 0` 时先被 `ZeroInput` 拒绝——与 `setMaxSettlementDustReserve` 零值同约定，见 ZeroInput 清单）（`POLendUpgradeable.sol::_validateLeverageConfig` 守卫，即 `factor · rate < 1e36`；`registerLendMarket` 处调用同为防御性守卫，正常流程不可触发）
-- `POLendUpgradeable.sol::leveragedGenesis / POLendUpgradeable.sol::leveragedGenesisWithCredit`：累计聚合上限预检条件见 [settlement-and-fees.md §10.2](settlement-and-fees.md)；违反聚合上限时 revert `InvalidConfig`（超出 `debtCap` 另 revert `DebtCapExceeded`）
+- `POLendUpgradeable.sol::leveragedGenesis / POLendUpgradeable.sol::leveragedGenesisWithCredit`：累计聚合上限预检条件见 [settlement-and-fees.md §10.2](settlement-and-fees.md)；违反聚合上限时 revert `InvalidConfig`（超出 `rawDebtCap` 另 revert `DebtCapExceeded`；`leveragedGenesisWithCredit` 通过上述两项后再超出 `creditDebtCap` 时 revert `IPOLend.CreditDebtCapExceeded`）
 
 `POLendUpgradeable` 侧 `InvalidState` 使用场景：
 

@@ -261,6 +261,21 @@ contract MemeverseLauncherUpgradeable layout at erc7201("outrun.storage.Memevers
     }
 
     /// @inheritdoc IMemeverseLauncher
+    function getGenesisLaunchProgress(uint256 verseId)
+        external
+        view
+        override
+        returns (GenesisLaunchProgress memory progress)
+    {
+        _versIdValidate(verseId);
+        address uAsset = memeverseLauncherStorage.memeverses[verseId].uAsset;
+        uint256 normalFunds = memeverseLauncherStorage.totalNormalFunds[verseId];
+        uint256 minTotalFund = memeverseLauncherStorage.fundMetaDatas[uAsset].minTotalFund;
+        uint256 realLeveragedInterest = IPOLend(memeverseLauncherStorage.polend).getTotalRealLeveragedInterest(verseId);
+        return MemeverseLauncherLib.evaluateGenesisLaunchProgress(normalFunds, realLeveragedInterest, minTotalFund);
+    }
+
+    /// @inheritdoc IMemeverseLauncher
     function getMemeverseByMemecoin(address memecoin) external view override returns (Memeverse memory verse) {
         verse = memeverseLauncherStorage.memeverses[_verseIdOfRegisteredMemecoin(memecoin)];
     }

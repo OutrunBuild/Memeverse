@@ -8,21 +8,7 @@ import {GenesisCreditRegistry} from "../../src/credit/GenesisCreditRegistry.sol"
 import {IGenesisCreditRegistry} from "../../src/credit/interfaces/IGenesisCreditRegistry.sol";
 import {GenesisCredit} from "../../src/credit/GenesisCredit.sol";
 import {NeverRenounceable} from "../../src/common/access/NeverRenounceable.sol";
-
-/// @notice Minimal LayerZero endpoint stand-in: supports `setDelegate` (OFTCore constructor) and
-///         exposes `eid()` (auto-generated getter of the EndpointV2 `eid` immutable).
-contract MockFactoryEndpoint {
-    address public delegate;
-    uint32 public immutable eid;
-
-    constructor(uint32 eid_) {
-        eid = eid_;
-    }
-
-    function setDelegate(address delegate_) external {
-        delegate = delegate_;
-    }
-}
+import {GenesisCreditEndpointStub} from "../mocks/credit/GenesisCreditEndpointStub.sol";
 
 /// @title GenesisCreditRegistryTest
 /// @notice Verifies CREATE3-based deterministic deployment (factory self-inlined), registry, access
@@ -37,14 +23,14 @@ contract GenesisCreditRegistryTest is Test {
     address internal delegate = makeAddr("delegate");
     uint32 internal constant HOME_CHAIN_EID = 30_111;
 
-    MockFactoryEndpoint internal endpoint;
+    GenesisCreditEndpointStub internal endpoint;
 
     /// @dev Selector of OZ Ownable.OwnableUnauthorizedAccount(address), inherited by both the
     ///      factory (Ownable) and deployed credits (OFTCore -> OAppCore Ownable).
     bytes4 internal constant OwnableUnauthorizedAccountSelector = bytes4(0x118cdaa7);
 
     function setUp() public {
-        endpoint = new MockFactoryEndpoint(HOME_CHAIN_EID);
+        endpoint = new GenesisCreditEndpointStub(HOME_CHAIN_EID);
         uAsset = new MockERC20("UASSET", "UASSET", 18);
         otherUAsset = new MockERC20("OTHER", "OTHER", 18);
         factory = new GenesisCreditRegistry(address(endpoint), HOME_CHAIN_EID, address(this));

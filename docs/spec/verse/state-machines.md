@@ -18,15 +18,15 @@
 
 | 当前状态 | 触发 | 条件 | 下一状态 | 关键副作用 | 规则状态 |
 | --- | --- | --- | --- | --- | --- |
-| `Genesis` | `changeStage` | `flashGenesis && (totalNormalFunds >= minTotalFund || totalLeveragedInterest >= minTotalFund)` | `Locked` | 部署治理组件 + `Launcher` 以 desired budgets 触发四池 bootstrap，Router 返回 actual spend，随后按实际执行结果建立 `memecoin/uAsset`、`POL/uAsset`、`PT/uAsset`、`PT/POL` + preorder 结算 | 当前规则 |
-| `Genesis` | `changeStage` | `currentTime > endTime && (totalNormalFunds >= minTotalFund || totalLeveragedInterest >= minTotalFund)` | `Locked` | 同上 | 当前规则 |
-| `Genesis` | `changeStage` | `currentTime > endTime && totalNormalFunds < minTotalFund && totalLeveragedInterest < minTotalFund` | `Refund` | 允许 `refund/refundPreorder` | 当前规则 |
+| `Genesis` | `changeStage` | `flashGenesis && totalRealFunds >= minTotalFund` | `Locked` | 部署治理组件 + `Launcher` 以 desired budgets 触发四池 bootstrap，Router 返回 actual spend，随后按实际执行结果建立 `memecoin/uAsset`、`POL/uAsset`、`PT/uAsset`、`PT/POL` + preorder 结算 | 当前规则 |
+| `Genesis` | `changeStage` | `currentTime > endTime && totalRealFunds >= minTotalFund` | `Locked` | 同上 | 当前规则 |
+| `Genesis` | `changeStage` | `currentTime > endTime && totalRealFunds < minTotalFund` | `Refund` | 若 `totalLeveragedDebt != 0`（含纯 Credit 参与）调用 `markRefundable`；允许 `refund/refundPreorder` 与 `claimRefund` | 当前规则 |
 | `Genesis` | `changeStage` | 其他条件 | 回退 `StillInGenesisStage` | 无 | 当前规则 |
 | `Locked` | `changeStage` | `currentTime > unlockTime` | `Unlocked` | 开放赎回路径；并按该次交易时间 + `UNLOCK_PROTECTION_WINDOW`（数值见 config-matrix §3；不变量见 INV-07A / INV-12）为受保护池写入公开 swap 恢复时间 | 当前规则 |
 | `Locked` | `changeStage` | `currentTime <= unlockTime` | 保持 `Locked` | 不回退，仍发 `ChangeStage(Locked)` 事件 | 当前规则 |
 | `Refund`/`Unlocked` | `changeStage` | 任意 | 回退 `ReachedFinalStage` | 无 | 当前规则 |
 
-注：Genesis 行的 `minTotalFund` 取 `MemeverseLauncherUpgradeable.sol::changeStage` 执行时刻 `MemeverseLauncherUpgradeable.sol::fundMetaDatas` 的当前值（活读），非注册时值；owner 在 Genesis 期间变更 `MemeverseLauncherUpgradeable.sol::setFundMetaData` 会改变达标判断（Genesis→Locked / Genesis→Refund），为预期语义（详见 config-matrix.md §2 注）。
+注：A2 真实资金加总口径定义 `totalRealLeveragedInterest = totalLeveragedInterest - totalCreditInterest`、`totalRealFunds = totalNormalFunds + totalRealLeveragedInterest`（排除 `GenesisCredit`，见 [polend/genesis.md §3](../polend/genesis.md)）；`totalCreditInterest > 0` 且对应 `GenesisCredit` 处于暂停态时，进入 `Locked` 另受 [INV-27](../invariants.md) 阻断。Genesis 行的 `minTotalFund` 取 `MemeverseLauncherUpgradeable.sol::changeStage` 执行时刻 `MemeverseLauncherUpgradeable.sol::fundMetaDatas` 的当前值（活读），非注册时值；owner 在 Genesis 期间变更 `MemeverseLauncherUpgradeable.sol::setFundMetaData` 会改变达标判断（Genesis→Locked / Genesis→Refund），为预期语义（详见 config-matrix.md §2 注）。`Stage.Genesis` 下 `getGenesisLaunchProgress(verseId).meetMinTotalFund` 与 `_handleGenesisStage` 复用同一 `MemeverseLauncherLib` pure helper，语义严格一致（见 [accounting.md §2.4](accounting.md)）。
 
 ### 2.2 `flashGenesis` 子状态语义
 

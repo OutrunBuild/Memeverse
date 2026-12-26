@@ -46,6 +46,7 @@ contract POLendUpgradeable layout at erc7201("outrun.storage.POLend")
     // aggregate clamp below uint256.max and keeping settlement debt accounting within uint128 headroom.
     uint256 internal constant MAX_SUPPORTED_TOTAL_GENESIS_FUNDS = type(uint128).max;
     uint256 internal constant MAX_LEVERAGED_DEBT_FACTOR = uint256(type(uint128).max) * 1e18;
+    uint256 internal constant BPS_BASE = 10000;
 
     /// @custom:storage-location erc7201:outrun.storage.POLend
     struct POLendStorage {
@@ -66,6 +67,9 @@ contract POLendUpgradeable layout at erc7201("outrun.storage.POLend")
         mapping(address => uint256) globalDebtByUAsset;
         mapping(address uAsset => SettlementDustState state) settlementDustStates;
         mapping(uint256 => mapping(address => uint8)) claimFlags;
+        // Single-verse GenesisCredit debt sub-cap ratio in bps [0, BPS_BASE], appended at the end
+        // so existing ERC-7201 slot offsets 0..12 stay unchanged.
+        uint256 creditDebtCapRatio;
     }
 
     POLendStorage private polendStorage;
@@ -93,6 +97,7 @@ contract POLendUpgradeable layout at erc7201("outrun.storage.POLend")
     /// @param launcher_ MemeverseLauncherUpgradeable authorized to drive verse lifecycle.
     /// @param splitter_ POLSplitterUpgradeable authorized to redeem PTs and burn backing.
     /// @param creditFactory_ GenesisCreditRegistry issuing credit tokens.
+    /// @param creditDebtCapRatio_ Single-verse GenesisCredit debt sub-cap ratio in bps (`0..10000`).
     function initialize(
         address initialOwner,
         uint256 interestRate_,
@@ -100,12 +105,14 @@ contract POLendUpgradeable layout at erc7201("outrun.storage.POLend")
         address treasury_,
         address launcher_,
         address splitter_,
-        address creditFactory_
+        address creditFactory_,
+        uint256 creditDebtCapRatio_
     ) external initializer {
         if (interestRate_ == 0) revert ZeroInput();
         if (interestRate_ > 1e18) revert InvalidConfig();
         if (treasury_ == address(0) || launcher_ == address(0) || splitter_ == address(0)) revert ZeroInput();
         if (creditFactory_ == address(0)) revert ZeroInput();
+        if (creditDebtCapRatio_ > BPS_BASE) revert InvalidConfig();
         _validateLeverageConfig(interestRate_, leveragedDebtFactor_);
 
         __OutrunOwnable_init(initialOwner);
@@ -117,6 +124,7 @@ contract POLendUpgradeable layout at erc7201("outrun.storage.POLend")
         polendStorage.launcher = launcher_;
         polendStorage.splitter = splitter_;
         polendStorage.creditFactory = creditFactory_;
+        polendStorage.creditDebtCapRatio = creditDebtCapRatio_;
     }
 
     /// @notice Update the protocol treasury (onlyOwner). Emits `ProtocolTreasuryChanged`.
@@ -158,6 +166,19 @@ contract POLendUpgradeable layout at erc7201("outrun.storage.POLend")
         uint256 oldFactor = polendStorage.leveragedDebtFactor;
         polendStorage.leveragedDebtFactor = newFactor;
         emit LeveragedDebtFactorChanged(oldFactor, newFactor);
+    }
+
+    /// @notice Update the single-verse GenesisCredit debt sub-cap ratio (onlyOwner).
+    ///         Emits `CreditDebtCapRatioChanged`.
+    /// @dev Reverts `InvalidConfig` if `newRatio > BPS_BASE`. `0` pauses new credit deposits while
+    ///      leaving real leveraged genesis, refunds, and finalize unaffected; `BPS_BASE` removes the
+    ///      independent sub-cap. Non-retroactive for already escrowed credit.
+    /// @param newRatio New ratio in bps (`0..10000`).
+    function setCreditDebtCapRatio(uint256 newRatio) external onlyOwner {
+        if (newRatio > BPS_BASE) revert InvalidConfig();
+        uint256 oldRatio = polendStorage.creditDebtCapRatio;
+        polendStorage.creditDebtCapRatio = newRatio;
+        emit CreditDebtCapRatioChanged(oldRatio, newRatio);
     }
 
     /// @notice Configure the settlement-dust reserve cap for a uAsset (onlyOwner). Emits `SettlementDustReserveConfigured`.
@@ -226,7 +247,7 @@ contract POLendUpgradeable layout at erc7201("outrun.storage.POLend")
         if (IMemeverseLauncher(launcher_).getStageByVerseId(verseId) != IMemeverseLauncher.Stage.Genesis) {
             revert InvalidState();
         }
-        uint256 nextTotalInterest = _checkLeverageCaps(market, verseId, interestAmount, rate, launcher_);
+        (uint256 nextTotalInterest,) = _checkLeverageCaps(market, verseId, interestAmount, rate, launcher_);
 
         borrowedAmount = Math.mulDiv(interestAmount, 1e18, rate);
         polendStorage.leveragedInterestPaid[verseId][user] += interestAmount;
@@ -291,11 +312,21 @@ contract POLendUpgradeable layout at erc7201("outrun.storage.POLend")
             market.creditToken = credit;
         }
 
-        uint256 nextTotalInterest = _checkLeverageCaps(market, verseId, creditAmount, rate, launcher_);
+        (uint256 nextTotalInterest, uint256 effectiveDebtCap) =
+            _checkLeverageCaps(market, verseId, creditAmount, rate, launcher_);
+        // Enforce the credit sub-cap against the clamped effectiveDebtCap (never the saturating
+        // rawDebtCap) after aggregate and total-debt checks pass, preserving revert precedence.
+        // Uses the exact inverse bound: after the aggregate check above, nextTotalCreditInterest is
+        // bounded and `floor(nextTotalCreditInterest * 1e18 / rate) <= creditDebtCap` holds iff
+        // `nextTotalCreditInterest <= _maxTotalInterestForDebtCap(creditDebtCap, rate)`.
+        uint256 nextTotalCreditInterest = market.totalCreditInterest + creditAmount;
+        if (nextTotalCreditInterest > _maxTotalInterestForDebtCap(_creditDebtCap(effectiveDebtCap), rate)) {
+            revert CreditDebtCapExceeded();
+        }
 
         borrowedAmount = Math.mulDiv(creditAmount, 1e18, rate);
         polendStorage.creditInterestPaid[verseId][user] += creditAmount;
-        market.totalCreditInterest += creditAmount;
+        market.totalCreditInterest = nextTotalCreditInterest;
         market.totalLeveragedInterest = nextTotalInterest;
         if (currentState == MarketState.None) market.state = MarketState.Genesis;
         IERC20(credit).safeTransferFrom(msg.sender, address(this), creditAmount);
@@ -632,6 +663,12 @@ contract POLendUpgradeable layout at erc7201("outrun.storage.POLend")
         return polendStorage.leveragedDebtFactor;
     }
 
+    /// @notice Single-verse GenesisCredit debt sub-cap ratio in basis points (`0..10000`).
+    /// @return Configured ratio applied to the clamped effective debt cap.
+    function creditDebtCapRatio() external view returns (uint256) {
+        return polendStorage.creditDebtCapRatio;
+    }
+
     /// @notice Protocol treasury receiving leveraged-interest sweeps and dust-reserve overflow.
     /// @return Configured treasury address.
     function treasury() external view returns (address) {
@@ -720,16 +757,25 @@ contract POLendUpgradeable layout at erc7201("outrun.storage.POLend")
     }
 
     /// @notice Consolidated leveraged-debt snapshot for a verse: totals, rate, and remaining capacity.
+    /// @dev Reverts `InvalidState` when the market is unregistered. Cumulative and rate fields are
+    ///      returned for every registered `MarketState` regardless of `maxReserve`; the four capacity
+    ///      fields are zero outside active Genesis markets or when `maxReserve == 0` or
+    ///      `totalNormalFunds >= MAX_SUPPORTED_TOTAL_GENESIS_FUNDS`.
     /// @param verseId Verse identifier.
-    /// @return info LeveragedDebtInfo struct with current debt and headroom figures.
+    /// @return info LeveragedDebtInfo struct with current totals, debt, rate, and headroom figures.
     function getLeveragedDebtInfo(uint256 verseId) external view returns (LeveragedDebtInfo memory info) {
         LendMarket storage market = polendStorage.lendMarkets[verseId];
         if (market.interestRate == 0) revert InvalidState();
 
-        info.totalLeveragedInterest = market.totalLeveragedInterest;
+        uint256 totalLeveragedInterest = market.totalLeveragedInterest;
+        uint256 totalCreditInterest = market.totalCreditInterest;
+        info.totalLeveragedInterest = totalLeveragedInterest;
+        info.totalRealLeveragedInterest = totalLeveragedInterest - totalCreditInterest;
+        info.totalCreditInterest = totalCreditInterest;
         info.totalLeveragedDebt = _totalLeveragedDebt(market);
         info.interestRate = market.interestRate;
-        (info.debtCap, info.remainingAdditionalInterest) = _debtCapacity(verseId, market);
+        (info.debtCap, info.remainingAdditionalInterest, info.creditDebtCap, info.remainingAdditionalCreditInterest) =
+            _debtCapacity(verseId, market);
     }
 
     /// @notice Total interest (real uAsset + GenesisCredit combined) paid into a verse's leveraged genesis.
@@ -737,6 +783,16 @@ contract POLendUpgradeable layout at erc7201("outrun.storage.POLend")
     /// @return Aggregate interest backing the verse's leveraged debt.
     function getTotalLeveragedInterest(uint256 verseId) external view returns (uint256) {
         return polendStorage.lendMarkets[verseId].totalLeveragedInterest;
+    }
+
+    /// @notice Real-uAsset leveraged interest slice for a verse (aggregate minus GenesisCredit).
+    /// @dev Returns `0` when the verse market is unregistered, matching `getTotalLeveragedInterest`
+    ///      and `getTotalCreditInterest`.
+    /// @param verseId Verse identifier.
+    /// @return Real-uAsset interest paid into the verse's leveraged genesis.
+    function getTotalRealLeveragedInterest(uint256 verseId) external view returns (uint256) {
+        LendMarket storage market = polendStorage.lendMarkets[verseId];
+        return market.totalLeveragedInterest - market.totalCreditInterest;
     }
 
     /// @notice GenesisCredit-funded slice of a verse's total leveraged interest.
@@ -776,29 +832,42 @@ contract POLendUpgradeable layout at erc7201("outrun.storage.POLend")
     function _debtCapacity(uint256 verseId, LendMarket storage market)
         internal
         view
-        returns (uint256 debtCap, uint256 remainingAdditionalInterest)
+        returns (
+            uint256 debtCap,
+            uint256 remainingAdditionalInterest,
+            uint256 creditDebtCap,
+            uint256 remainingAdditionalCreditInterest
+        )
     {
-        if (market.state != MarketState.None && market.state != MarketState.Genesis) return (0, 0);
-        if (polendStorage.settlementDustStates[market.uAsset].maxReserve == 0) return (0, 0);
+        if (market.state != MarketState.None && market.state != MarketState.Genesis) {
+            return (0, 0, 0, 0);
+        }
+        if (polendStorage.settlementDustStates[market.uAsset].maxReserve == 0) return (0, 0, 0, 0);
         address launcher_ = polendStorage.launcher;
         if (IMemeverseLauncher(launcher_).getStageByVerseId(verseId) != IMemeverseLauncher.Stage.Genesis) {
-            return (0, 0);
+            return (0, 0, 0, 0);
         }
 
         debtCap = _debtCap(verseId, launcher_);
         uint256 actualNormalFunds = IMemeverseLauncher(launcher_).totalNormalFunds(verseId);
-        if (actualNormalFunds >= MAX_SUPPORTED_TOTAL_GENESIS_FUNDS) return (0, 0);
+        if (actualNormalFunds >= MAX_SUPPORTED_TOTAL_GENESIS_FUNDS) return (0, 0, 0, 0);
         uint256 aggregateDebtCap = MAX_SUPPORTED_TOTAL_GENESIS_FUNDS - actualNormalFunds;
         if (debtCap > aggregateDebtCap) debtCap = aggregateDebtCap;
-        // Derive the max total interest whose implied debt (totalInterest * 1e18 / interestRate,
-        // floored) still fits under `debtCap`. The largest M with floor(M * 1e18 / rate) <= debtCap
-        // is ((debtCap + 1) * rate - 1) / 1e18, because ceil(X/1e18) - 1 == (X - 1)/1e18 for X >= 1.
-        // X = (debtCap + 1) * rate cannot overflow: the aggregate clamp above bounds debtCap <=
-        // uint128.max and rate <= 1e18, so X <= 2^128 * 1e18 < 2^256.
-        // A future widening of MAX_SUPPORTED_TOTAL_GENESIS_FUNDS must re-derive this formula.
-        uint256 maxTotalInterest = ((debtCap + 1) * market.interestRate - 1) / 1e18;
+
+        uint256 rate = market.interestRate;
+        uint256 maxTotalInterest = _maxTotalInterestForDebtCap(debtCap, rate);
         uint256 totalInterest = market.totalLeveragedInterest;
         if (maxTotalInterest > totalInterest) remainingAdditionalInterest = maxTotalInterest - totalInterest;
+
+        creditDebtCap = _creditDebtCap(debtCap);
+        uint256 maxTotalCreditInterest = _maxTotalInterestForDebtCap(creditDebtCap, rate);
+        uint256 totalCredit = market.totalCreditInterest;
+        uint256 remainingCreditSubCap = maxTotalCreditInterest > totalCredit ? maxTotalCreditInterest - totalCredit : 0;
+        remainingAdditionalCreditInterest = Math.min(remainingAdditionalInterest, remainingCreditSubCap);
+    }
+
+    function _creditDebtCap(uint256 effectiveDebtCap) internal view returns (uint256) {
+        return Math.mulDiv(effectiveDebtCap, polendStorage.creditDebtCapRatio, BPS_BASE);
     }
 
     /// Shared cap pre-check for both leveraged-genesis entries: derives the post-payment total
@@ -812,7 +881,7 @@ contract POLendUpgradeable layout at erc7201("outrun.storage.POLend")
         uint256 amount,
         uint256 rate,
         address launcher_
-    ) internal view returns (uint256 nextTotalInterest) {
+    ) internal view returns (uint256 nextTotalInterest, uint256 effectiveDebtCap) {
         uint256 actualNormalFunds = IMemeverseLauncher(launcher_).totalNormalFunds(verseId);
         if (actualNormalFunds > MAX_SUPPORTED_TOTAL_GENESIS_FUNDS) revert InvalidConfig();
 
@@ -821,8 +890,11 @@ contract POLendUpgradeable layout at erc7201("outrun.storage.POLend")
         // (authoritative).
         uint256 previewTotalDebt = Math.mulDiv(nextTotalInterest, 1e18, rate);
         // Aggregate genesis funds include all leveraged debt already accumulated for the verse.
-        if (previewTotalDebt > MAX_SUPPORTED_TOTAL_GENESIS_FUNDS - actualNormalFunds) revert InvalidConfig();
-        if (previewTotalDebt > _debtCap(verseId, launcher_)) revert DebtCapExceeded();
+        uint256 aggregateDebtCap = MAX_SUPPORTED_TOTAL_GENESIS_FUNDS - actualNormalFunds;
+        if (previewTotalDebt > aggregateDebtCap) revert InvalidConfig();
+        uint256 rawDebtCap = _debtCap(verseId, launcher_);
+        if (previewTotalDebt > rawDebtCap) revert DebtCapExceeded();
+        effectiveDebtCap = Math.min(rawDebtCap, aggregateDebtCap);
     }
 
     function _validateLeverageConfig(uint256 interestRate, uint256 debtFactor) internal pure {
@@ -831,6 +903,15 @@ contract POLendUpgradeable layout at erc7201("outrun.storage.POLend")
 
         uint256 minDebtFactor = Math.mulDiv(MIN_LEVERAGED_DEBT_PRODUCT, 1, interestRate, Math.Rounding.Ceil);
         if (debtFactor < minDebtFactor) revert InvalidConfig();
+    }
+
+    /// Derive the max total interest whose implied debt (floor(interest * 1e18 / rate)) still fits
+    /// under `cap`. The largest M with floor(M * 1e18 / rate) <= cap is ((cap + 1) * rate - 1) / 1e18,
+    /// because ceil(X / 1e18) - 1 == (X - 1) / 1e18 for X >= 1. X cannot overflow: callers bound
+    /// `cap <= uint128.max` and `1 <= rate <= 1e18`, so `1 <= X <= 2^128 * 1e18 < 2^256`.
+    /// A future widening of MAX_SUPPORTED_TOTAL_GENESIS_FUNDS must re-derive this formula.
+    function _maxTotalInterestForDebtCap(uint256 cap, uint256 rate) internal pure returns (uint256) {
+        return ((cap + 1) * rate - 1) / 1e18;
     }
 
     function _debtCap(uint256 verseId, address launcher_) internal view returns (uint256) {

@@ -46,6 +46,7 @@
 | `PreRedeemPTFee(uint256 indexed verseId,address indexed uAsset,uint256 ptAmount,uint256 uAssetBacking,address mintTo)` | `POLendUpgradeable` | settle 前杠杆侧 PT fee 预兑付 | PT fee 预兑付、债务增加与后续 backing 对账 | |
 | `DefaultInterestRateChanged(uint256 oldRate,uint256 newRate)` | `POLendUpgradeable` | owner 修改默认利率 | 新注册 market 利率参数索引；不影响已注册 market | |
 | `LeveragedDebtFactorChanged(uint256 oldFactor,uint256 newFactor)` | `POLendUpgradeable` | owner 修改全局杠杆债务上限系数 | 新增杠杆创世 debt cap 参数索引；不影响已 mint 债务 | |
+| `CreditDebtCapRatioChanged(uint256 oldRatio,uint256 newRatio)` | `POLendUpgradeable` | owner 修改单 Verse Credit 债务子上限比例（bps `[0, 10000]`） | 新增 `GenesisCredit` 子上限参数变更审计；非追溯，不影响已托管 Credit 或终态市场 | |
 | `ProtocolTreasuryChanged(address indexed oldTreasury,address indexed newTreasury)` | `POLendUpgradeable` | owner 修改 POLendUpgradeable protocol treasury | 杠杆利息 treasury 变更索引；与 Memeverse DAO governor treasury 不同 | |
 | `SettlementDustReserveConfigured(address indexed uAsset,uint128 oldMaxReserve,uint128 newMaxReserve)` | `POLendUpgradeable` | owner 配置某 `uAsset` 的全局 reserve 上限 | reserve 上限变更审计 | |
 | `SettlementDustReserveFunded(address indexed uAsset,address indexed funder,uint256 amount,uint256 credited,uint256 excess)` | `POLendUpgradeable` | 手动 fund 或 Launcher 注入 bootstrap unused `uAsset` | reserve 注入、over-capacity excess 审计；非 Launcher 成功事件中 `excess == 0`；Launcher bootstrap 来源由 `BootstrapUnusedAssetsHandled` 携带 `verseId` | |

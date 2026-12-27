@@ -137,6 +137,40 @@ center（`MemeverseRegistrationCenterUpgradeable`）的 registrar 是 owner 可�
 
 reserve 是单向池：`POLendUpgradeable.sol::fundSettlementDustReserve` 只增、`POLendUpgradeable.sol::executeGlobalSettlement` 的 bounded deficit 消耗只减，无主动取回路径；`POLendUpgradeable.sol::setMaxSettlementDustReserve` 不允许归零、下调不得低于当前 reserve。退役 uAsset 的未消耗 reserve 余额永久留在 `POLendUpgradeable`，不提供 sweep，唯一回收通道是协议升级。
 
+#### 3.7.1 Credit 专用组合入口接线与撤销（POLend owner）
+
+适用范围：Memeverse `POLendUpgradeable.sol::setCreditRouter` / `::creditRouter` / `CreditRouterChanged`，OutStake `OutrunRouter.sol::polend` / `::memeverseLauncher` 与两个 Credit 专用组合入口，Launcher `polend()`，以及每个 `GenesisCredit.sol::isCreditSink`。根编排的正向接线只完成本节的 POLend owner 绑定，不修改部署脚本，不向部署脚本、Router owner 或任何其他角色授予额外权限。
+
+**反向失败演练（隔离链，先于任何正向绑定）：**
+
+1. 设 `RPC`、`ROUTER`、`POLEND`、`LAUNCHER`、`CREDIT` 为当链核准值，确认 `cast call "$POLEND" 'creditRouter()(address)' --rpc-url "$RPC"` 返回零地址。路由地址为零时，`leveragedGenesisWithCreditFor` 必须回退 `PermissionDenied`，且不移动用户 Credit 或预购资产。
+2. 在 Memeverse 运行 `bash script/harness/forge-serialize.sh test --match-test 'test_CreditRouter_(OnlyCurrentRouter|PauseAndRevoke)' -vv`，要求 2 个用例通过：未授权 Router 与已撤销 Router 均被拒绝，直连 `leveragedGenesisWithCredit` 的本人调用与普通创世、预购、退款路径不被阻断。
+3. 在隔离链先用未绑定 Router 调用组合入口，确认交易回退且用户的 Credit/uAsset 余额、给 POLend 的授权、POLend 账务、预购记录与 Router 余额全部保持原值；再进入正向接线。禁止以旧 `source = 3` 的通用组合调用替代该演练或作为回退路径。
+
+**正向接线顺序：**
+
+1. 核对当链 `chainId`、审批通过的 Router 运行时代码与构建产物（提交、ABI、bytecode）、相关 owner，以及下表前四项：Router 的 `polend()`、`memeverseLauncher()`，POLend 的 `launcher()`，Launcher 的 `polend()`，以及每个 Credit 的 `isCreditSink(POLEND)`。任一项缺失、读回失败或不一致时停止该链发布，不得用占位地址或部署表缺失项继续。
+2. 由 POLend owner 通过既有治理流程单独提交 `setCreditRouter(ROUTER)`。部署脚本与 Router owner 不持有或代行 POLend owner 权限。
+3. 核对收据和 `CreditRouterChanged(oldRouter, newRouter)` 事件，回读 `creditRouter()` 必须等于 `ROUTER`。若当前已等于目标地址，只读确认，不重复提交；若当前为非零异址，停止并要求先完成轮换审批与撤销/恢复演练。
+4. 逐链逐项回读并记录证据：
+
+| 调用目标 | getter | 期望值与类型 |
+| --- | --- | --- |
+| Router | `polend()`、`memeverseLauncher()` | 两个 address，分别为 POLend 代理、Launcher 代理 |
+| POLend、Launcher | `launcher()`、`polend()` | 两个 address，互指同一组代理 |
+| 每个 Credit | `isCreditSink(POLEND)` | bool 为 true |
+| 每个 Credit | `isCreditSink(ROUTER)` | bool 为 false |
+| POLend | `creditRouter()` | address 为新 Router |
+
+地址 getter 使用 `cast call "$target" "${getter}()(address)" --rpc-url "$RPC"`；sink 读取示例为 `cast call "$CREDIT" 'isCreditSink(address)(bool)' "$POLEND" --rpc-url "$RPC"`（Router 侧同理，结果须为 false）。任一链缺少授权、代码与地址不符或上表任一项不一致时，停止该链发布，不开放 Credit 组合交易。
+
+**撤销、恢复与轮换演练：**
+
+1. 在隔离链由 POLend owner 调用 `setCreditRouter(address(0))`，核对 `CreditRouterChanged(ROUTER, address(0))` 与 `creditRouter()` 读回为零。撤销后立即调用两个 Credit 专用入口，必须回退 `PermissionDenied`，Credit/uAsset 均不移动。
+2. 撤销只关闭 Router 代调用入口：直连 `leveragedGenesisWithCredit` 仍只允许本人调用，普通创世、单腿预购与退款继续工作；用户给 POLend 的既有 Credit 授权不会被撤销自动清零。
+3. 重新绑定已审核的同代 Router（`setCreditRouter(ROUTER)`），核对事件、回读和组合入口恢复。若更换为其他 Router，按新 Router 的独立轮换审批重新执行全部前置核验与回读；在已验证的同代 Router、ABI、部署表和前端版本恢复前，不得重新开放组合交易。
+4. 已完成的用户头寸继续按既有结算或退款规则处理，无需迁移账本，也不撤销 POLend 的 Credit sink 身份。
+
 ### 3.8 unlock 后固定保护窗口语义
 
 - 正常 `Locked -> Unlocked` 路径由 initialize 固化的绑定 Launcher 为既有非零 ERC-20 池写入固定 24 小时 `publicSwapResumeTime` 保护窗口；窗口内不开放普通公开 swap，运维与 keeper 优先支持退出/结算。

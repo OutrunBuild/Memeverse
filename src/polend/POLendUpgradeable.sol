@@ -71,6 +71,9 @@ contract POLendUpgradeable layout at erc7201("outrun.storage.POLend")
         // Single-verse GenesisCredit debt sub-cap ratio in bps [0, BPS_BASE], appended at the end
         // so existing ERC-7201 slot offsets 0..12 stay unchanged.
         uint256 creditDebtCapRatio;
+        // Trusted router allowed to call `leveragedGenesisWithCreditFor`; zero disables routed entry.
+        // Appended after `creditDebtCapRatio` so existing slots 0..13 stay unchanged.
+        address creditRouter;
     }
 
     POLendStorage private polendStorage;
@@ -146,6 +149,18 @@ contract POLendUpgradeable layout at erc7201("outrun.storage.POLend")
         address oldFactory = polendStorage.creditFactory;
         polendStorage.creditFactory = newFactory;
         emit CreditFactoryChanged(oldFactory, newFactory);
+    }
+
+    /// @notice Set the single trusted address allowed to route Credit entries (onlyOwner).
+    ///         Zero disables routed entry while keeping the direct self-only entry available.
+    /// @param newRouter New trusted router address, or zero to revoke.
+    function setCreditRouter(address newRouter) external onlyOwner {
+        address oldRouter = polendStorage.creditRouter;
+        // The event is emitted immediately below; lint cannot associate the struct write with it.
+        // forge-lint: disable-next-line(missing-events-access-control)
+        polendStorage.creditRouter = newRouter;
+        // forge-lint: disable-next-line(reentrancy-events)
+        emit CreditRouterChanged(oldRouter, newRouter);
     }
 
     /// @notice Update the default interest rate applied to future markets (onlyOwner). Emits `DefaultInterestRateChanged`.
@@ -283,59 +298,27 @@ contract POLendUpgradeable layout at erc7201("outrun.storage.POLend")
         // credited to another. Checked before the state and cap checks below.
         if (msg.sender != user) revert CreditPayerMismatch(msg.sender, user);
 
-        LendMarket storage market = polendStorage.lendMarkets[verseId];
-        // Cache state once: all interleaved calls are external view and the cold-path
-        // `market.creditToken` write is a masked write preserving the state bits in the same
-        // slot, so `currentState` stays valid until the None->Genesis transition below.
-        MarketState currentState = market.state;
-        uint256 rate = market.interestRate;
-        if (rate == 0) revert InvalidState();
-        if (currentState != MarketState.None && currentState != MarketState.Genesis) revert InvalidState();
-        address launcher_ = polendStorage.launcher;
-        if (IMemeverseLauncher(launcher_).getStageByVerseId(verseId) != IMemeverseLauncher.Stage.Genesis) {
-            revert InvalidState();
-        }
-        // Read the cached credit token first; only resolve via the factory on first credit entry for this
-        // verse — identity-lock rationale: see the `creditToken` field comment in IPOLend's `LendMarket`.
-        address credit = market.creditToken;
-        if (credit == address(0)) {
-            // Cold path only (first credit entry for this verse): resolves the credit token via
-            // creditOf and runs the 18-decimals guard. Declared inside the block rather than at
-            // the function top so the warm path — which skips this block — does not pay a cold
-            // SLOAD of market.uAsset (slot 0) it would never use.
-            address marketUAsset_ = market.uAsset;
-            credit = IGenesisCreditRegistry(polendStorage.creditFactory).creditOf(marketUAsset_);
-            if (credit == address(0)) revert NoCreditForUAsset();
-            // 18-decimals invariant: see `CreditDecimalsMismatch`'s @dev in IPOLend. A replaceable
-            // creditFactory pointer could map a non-18-dec uAsset to an 18-dec credit, so guard at
-            // the use boundary too, before caching. Runs once per verse, on first entry.
-            uint8 uAssetDecimals = IERC20Metadata(marketUAsset_).decimals();
-            uint8 creditDecimals = IERC20Metadata(credit).decimals();
-            if (uAssetDecimals != 18 || creditDecimals != 18) {
-                revert CreditDecimalsMismatch(uAssetDecimals, creditDecimals);
-            }
-            market.creditToken = credit;
-        }
+        return _enterCredit(verseId, creditAmount, user);
+    }
 
-        (uint256 nextTotalInterest, uint256 effectiveDebtCap) =
-            _checkLeverageCaps(market, verseId, creditAmount, rate, launcher_);
-        // Enforce the credit sub-cap against the clamped effectiveDebtCap (never the saturating
-        // rawDebtCap) after aggregate and total-debt checks pass, preserving revert precedence.
-        // Uses the exact inverse bound: after the aggregate check above, nextTotalCreditInterest is
-        // bounded and `floor(nextTotalCreditInterest * 1e18 / rate) <= creditDebtCap` holds iff
-        // `nextTotalCreditInterest <= _maxTotalInterestForDebtCap(creditDebtCap, rate)`.
-        uint256 nextTotalCreditInterest = market.totalCreditInterest + creditAmount;
-        if (nextTotalCreditInterest > _maxTotalInterestForDebtCap(_creditDebtCap(effectiveDebtCap), rate)) {
-            revert CreditDebtCapExceeded();
-        }
+    /// @notice Open or top up a leveraged-genesis position through the trusted Credit router.
+    ///         POLend pulls GenesisCredit directly from `user`; the router never holds credit.
+    /// @dev Only the configured non-zero router may call this entry. The caller must be the
+    ///      router so a revoked or never-configured address cannot open positions for users.
+    /// @param verseId Verse identifier (must be in Genesis stage).
+    /// @param creditAmount GenesisCredit to escrow (must be > 0).
+    /// @param user Address credited with the leveraged position.
+    /// @return borrowedAmount Leveraged debt generated by this credit payment.
+    function leveragedGenesisWithCreditFor(uint256 verseId, uint256 creditAmount, address user)
+        external
+        whenNotPaused
+        returns (uint256 borrowedAmount)
+    {
+        address router_ = polendStorage.creditRouter;
+        if (router_ == address(0) || msg.sender != router_) revert PermissionDenied();
+        if (creditAmount == 0 || user == address(0)) revert ZeroInput();
 
-        borrowedAmount = Math.mulDiv(creditAmount, 1e18, rate);
-        polendStorage.creditInterestPaid[verseId][user] += creditAmount;
-        market.totalCreditInterest = nextTotalCreditInterest;
-        market.totalLeveragedInterest = nextTotalInterest;
-        if (currentState == MarketState.None) market.state = MarketState.Genesis;
-        IERC20(credit).safeTransferFrom(msg.sender, address(this), creditAmount);
-        emit LeveragedGenesisWithCredit(verseId, msg.sender, user, creditAmount);
+        return _enterCredit(verseId, creditAmount, user);
     }
 
     /// @notice Mark a verse's market as refundable (onlyLauncher). Transitions a `Genesis`-state
@@ -720,6 +703,12 @@ contract POLendUpgradeable layout at erc7201("outrun.storage.POLend")
         return polendStorage.creditFactory;
     }
 
+    /// @notice Address of the trusted router allowed to call `leveragedGenesisWithCreditFor`.
+    /// @return Configured router address, or zero when routed credit entry is disabled.
+    function creditRouter() external view returns (address) {
+        return polendStorage.creditRouter;
+    }
+
     /// @notice Aggregate interest (real uAsset + GenesisCredit) a user paid into a verse's leveraged genesis.
     /// @param verseId Verse identifier.
     /// @param user Participant address.
@@ -844,6 +833,73 @@ contract POLendUpgradeable layout at erc7201("outrun.storage.POLend")
     }
 
     // --- Internal ---
+
+    /// @dev Shared accounting for direct and router-routed GenesisCredit entries.
+    ///      Payer, credited user, and refund identity are all `user`; the outer entry has already
+    ///      enforced the direct self-only or trusted-router caller check.
+    function _enterCredit(uint256 verseId, uint256 creditAmount, address user)
+        internal
+        returns (uint256 borrowedAmount)
+    {
+        LendMarket storage market = polendStorage.lendMarkets[verseId];
+        // Cache state once: all interleaved calls are external view and the cold-path
+        // `market.creditToken` write is a masked write preserving the state bits in the same
+        // slot, so `currentState` stays valid until the None->Genesis transition below.
+        MarketState currentState = market.state;
+        uint256 rate = market.interestRate;
+        if (rate == 0) revert InvalidState();
+        if (currentState != MarketState.None && currentState != MarketState.Genesis) revert InvalidState();
+        address launcher_ = polendStorage.launcher;
+        if (IMemeverseLauncher(launcher_).getStageByVerseId(verseId) != IMemeverseLauncher.Stage.Genesis) {
+            revert InvalidState();
+        }
+        // Read the cached credit token first; only resolve via the factory on first credit entry for this
+        // verse — identity-lock rationale: see the `creditToken` field comment in IPOLend's `LendMarket`.
+        address credit = market.creditToken;
+        if (credit == address(0)) {
+            // Cold path only (first credit entry for this verse): resolves the credit token via
+            // creditOf and runs the 18-decimals guard. Declared inside the block rather than at
+            // the function top so the warm path — which skips this block — does not pay a cold
+            // SLOAD of market.uAsset (slot 0) it would never use.
+            address marketUAsset_ = market.uAsset;
+            credit = IGenesisCreditRegistry(polendStorage.creditFactory).creditOf(marketUAsset_);
+            if (credit == address(0)) revert NoCreditForUAsset();
+            // 18-decimals invariant: see `CreditDecimalsMismatch`'s @dev in IPOLend. A replaceable
+            // creditFactory pointer could map a non-18-dec uAsset to an 18-dec credit, so guard at
+            // the use boundary too, before caching. Runs once per verse, on first entry.
+            uint8 uAssetDecimals = IERC20Metadata(marketUAsset_).decimals();
+            uint8 creditDecimals = IERC20Metadata(credit).decimals();
+            if (uAssetDecimals != 18 || creditDecimals != 18) {
+                revert CreditDecimalsMismatch(uAssetDecimals, creditDecimals);
+            }
+            market.creditToken = credit;
+        }
+
+        (uint256 nextTotalInterest, uint256 effectiveDebtCap) =
+            _checkLeverageCaps(market, verseId, creditAmount, rate, launcher_);
+        // Enforce the credit sub-cap against the clamped effectiveDebtCap (never the saturating
+        // rawDebtCap) after aggregate and total-debt checks pass, preserving revert precedence.
+        // Uses the exact inverse bound: after the aggregate check above, nextTotalCreditInterest is
+        // bounded and `floor(nextTotalCreditInterest * 1e18 / rate) <= creditDebtCap` holds iff
+        // `nextTotalCreditInterest <= _maxTotalInterestForDebtCap(creditDebtCap, rate)`.
+        uint256 nextTotalCreditInterest = market.totalCreditInterest + creditAmount;
+        if (nextTotalCreditInterest > _maxTotalInterestForDebtCap(_creditDebtCap(effectiveDebtCap), rate)) {
+            revert CreditDebtCapExceeded();
+        }
+
+        borrowedAmount = Math.mulDiv(creditAmount, 1e18, rate);
+        polendStorage.creditInterestPaid[verseId][user] += creditAmount;
+        market.totalCreditInterest = nextTotalCreditInterest;
+        market.totalLeveragedInterest = nextTotalInterest;
+        if (currentState == MarketState.None) market.state = MarketState.Genesis;
+        // Direct entries constrain msg.sender == user; routed entries require the owner-configured
+        // router and forward only that router's caller as user.
+        // forge-lint: disable-next-line(arbitrary-send-erc20)
+        IERC20(credit).safeTransferFrom(user, address(this), creditAmount);
+        // State updates precede the external pull; the event records the applied accounting entry.
+        // forge-lint: disable-next-line(reentrancy-events)
+        emit LeveragedGenesisWithCredit(verseId, user, user, creditAmount);
+    }
 
     /// Authoritative direction rationale for every interest -> debt conversion in this contract:
     /// the market's `interestRate` is the interest's share of the borrowed notional (1e18-scaled,

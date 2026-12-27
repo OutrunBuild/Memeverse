@@ -183,7 +183,7 @@ enum MarketState {
 
 `None` 表示 market 已注册但无人参与杠杆创世。
 
-第一笔 `leveragedGenesis` 或 `leveragedGenesisWithCredit` 成功存入利息后，market 从 `None` 进入 `Genesis`。
+第一笔 `leveragedGenesis`、`leveragedGenesisWithCredit` 或 `leveragedGenesisWithCreditFor` 成功存入利息后，market 从 `None` 进入 `Genesis`。
 
 纯普通创世成功后，market 保持 `None`，不进入 `Locked / Settled / Refund`。
 
@@ -197,7 +197,7 @@ enum MarketState {
 
 ```solidity
 mapping(uint256 verseId => mapping(address user => uint256)) leveragedInterestPaid;    // leveragedGenesis 路径真付的 uAsset 利息
-mapping(uint256 verseId => mapping(address user => uint256)) creditInterestPaid;  // GenesisCredit 抵扣利息（leveragedGenesisWithCredit 路径）
+mapping(uint256 verseId => mapping(address user => uint256)) creditInterestPaid;  // GenesisCredit 抵扣利息（直连与转发共用）
 ```
 
 real 与 credit 两栏独立累加，不互相扣减；同一用户对同一 verse 可同时累积两栏。
@@ -272,7 +272,7 @@ getTotalDebtByUAsset(uAsset)
 
 D mint 量始终基于 `totalLeveragedInterest`（real + credit 合计）按固定利率推导，credit 路径与正常路径口径一致；`globalDebtByUAsset[uAsset]` 在 `finalizeLeveragedGenesis` 时按合计债务增加，不区分来源。credit 利息同样受 `debtCap` + aggregate `MAX_SUPPORTED_TOTAL_GENESIS_FUNDS` 约束（见 §7），并另受单 Verse Credit 债务子上限 `creditDebtCapRatio` 约束（见 [genesis.md §3 / §4.1](genesis.md)），不引入额外 uAsset 通胀上限放松。
 
-单位一致性前提：`market.totalCreditInterest` 能与真付 `uAsset` 利息 raw-unit 同栏并入 `totalLeveragedInterest`、参与 debt 推导 / YT / residual 分配（注意：Credit 不计入成盘门槛，见 [genesis.md §3](genesis.md)），前提是 GenesisCredit 与该 verse `uAsset` 同为 18-decimal raw-unit 会计口径。Launcher 在 `MemeverseLauncherUpgradeable.sol::setFundMetaData` 处（所有 `uAsset` 的必经配置入口）强制 `uAsset.decimals() == 18`（revert `IMemeverseLauncher.InvalidUAssetDecimals(uint8 actual, uint8 expected)`，见 [config-matrix.md §2](../verse/config-matrix.md)）。作为纵深防御，`GenesisCreditRegistry.sol::deployCredit` 继续校验 `uAsset.decimals() == 18`（revert `InvalidUAssetDecimals`），`POLendUpgradeable.sol::leveragedGenesisWithCredit` 在该 verse 首次解析 credit token 的流程内（经 `creditOf(uAsset)` 取得地址后、写入 `market.creditToken` 缓存前）继续校验 `uAsset` 与 GenesisCredit 均为 18 decimals，不满足时 revert `CreditDecimalsMismatch`（见 §8）。
+单位一致性前提：`market.totalCreditInterest` 能与真付 `uAsset` 利息 raw-unit 同栏并入 `totalLeveragedInterest`、参与 debt 推导 / YT / residual 分配（注意：Credit 不计入成盘门槛，见 [genesis.md §3](genesis.md)），前提是 GenesisCredit 与该 verse `uAsset` 同为 18-decimal raw-unit 会计口径。Launcher 在 `MemeverseLauncherUpgradeable.sol::setFundMetaData` 处（所有 `uAsset` 的必经配置入口）强制 `uAsset.decimals() == 18`（revert `IMemeverseLauncher.InvalidUAssetDecimals(uint8 actual, uint8 expected)`，见 [config-matrix.md §2](../verse/config-matrix.md)）。作为纵深防御，`GenesisCreditRegistry.sol::deployCredit` 继续校验 `uAsset.decimals() == 18`（revert `InvalidUAssetDecimals`），`POLendUpgradeable.sol::_enterCredit` 在该 verse 首次解析 credit token 的流程内（经 `creditOf(uAsset)` 取得地址后、写入 `market.creditToken` 缓存前）继续校验 `uAsset` 与 GenesisCredit 均为 18 decimals，不满足时 revert `CreditDecimalsMismatch`（见 §8）。
 
 ### 6.7 Settlement dust reserve
 
@@ -405,7 +405,7 @@ totalLeveragedDebt = totalLeveragedInterest * 1e18 / market.interestRate
 creditDebtCap = Math.mulDiv(debtCap, creditDebtCapRatio, BPS_BASE)
 ```
 
-`debtCap`（即有效杠杆上限 `effectiveDebtCap`）是当前可新增杠杆创世状态下的有效上限，已包含 aggregate genesis funds 上限；`rawDebtCap` 只表示 `leveragedDebtFactor` 推导出的原始上限。`creditDebtCap` 必须基于钳制后的 `debtCap`（恒 `<= type(uint128).max`）计算，不得直接乘以可能饱和至 `type(uint256).max` 的 `rawDebtCap`。`remainingAdditionalInterest` 表示在当前 `Genesis` 状态下还能新增的最大利息，使新增后的推导债务仍满足 `totalLeveragedDebt <= debtCap`；`remainingAdditionalCreditInterest` 表示还能通过 `leveragedGenesisWithCredit` 新增的最大 Credit 利息（同时受总上限与 Credit 子上限约束）。
+`debtCap`（即有效杠杆上限 `effectiveDebtCap`）是当前可新增杠杆创世状态下的有效上限，已包含 aggregate genesis funds 上限；`rawDebtCap` 只表示 `leveragedDebtFactor` 推导出的原始上限。`creditDebtCap` 必须基于钳制后的 `debtCap`（恒 `<= type(uint128).max`）计算，不得直接乘以可能饱和至 `type(uint256).max` 的 `rawDebtCap`。`remainingAdditionalInterest` 表示在当前 `Genesis` 状态下还能新增的最大利息，使新增后的推导债务仍满足 `totalLeveragedDebt <= debtCap`；`remainingAdditionalCreditInterest` 表示两个 Credit 入口共享的可新增的最大 Credit 利息（同时受总上限与 Credit 子上限约束）。
 
 精确计算：
 
@@ -442,13 +442,14 @@ remainingAdditionalCreditInterest = min(remainingAdditionalInterest, remainingCr
 - `setMaxSettlementDustReserve`：下调上限低于当前已存 reserve（`state.reserve > maxReserve`）
 - `POLendUpgradeable.sol::initialize / POLendUpgradeable.sol::setDefaultInterestRate`：`interestRate > 1e18`（利率上限）
 - `POLendUpgradeable.sol::initialize / POLendUpgradeable.sol::setDefaultInterestRate / POLendUpgradeable.sol::setLeveragedDebtFactor`：`leveragedDebtFactor < minDebtFactor`（`factor == 0` 时先被 `ZeroInput` 拒绝——与 `setMaxSettlementDustReserve` 零值同约定，见 ZeroInput 清单）（`POLendUpgradeable.sol::_validateLeverageConfig` 守卫，即 `factor · rate < 1e36`；`registerLendMarket` 处调用同为防御性守卫，正常流程不可触发）
-- `POLendUpgradeable.sol::leveragedGenesis / POLendUpgradeable.sol::leveragedGenesisWithCredit`：累计聚合上限预检条件见 [settlement-and-fees.md §10.2](settlement-and-fees.md)；违反聚合上限时 revert `InvalidConfig`（超出 `rawDebtCap` 另 revert `DebtCapExceeded`；`leveragedGenesisWithCredit` 通过上述两项后再超出 `creditDebtCap` 时 revert `IPOLend.CreditDebtCapExceeded`）
+- `POLendUpgradeable.sol::leveragedGenesis / POLendUpgradeable.sol::_enterCredit`：累计聚合上限预检条件见 [settlement-and-fees.md §10.2](settlement-and-fees.md)；违反聚合上限时 revert `InvalidConfig`（超出 `rawDebtCap` 另 revert `DebtCapExceeded`；两个 Credit 入口通过上述两项后再超出 `creditDebtCap` 时 revert `IPOLend.CreditDebtCapExceeded`）
 
 `POLendUpgradeable` 侧 `InvalidState` 使用场景：
 
 - `registerLendMarket`：market 已注册；Launcher 返回的 verse `uAsset == address(0)` 时 `ZeroInput`
 - `leveragedGenesis`：market 未注册或非 None/Genesis，Launcher verse 非 Genesis，`interestAmount == 0 || user == address(0)` 时 `ZeroInput`
-- `leveragedGenesisWithCredit`：POLendUpgradeable 自身 `whenNotPaused` 修饰器先于函数体执行——暂停态下本入口恒 revert POLend 侧 `EnforcedPause`，优先于 `ZeroInput` 与 `CreditPayerMismatch`；函数体内 market 未注册或非 None/Genesis，Launcher verse 非 Genesis，`creditAmount == 0 || user == address(0)` 时 `ZeroInput`，`msg.sender != user` 时 revert `CreditPayerMismatch`（在 `ZeroInput` 之后、状态与 credit 子上限校验之前优先），该 `uAsset` 在 `GenesisCreditRegistry` 未部署对应 GenesisCredit（revert `NoCreditForUAsset`），或该 verse `uAsset` / 缓存的 GenesisCredit decimals 非 18（revert `CreditDecimalsMismatch`，仅在该 verse 首次解析 credit token 时触发）
+- 两个 Credit 入口均先检查 POLend 暂停（`EnforcedPause`）。直连 `leveragedGenesisWithCredit` 的 `ZeroInput` 优先于 `CreditPayerMismatch`，转发 `leveragedGenesisWithCreditFor` 的 `PermissionDenied` 优先于 `ZeroInput`，见 [genesis.md §4.1](genesis.md)。
+- 其后共用 `_enterCredit`，market 未注册或非 `None / Genesis`、Launcher verse 非 `Genesis` 均 revert `InvalidState`。仅首次解析时检查对应 GenesisCredit 存在（`NoCreditForUAsset`）且两币均为 18 decimals（`CreditDecimalsMismatch`）。
 - `markRefundable`：market 非 Genesis
 - `finalizeLeveragedGenesis`：market 非 Genesis
 - `recordLeveragedYT`：market 非 Locked 或已记录，`yt == address(0) || totalLeveragedYT == 0` 时 `ZeroInput`
@@ -469,7 +470,7 @@ remainingAdditionalCreditInterest = min(remainingAdditionalInterest, remainingCr
 - `POLendUpgradeable.sol::preRedeemPTFee`：`ptAmount == 0 || mintTo == address(0)`
 - `POLendUpgradeable.sol::burnPreRedeemedBacking`：`amount == 0`
 - `POLendUpgradeable.sol::leveragedGenesis`：`interestAmount == 0 || user == address(0)`
-- `POLendUpgradeable.sol::leveragedGenesisWithCredit`：`creditAmount == 0 || user == address(0)`
+- `POLendUpgradeable.sol::leveragedGenesisWithCredit` / `POLendUpgradeable.sol::leveragedGenesisWithCreditFor`：`creditAmount == 0 || user == address(0)`
 - `POLendUpgradeable.sol::initialize`：`interestRate_ == 0 || treasury_ == address(0) || launcher_ == address(0) || splitter_ == address(0) || creditFactory_ == address(0)`（`leveragedDebtFactor` 零值经 `_validateLeverageConfig` 拒绝，已由 `setLeveragedDebtFactor` 条目覆盖）
 - `POLendUpgradeable.sol::setProtocolTreasury`：`newTreasury == address(0)`
 - `POLendUpgradeable.sol::setCreditFactory`：`newFactory == address(0)`
@@ -499,7 +500,7 @@ GenesisCredit 侧（受限 `mint` + permissionless 自烧）：
 - `ZeroAddress()`：`setMintCap` 时 `minter == address(0)`、`setCreditSink` 时 `sink == address(0)`，或 `mint` 时 `to == address(0)`。
 - `ZeroInput()`：`mint(amount == 0)` 或 `burn(amount == 0)`。
 - `MintCapExceeded(address minter, uint256 requested, uint256 remaining)`：`mint` 请求额超过调用方当前剩余累计铸币额度（`mintCap[msg.sender] > minted[msg.sender] ? mintCap[msg.sender] - minted[msg.sender] : 0`）；支持 `mintCap == 0` 与 `newCap <= minted` 封顶且无下溢/溢出。
-- `EnforcedPause()`：GenesisCredit 处于 pause 状态时，所有 ERC20 状态变更路径（`transfer` / `transferFrom` / `mint` / `burn` / OFT send 侧 `_burn` 与 receive 侧 `_mint`，经 `_update` 全挡）revert；未 pause 时 `unpause` revert `ExpectedPause()`。`pause()` / `unpause()` 为 owner-only（继承 OZ `ERC20Pausable`，与 `setMintCap` / `setCreditSink` 同一权限面；`setMintCap` 与 `setCreditSink` 均不受 pause 阻断），pause 期间对 POLend credit 路径（`leveragedGenesisWithCredit` 托管 / `claimRefund` 退 credit / `finalizeLeveragedGenesis` burn）的阻断见 [genesis.md §4.1](genesis.md)。
+- `EnforcedPause()`：GenesisCredit 处于 pause 状态时，所有 ERC20 状态变更路径（`transfer` / `transferFrom` / `mint` / `burn` / OFT send 侧 `_burn` 与 receive 侧 `_mint`，经 `_update` 全挡）revert；未 pause 时 `unpause` revert `ExpectedPause()`。`pause()` / `unpause()` 为 owner-only（继承 OZ `ERC20Pausable`，与 `setMintCap` / `setCreditSink` 同一权限面；`setMintCap` 与 `setCreditSink` 均不受 pause 阻断），pause 期间对 POLend credit 路径（直连与转发托管 / `claimRefund` 退 credit / `finalizeLeveragedGenesis` burn）的阻断见 [genesis.md §4.1](genesis.md)。
 - `CreditSinksNotConfigured()`：mint（含 `mint` 与 OFT 入站 `_credit`）时 sink 集为空（`creditSinkCount == 0`）；部署须先注册 sink（register-before-issue），空 sink 集时一切发行停机。暂停态下该错误不出现（`EnforcedPause` 优先）。
 - `NonSinkTransfer(address from, address to)`：未暂停时，非 mint/burn 的非零移动两侧均非已注册 sink 时 revert（覆盖 `transfer` / `transferFrom`，含同地址自转）；零值移动与 burn（`to == address(0)`）豁免，POLend 托管/退回经 sink 一侧通过。
 - `OFTRecipientMismatch(address sender, address recipient)`：`GenesisCredit.sol::send` 时 `SendParam.to != msg.sender`（burn 之前 revert，源端余额不变；暂停态下 `EnforcedPause` 优先）。

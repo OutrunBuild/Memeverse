@@ -68,10 +68,11 @@
 
 ### 4.3 GenesisCredit 安全边界
 
-GenesisCredit 是 per-uAsset ERC20+OFT 凭证（`leveragedGenesisWithCredit` 用它抵扣杠杆利息），其权限模型、双层铸币上限与多链 Mint-on-claim 拓扑是安全敏感面，任何改动触及以下任一项都必须先经人工确认（§3 规则同样适用）。以下均为已批准产品规则，规则本体见各 canonical home，此处只记录审阅判定边界：
+GenesisCredit 是 per-uAsset ERC20+OFT 凭证（用于抵扣杠杆利息），其权限模型、双层铸币上限与多链 Mint-on-claim 拓扑是安全敏感面，任何改动触及以下任一项都必须先经人工确认（§3 规则同样适用）。以下均为已批准产品规则，规则本体见各 canonical home，此处只记录审阅判定边界：
 
 - **代币层受限铸币（单调 `mintCap` + 单一入口）**：`GenesisCredit.mint(to, amount)` 仅允许在 `minted[msg.sender] + amount <= mintCap[msg.sender]` 内铸造（`setMintCap` 为 owner-only，不限制 `minter` 必须为合约地址，团队临时直铸复用同一入口，不设无上限 `ownerMint`）；LayerZero OFT `_credit` 跨链不占用 `mintCap`。移除 `mintCap` 硬顶、允许 `burn` 回补 `minted` 或新增无上限增发口属于产品规则变化。见 [docs/spec/invariants.md INV-33](spec/invariants.md)。
 - **多链自选分发与职责解耦（`GenesisCreditDistributor`）**：已移除单 home 链 `homeChainEid` 门控；多链 Mint-on-claim 由每链不可升级单例 `GenesisCreditDistributor` 承载双原语——`MerkleCampaign`（通道 A，创建锁定不可变 `credit` 与 `requireSigner`；`requireSigner == true` 强制 `signer != address(0)` + EIP-712 绑定 `credit` 防跨链双花与错币种铸造）与 `VoucherPool`（通道 B，不可变 `credit` + 非零 `signer` + `maxClaimAmount > 0` + `usedVoucher[poolId][voucherId]` 防重）。将 `requireSigner` 或 `credit` 改为可变、或移除 EIP-712 `credit` 绑定属于安全边界变化。
+- **受信 Credit 转发**。仅 POLend owner 可配置、轮换或清零唯一的 `creditRouter`。POLend 无法独立验证外层用户意图，误配或恶意地址可使用用户已有的 POLend allowance 为该用户在可用市场开仓。启用前须核对 Router 代码、管理权限、与 POLend 的双向绑定及 Launcher 一致性，确认两个专用入口仅转发调用者且无任意转发路径。Router 不得注册为 sink。用户按本次金额授权 POLend 扣券，预购 ERC20 单独授权 Router。撤销 Router 不会清除用户对 POLend 的授权。见 [创世 §4.1](spec/polend/genesis.md)。
 - **真实资金成盘门槛与单 Verse Credit 债务子上限（`creditDebtCapRatio`）**：`GenesisCredit` 抵扣的利息不计入 `minTotalFund` 成盘门槛（成盘仅统计 `totalNormalFunds + totalRealLeveragedInterest`），且单 Verse 信用推导债务受 `creditDebtCapRatio` 子上限（bps，合法域 `[0, 10000]`，默认推荐 `5000`，非追溯）约束，超限 revert `CreditDebtCapExceeded`；设置 `0` 暂停全市场新增 Credit 入金。放宽成盘门槛口径、移除子上限或让 Credit 计入成盘门槛属于产品规则变化。见 [docs/spec/polend/genesis.md §3 / §4.1](spec/polend/genesis.md)。
 - **burn 路径（标准自烧）**：`burn(uint256)` 是持币人标准 ERC20 自烧路径，`finalizeLeveragedGenesis` 烧毁托管余额走同一路径；引入 burner 白名单或改 owner-only 属于产品规则变化。见 [docs/spec/polend/genesis.md §4.1](spec/polend/genesis.md)。
 - **全链多签一致性与 owner-only 入口**：`GenesisCreditRegistry.deployCredit`、`GenesisCredit.setMintCap` 与 `GenesisCreditDistributor` 全部配置/暂停入口均为 owner-only（无独立 `pauser` 角色）；移除 `homeChainEid` 后每条链均具备本地铸币配置面，所有目标链的 `GenesisCredit` `delegate`/`owner` 必须统一配置同级多签。见 [docs/operations.md §3.12](operations.md)。

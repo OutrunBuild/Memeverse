@@ -20,6 +20,20 @@ import {MockGenesisCreditRegistry} from "../mocks/credit/MockGenesisCreditRegist
 import {MockGenesisCreditEndpoint} from "../mocks/credit/MockGenesisCreditEndpoint.sol";
 import {PausableBurnableMockERC20} from "../mocks/credit/PausableBurnableMockERC20.sol";
 
+/// @dev Minimal probe for the routed-credit surface so this suite also compiles against the
+///      pre-implementation ABI and fails at runtime before the selectors exist.
+interface ICreditRouterProbe {
+    event CreditRouterChanged(address indexed oldRouter, address indexed newRouter);
+
+    function creditRouter() external view returns (address);
+
+    function setCreditRouter(address newRouter) external;
+
+    function leveragedGenesisWithCreditFor(uint256 verseId, uint256 creditAmount, address user)
+        external
+        returns (uint256 borrowedAmount);
+}
+
 /// @notice Launcher mock that drives a verse through Genesis -> Locked -> Settled for the
 ///         mixed real+credit integration test. Unlike the POLendUpgradeable unit-test launcher mock, it
 ///         implements `redeemMemecoinLiquidity` so the settlement POL-burn path can produce both
@@ -201,6 +215,9 @@ contract GenesisCreditPOLendIntegration is Test {
 
     address internal constant ALICE = address(0xA11CE);
     address internal constant BOB = address(0xB0B);
+    address internal constant CREDIT_ROUTER = address(0xC01D);
+    address internal constant ROTATED_ROUTER = address(0xC01E);
+    address internal constant STRANGER = address(0xBAD);
     address internal constant ALICE_REC = address(0xA11CE01);
     address internal constant BOB_REC = address(0xB0B02);
     // Credit-token admin: distinct from the POLend owner (the test contract) so pause prank sites
@@ -221,6 +238,10 @@ contract GenesisCreditPOLendIntegration is Test {
     event ClaimRefund(uint256 indexed verseId, address indexed user, address indexed to, uint256 refundedAmount);
     event CreditRefunded(uint256 indexed verseId, address indexed user, address indexed to, uint256 amount);
     event CreditRefundPending(uint256 indexed verseId, address indexed user, uint256 amount);
+    event CreditRouterChanged(address indexed oldRouter, address indexed newRouter);
+    event LeveragedGenesisWithCredit(
+        uint256 indexed verseId, address indexed payer, address indexed user, uint256 creditAmount
+    );
 
     function setUp() external {
         uAsset = new BurnableMockERC20("UASSET", "UASSET");
@@ -1086,5 +1107,203 @@ contract GenesisCreditPOLendIntegration is Test {
         assertEq(realCredit.balanceOf(BOB), 5 ether, "credit paid to caller after re-registration");
         assertEq(realCredit.balanceOf(BOB_REC), 0, "no real credit sent to argument");
         assertEq(realCredit.balanceOf(address(polend)), 0, "credit escrow drained by retry");
+    }
+
+    // ===== Routed Credit entry, shared accounting, and trust boundaries =====
+
+    /// @dev Deploy the real GenesisCredit fixture owned by this test, register only POLend as a
+    ///      sink, configure its factory, and fund BOB. Tests set approval precision explicitly.
+    function _deployRealCreditFixture(uint256 bobAmount) internal returns (GenesisCredit realCredit) {
+        MockGenesisCreditEndpoint endpoint = new MockGenesisCreditEndpoint();
+        realCredit = new GenesisCredit("RealCredit", "RC", address(endpoint), address(this));
+        realCredit.setCreditSink(address(polend), true);
+        realCredit.setMintCap(address(this), type(uint256).max);
+
+        MockGenesisCreditRegistry realFactory = new MockGenesisCreditRegistry();
+        realFactory.setCreditOf(address(uAsset), address(realCredit));
+        polend.setCreditFactory(address(realFactory));
+
+        if (bobAmount != 0) realCredit.mint(BOB, bobAmount);
+    }
+
+    function _assertNoCreditAccounting(GenesisCredit realCredit, uint256 expectedAllowance) internal view {
+        assertEq(polend.getTotalCreditInterest(VERSE_ID), 0, "routed failure records no credit interest");
+        assertEq(polend.totalInterestPaid(VERSE_ID, BOB), 0, "routed failure records no user interest");
+        assertEq(realCredit.balanceOf(BOB), 5 ether, "routed failure leaves user balance");
+        assertEq(realCredit.balanceOf(address(polend)), 0, "routed failure leaves POLend escrow empty");
+        assertEq(realCredit.allowance(BOB, address(polend)), expectedAllowance, "routed failure leaves allowance");
+    }
+
+    function test_CreditRouter_Admin() external {
+        ICreditRouterProbe routed = ICreditRouterProbe(address(polend));
+        _deployRealCreditFixture(0);
+
+        assertEq(routed.creditRouter(), address(0), "routed entry starts disabled");
+
+        vm.prank(ALICE);
+        vm.expectRevert(abi.encodeWithSignature("OwnableUnauthorizedAccount(address)", ALICE));
+        routed.setCreditRouter(CREDIT_ROUTER);
+
+        vm.expectEmit(true, true, false, true, address(polend));
+        emit CreditRouterChanged(address(0), CREDIT_ROUTER);
+        routed.setCreditRouter(CREDIT_ROUTER);
+        assertEq(routed.creditRouter(), CREDIT_ROUTER, "owner can enable the router");
+    }
+
+    function test_CreditRouter_OnlyCurrentRouter() external {
+        GenesisCredit realCredit = _deployRealCreditFixture(5 ether);
+        vm.prank(BOB);
+        realCredit.approve(address(polend), 5 ether);
+
+        ICreditRouterProbe routed = ICreditRouterProbe(address(polend));
+        assertEq(routed.creditRouter(), address(0), "initially disabled");
+
+        vm.prank(CREDIT_ROUTER);
+        vm.expectRevert(IPOLend.PermissionDenied.selector);
+        routed.leveragedGenesisWithCreditFor(VERSE_ID, 5 ether, BOB);
+        _assertNoCreditAccounting(realCredit, 5 ether);
+
+        routed.setCreditRouter(CREDIT_ROUTER);
+        vm.prank(STRANGER);
+        vm.expectRevert(IPOLend.PermissionDenied.selector);
+        routed.leveragedGenesisWithCreditFor(VERSE_ID, 5 ether, BOB);
+        _assertNoCreditAccounting(realCredit, 5 ether);
+
+        routed.setCreditRouter(ROTATED_ROUTER);
+        vm.prank(CREDIT_ROUTER);
+        vm.expectRevert(IPOLend.PermissionDenied.selector);
+        routed.leveragedGenesisWithCreditFor(VERSE_ID, 5 ether, BOB);
+        _assertNoCreditAccounting(realCredit, 5 ether);
+
+        routed.setCreditRouter(address(0));
+        vm.prank(ROTATED_ROUTER);
+        vm.expectRevert(IPOLend.PermissionDenied.selector);
+        routed.leveragedGenesisWithCreditFor(VERSE_ID, 5 ether, BOB);
+        _assertNoCreditAccounting(realCredit, 5 ether);
+    }
+
+    function test_CreditRouter_EscrowsForCaller() external {
+        GenesisCredit realCredit = _deployRealCreditFixture(5 ether);
+        vm.prank(BOB);
+        realCredit.approve(address(polend), 5 ether);
+
+        ICreditRouterProbe routed = ICreditRouterProbe(address(polend));
+        routed.setCreditRouter(CREDIT_ROUTER);
+
+        vm.expectEmit(true, true, true, true, address(polend));
+        emit LeveragedGenesisWithCredit(VERSE_ID, BOB, BOB, 5 ether);
+        vm.prank(CREDIT_ROUTER);
+        uint256 borrowed = routed.leveragedGenesisWithCreditFor(VERSE_ID, 5 ether, BOB);
+
+        assertEq(borrowed, 50 ether, "debt derives from the routed credit");
+        assertEq(polend.totalInterestPaid(VERSE_ID, BOB), 5 ether, "interest is credited to the user");
+        assertEq(realCredit.balanceOf(address(polend)), 5 ether, "POLend escrows the user's credit");
+        assertEq(realCredit.balanceOf(CREDIT_ROUTER), 0, "router never holds credit");
+    }
+
+    function test_CreditRouter_PauseAndRevoke() external {
+        GenesisCredit realCredit = _deployRealCreditFixture(5 ether);
+        vm.prank(BOB);
+        realCredit.approve(address(polend), 5 ether);
+
+        ICreditRouterProbe routed = ICreditRouterProbe(address(polend));
+        routed.setCreditRouter(CREDIT_ROUTER);
+
+        polend.pause();
+        vm.prank(CREDIT_ROUTER);
+        vm.expectRevert(bytes4(keccak256("EnforcedPause()")));
+        routed.leveragedGenesisWithCreditFor(VERSE_ID, 0, address(0));
+        polend.unpause();
+
+        vm.prank(CREDIT_ROUTER);
+        vm.expectRevert(IPOLend.ZeroInput.selector);
+        routed.leveragedGenesisWithCreditFor(VERSE_ID, 0, BOB);
+
+        routed.setCreditRouter(address(0));
+        assertEq(routed.creditRouter(), address(0), "router revoked");
+
+        vm.prank(BOB);
+        assertEq(polend.leveragedGenesisWithCredit(VERSE_ID, 5 ether, BOB), 50 ether, "direct entry still works");
+        assertEq(realCredit.balanceOf(address(polend)), 5 ether, "direct escrow still succeeds");
+    }
+
+    function test_CreditRouter_DirectParity() external {
+        GenesisCredit realCredit = _deployRealCreditFixture(5 ether);
+        vm.prank(BOB);
+        realCredit.approve(address(polend), 5 ether);
+
+        ICreditRouterProbe routed = ICreditRouterProbe(address(polend));
+        routed.setCreditRouter(CREDIT_ROUTER);
+
+        vm.prank(BOB);
+        polend.leveragedGenesisWithCredit(VERSE_ID, 2 ether, BOB);
+
+        // The market cache must survive factory replacement after the first direct credit entry.
+        MockGenesisCreditRegistry switchedFactory = new MockGenesisCreditRegistry();
+        polend.setCreditFactory(address(switchedFactory));
+        vm.prank(CREDIT_ROUTER);
+        routed.leveragedGenesisWithCreditFor(VERSE_ID, 3 ether, BOB);
+
+        IPOLend.LendMarket memory market = polend.getLendMarket(VERSE_ID);
+        assertEq(market.creditToken, address(realCredit), "cached credit token survives factory switch");
+        assertEq(polend.getTotalCreditInterest(VERSE_ID), 5 ether, "direct and routed entries share the ledger");
+
+        // Total debt capacity still has headroom, but the credit sub-cap is saturated.
+        polend.setCreditDebtCapRatio(50);
+        assertGt(polend.getLeveragedDebtInfo(VERSE_ID).remainingAdditionalInterest, 1, "total cap remains open");
+        realCredit.mint(BOB, 1);
+        vm.prank(BOB);
+        realCredit.approve(address(polend), 1);
+        vm.prank(CREDIT_ROUTER);
+        vm.expectRevert(IPOLend.CreditDebtCapExceeded.selector);
+        routed.leveragedGenesisWithCreditFor(VERSE_ID, 1, BOB);
+        assertEq(polend.getTotalCreditInterest(VERSE_ID), 5 ether, "sub-cap failure leaves accounting unchanged");
+    }
+
+    function test_CreditRouter_PausedBlocksWithoutAccounting() external {
+        GenesisCredit realCredit = _deployRealCreditFixture(5 ether);
+        vm.prank(BOB);
+        realCredit.approve(address(polend), 5 ether);
+
+        ICreditRouterProbe routed = ICreditRouterProbe(address(polend));
+        routed.setCreditRouter(CREDIT_ROUTER);
+        polend.pause();
+
+        vm.prank(CREDIT_ROUTER);
+        vm.expectRevert(bytes4(keccak256("EnforcedPause()")));
+        routed.leveragedGenesisWithCreditFor(VERSE_ID, 5 ether, BOB);
+        _assertNoCreditAccounting(realCredit, 5 ether);
+        assertEq(polend.getLendMarket(VERSE_ID).creditToken, address(0), "no market cache mutation while paused");
+    }
+
+    function test_CreditRouter_InsufficientAllowance() external {
+        GenesisCredit realCredit = _deployRealCreditFixture(5 ether);
+        vm.prank(BOB);
+        realCredit.approve(address(polend), 4 ether);
+
+        ICreditRouterProbe routed = ICreditRouterProbe(address(polend));
+        routed.setCreditRouter(CREDIT_ROUTER);
+
+        vm.prank(CREDIT_ROUTER);
+        vm.expectRevert();
+        routed.leveragedGenesisWithCreditFor(VERSE_ID, 5 ether, BOB);
+        _assertNoCreditAccounting(realCredit, 4 ether);
+        assertEq(polend.getLendMarket(VERSE_ID).creditToken, address(0), "failed pull leaves cache unchanged");
+    }
+
+    function test_CreditRouter_RemovedSink() external {
+        GenesisCredit realCredit = _deployRealCreditFixture(5 ether);
+        vm.prank(BOB);
+        realCredit.approve(address(polend), 5 ether);
+        ICreditRouterProbe routed = ICreditRouterProbe(address(polend));
+        routed.setCreditRouter(CREDIT_ROUTER);
+
+        realCredit.setCreditSink(address(polend), false);
+        vm.prank(CREDIT_ROUTER);
+        vm.expectRevert(abi.encodeWithSignature("NonSinkTransfer(address,address)", BOB, address(polend)));
+        routed.leveragedGenesisWithCreditFor(VERSE_ID, 5 ether, BOB);
+
+        _assertNoCreditAccounting(realCredit, 5 ether);
+        assertEq(polend.getLendMarket(VERSE_ID).creditToken, address(0), "failed sink transfer leaves cache unchanged");
     }
 }

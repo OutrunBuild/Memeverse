@@ -33,6 +33,7 @@ contract POLendUpgradeStorageTest is Test, POLendStorageHelper {
 
     address internal constant ALICE = address(0xA11CE);
     address internal constant OUTSIDER = address(0xBAD);
+    address internal constant CREDIT_ROUTER = address(0xC01D);
     address internal constant TREASURY = address(0x7EAE);
 
     BurnableMockERC20 internal uAsset;
@@ -234,5 +235,30 @@ contract POLendUpgradeStorageTest is Test, POLendStorageHelper {
         vm.prank(ALICE);
         polend.leveragedGenesis(VERSE_ID, 1 ether, ALICE);
         assertEq(polend.getTotalLeveragedInterest(VERSE_ID), 1 ether, "real leverage unaffected");
+    }
+
+    /// @notice `creditRouter` appends at relative slot 14, starts disabled on a legacy proxy,
+    ///         and survives an upgrade without moving slots 0..13.
+    function test_CreditRouter_UpgradeLayout() external {
+        bytes32 creditRouterSlot = bytes32(uint256(POLEND_SLOT) + 14);
+        assertEq(vm.load(address(polend), creditRouterSlot), bytes32(0), "pre: legacy proxy disables credit router");
+
+        polend.setCreditRouter(CREDIT_ROUTER);
+        assertEq(polend.creditRouter(), CREDIT_ROUTER, "getter reads appended field");
+        assertEq(
+            vm.load(address(polend), creditRouterSlot),
+            bytes32(uint256(uint160(CREDIT_ROUTER))),
+            "pre: credit router occupies slot 14"
+        );
+        assertEq(polend.creditDebtCapRatio(), CREDIT_DEBT_CAP_RATIO, "pre: slot 13 ratio remains intact");
+
+        POLendUpgradeableV2 shell = new POLendUpgradeableV2();
+        polend.upgradeToAndCall(address(shell), "");
+
+        assertEq(
+            vm.load(address(polend), creditRouterSlot),
+            bytes32(uint256(uint160(CREDIT_ROUTER))),
+            "post: credit router survives the upgrade"
+        );
     }
 }

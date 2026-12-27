@@ -32,7 +32,7 @@
 
 除标注为目标事件规格的条目外，以上均为当前实现。
 
-**组合入口事件**：launcher 无组合入口；`Genesis` / `Preorder` 事件本身保留，由独立 `genesis` / `preorder` 调用各自 emit。创世+预购同笔原子事件序列由 OutStake 仓 `OutrunRouter.sol::genesisAndPreorder` / `::leveragedGenesisAndPreorder` 侧入口产生，按族区分：普通族先 `Genesis` 后 `Preorder`；杠杆族先 `LeveragedGenesis` / `LeveragedGenesisWithCredit`（POLend 侧）后 `Preorder`。launcher 事件面不新增事件，容量规则见 [docs/spec/polend/genesis.md §2](polend/genesis.md)。
+**组合入口事件**由 OutStake 的 `OutrunRouter` 在同一交易内触发，Launcher 仍通过独立入口发出 `Genesis` 和 `Preorder`。普通、真实杠杆和两个 [Credit 专用组合入口](verse/accounting.md) 分别先发出 `Genesis`、`LeveragedGenesis`、`LeveragedGenesisWithCredit`，再发出 `Preorder`，任一步失败均不保留日志。
 
 ### 2.2 POLendUpgradeable / POLSplitterUpgradeable 目标事件面
 
@@ -60,7 +60,7 @@
 | `BackingRatioRecorded(uint256 indexed verseId,uint256 numerator,uint256 denominator)` | `POLSplitterUpgradeable` | `recordPTBackingRatio` 成功 | 每单位 PT 赎回价值参数记录索引；一次性写入（二次调用 revert） | |
 | `VerseSettled(uint256 indexed verseId,uint256 settlementUAsset,uint256 settlementMemecoin)` | `POLSplitterUpgradeable` | `settle` 成功 | 结算池终值锚点(settlementUAsset 为扣 pre-redeemed uAsset backing 后金额),settled 状态翻转索引 | |
 | `TokenImplementationsUpdated(address oldPrincipalToken,address oldYieldToken,address newPrincipalToken,address newYieldToken)` | `POLSplitterUpgradeable` | owner 成对替换 PT/YT 克隆模板指针 | 模板换代审计：仅影响此后 initializeVerse 创建的 verse，已存在 PT/YT clone 不受影响（EIP-1167 固化模板地址） | |
-| `LeveragedGenesisWithCredit(uint256 indexed verseId,address indexed payer,address indexed user,uint256 creditAmount)` | `POLendUpgradeable` | 用户在 Genesis 用 GenesisCredit 抵扣杠杆利息成功 | 杠杆创世 credit 抵扣参与与 credit 利息累计索引；`payer` 为出资的 `msg.sender` 且恒等于 `user`（credit 路径禁止代付，代付分离仅适用 `LeveragedGenesis`）；`creditInterestPaid` 与 `market.totalCreditInterest` 同步累加 | |
+| `LeveragedGenesisWithCredit(uint256 indexed verseId,address indexed payer,address indexed user,uint256 creditAmount)` | `POLendUpgradeable` | 用户在 Genesis 用 GenesisCredit 抵扣杠杆利息成功 | 杠杆创世 credit 抵扣参与与 credit 利息累计索引；直连和转发均记录实际出券人 `payer == user`，转发时 POLend 的 `msg.sender` 为 Router；`creditInterestPaid` 与 `market.totalCreditInterest` 同步累加 | |
 | `CreditBurned(uint256 indexed verseId,address indexed uAsset,uint256 totalCreditInterest)` | `POLendUpgradeable` | `finalizeLeveragedGenesis` 烧毁该 verse 托管的 GenesisCredit（量 = 该 verse `market.totalCreditInterest`） | 杠杆 finalize 的 GenesisCredit 销毁审计；承载 credit 部分证据（`CreditBurned.totalCreditInterest` 是 credit 部分；real 部分为 `totalLeveragedInterest - totalCreditInterest`，由 finalize 全额清扫至 `protocolTreasury`，二者合起来对应 `market.totalLeveragedInterest`） | |
 | `LendMarketRegistered(uint256 indexed verseId,address indexed uAsset,uint256 interestRate)` | `POLendUpgradeable` | `registerLendMarket` 成功注册 verse 杠杆市场 | 市场注册锚点：uAsset 绑定与注册时利率快照索引；后续 state 迁移起点 | |
 | `MarketRefundable(uint256 indexed verseId)` | `POLendUpgradeable` | `markRefundable` 把 Genesis 市场迁至 `Refund` 终态 | 失败 verse 退款资格翻转索引；`claimRefund` 触发前提 | |
@@ -69,9 +69,10 @@
 | `ClaimRefund(uint256 indexed verseId,address indexed user,address indexed to,uint256 refundedAmount)` | `POLendUpgradeable` | `claimRefund` 在 Refund 终态把 real-uAsset 利息退回给用户 | Refund 终态的 real `uAsset` 退回流水索引；与 credit 部分 GenesisCredit 退回物理隔离；credit-only 参与者不触发（`realPaid==0`）；real 腿位独立消费，credit 腿 defer 后的第二次 `claimRefund` 重试只补 credit 腿、返回 0 且不重复 emit 本事件 | |
 | `CreditRefunded(uint256 indexed verseId,address indexed user,address indexed to,uint256 amount)` | `POLendUpgradeable` | `claimRefund` 在 Refund 终态把 GenesisCredit 托管余额退回给 credit 用户 | Refund 终态的 GenesisCredit 退回流水索引；与 real 部分 `uAsset` 退回物理隔离；`to` 恒为发起 `claimRefund` 的调用者本人（`msg.sender`），与 real 部分 `ClaimRefund.to` 可不同，索引器须分别按实际收款人入账；credit 腿曾 defer（`CreditRefundPending`）时，第二次 `claimRefund` 重试成功补齐 credit 腿才 emit 本事件（该次调用返回 0、不重复 emit `ClaimRefund`） | |
 | `CreditRefundPending(uint256 indexed verseId,address indexed user,uint256 amount)` | `POLendUpgradeable` | `claimRefund` 本次调用中 credit 腿转移失败（GenesisCredit 暂停、或 POLendUpgradeable 已被摘除 sink）时 | credit 腿 defer 信号：同笔调用不回滚已完成的 real 腿，credit 仍托管、credit 腿位不消费；调用者待恢复后再次 `claimRefund` 只补 credit 腿（成功才 emit `CreditRefunded`），索引器须将本事件与 `CreditRefunded` 区分、不得按已退款入账 | |
-| `CreditFactoryChanged(address indexed oldFactory,address indexed newFactory)` | `POLendUpgradeable` | `setCreditFactory` 替换 `GenesisCreditRegistry` 地址指针 | credit 注册表地址替换审计；影响后续 `leveragedGenesisWithCredit` 按 `uAsset` 查 GenesisCredit 的路径 | |
+| `CreditFactoryChanged(address indexed oldFactory,address indexed newFactory)` | `POLendUpgradeable` | `setCreditFactory` 替换 `GenesisCreditRegistry` 地址指针 | credit 注册表地址替换审计；影响两个 Credit 入口首次按 `uAsset` 查 GenesisCredit 的路径 | |
+| `CreditRouterChanged(address indexed oldRouter,address indexed newRouter)` | `POLendUpgradeable` | owner 经 `setCreditRouter` 变更受信地址 | 记录启用、轮换和撤销，`newRouter == address(0)` 表示禁用转发 | |
 
-目标事件面必须覆盖 `POLendUpgradeable.executeGlobalSettlement(...)` 产生的 leveraged residual 与 settlement dust reserve 记账结果，以及 GenesisCredit 抵扣路径（`leveragedGenesisWithCredit` / `finalizeLeveragedGenesis` burn / Refund 退 credit / `setCreditFactory`）产生的会计与配置变化。若实现只依赖 token transfer 或内部状态变化，则属于事件面缺口。
+目标事件面必须覆盖 `POLendUpgradeable.executeGlobalSettlement(...)` 产生的 leveraged residual 与 settlement dust reserve 记账结果，以及 GenesisCredit 抵扣路径（`leveragedGenesisWithCredit` / `leveragedGenesisWithCreditFor` / `finalizeLeveragedGenesis` burn / Refund 退 credit / `setCreditFactory` / `setCreditRouter`）产生的会计与配置变化。若实现只依赖 token transfer 或内部状态变化，则属于事件面缺口。
 
 ### 2.3 GenesisCredit 冷启动层
 

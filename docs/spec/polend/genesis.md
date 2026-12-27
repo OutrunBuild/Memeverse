@@ -88,7 +88,7 @@ totalPreorderFunds + amount <= preorderCap
 
 `Refund` 状态下，preorder 用户按 `userPreorderFunds` 一次性退回 `uAsset`。`userPreorderFunds = 0` 或重复 refund revert `InvalidClaim`。
 
-launcher 无组合原子入口，仅保留独立 `genesis` 与 `preorder`（uAsset 直充，语义同上），preorder 容量由 `preorder` 步按其调用时刻的基数独立校验（genesis 步不做 preorder 容量校验；其聚合创世上限见 §3）；原子组合参与（含杠杆组合预购）位于 OutStake 仓 `OutrunRouter.sol::genesisAndPreorder` / `::leveragedGenesisAndPreorder`（多来源 FundInput）。`_genesis` / `_preorder` 内部函数保留，独立入口的事件与容量口径不变（两仓 pre-deployment，无兼容约束）。
+launcher 无组合原子入口，仅保留独立 `genesis` 与 `preorder`（uAsset 直充，语义同上），preorder 容量由 `preorder` 步按其调用时刻的基数独立校验（genesis 步不做 preorder 容量校验；其聚合创世上限见 §3）；OutStake 的 `OutrunRouter` 提供普通与真实杠杆组合及两个独立 Credit 组合入口（见 [verse/accounting.md §2.3](../verse/accounting.md)）。`_genesis` / `_preorder` 内部函数保留，独立入口的事件与容量口径不变（两仓 pre-deployment，无兼容约束）。
 
 ## 3. 成功门槛与杠杆上限
 
@@ -115,7 +115,7 @@ meetMinTotalFund           = (totalRealFunds >= minTotalFund)
 
 `flashGenesis=true` 只表示允许提前 `changeStage`，不会自动进入 `Locked`；若 `totalCreditInterest > 0` 且对应 `GenesisCredit` 处于暂停态，`changeStage` 进入 `Locked` 仍受 [INV-27](../invariants.md) 约束。
 
-只有真正离开 `Genesis` 后，`genesis / leveragedGenesis / leveragedGenesisWithCredit / preorder` 才关闭。
+只有真正离开 `Genesis` 后，`genesis / leveragedGenesis / leveragedGenesisWithCredit / leveragedGenesisWithCreditFor / preorder` 才关闭。
 
 杠杆上限：
 
@@ -136,7 +136,7 @@ previewCreditDebt = Math.mulDiv(totalCreditInterest + creditAmount, 1e18, market
 previewCreditDebt <= creditDebtCap
 ```
 
-- `creditDebtCapRatio` 单位 bps（`BPS_BASE = 10000`），合法域 `[0, 10000]`（超出 revert `InvalidConfig`；推荐部署默认值 `5000` = 50%），经 `initialize` 显式传入并由 `onlyOwner` `setCreditDebtCapRatio` 非追溯调整（只影响 `None / Genesis` 且 Launcher 仍处 `Genesis` 的 market 后续 `leveragedGenesisWithCredit` 写入与容量预览）。
+- `creditDebtCapRatio` 单位 bps（`BPS_BASE = 10000`），合法域 `[0, 10000]`（超出 revert `InvalidConfig`；推荐部署默认值 `5000` = 50%），经 `initialize` 显式传入并由 `onlyOwner` `setCreditDebtCapRatio` 非追溯调整（只影响 `None / Genesis` 且 Launcher 仍处 `Genesis` 的 market 后续两个 Credit 入口的写入与容量预览）。
 - `creditDebtCapRatio == 0` 暂停全市场新增 Credit 入金（不影响真实 `leveragedGenesis`、`claimRefund` 与 `finalizeLeveragedGenesis`）；`creditDebtCapRatio == 10000` 等价于不设独立子上限。
 - 即使 `totalNormalFunds == 0`，因 `debtCapBase >= minTotalFund > 0`，`creditDebtCapRatio > 0` 时 Credit 从第 0 区块即可投入至 `creditDebtCap`；`creditDebtCapRatio < 10000` 时真实 `leveragedGenesis` 始终享有至少 `(BPS_BASE - creditDebtCapRatio) / BPS_BASE` 的受保护 `debtCap` 空间。
 - `remainingAdditionalCreditInterest` 精确公式见 [core.md §7](core.md)。
@@ -220,9 +220,14 @@ event LeveragedGenesis(uint256 indexed verseId, address indexed payer, address i
 
 ### 4.1 GenesisCredit 抵扣杠杆创世
 
-`leveragedGenesisWithCredit(verseId, creditAmount, user)`：冷启动期允许用 GenesisCredit（与该 verse `uAsset` raw-unit 1:1 对应的 ERC20/OFT）抵扣杠杆利息，等价于"免费借贷参与创世"。`msg.sender` 是 payer（资金来源），头寸记在 `user` 名下，且 credit 路径要求 `user == msg.sender`（不可代付；代付例外仅保留在真实 `uAsset` 路径 `leveragedGenesis`，见 §4）。
+GenesisCredit 与该 verse 的 `uAsset` 按 raw-unit 1:1 抵扣杠杆利息。两个入口均由 `user` 出券，头寸和后续领取权归 `user`。仅真实 `uAsset` 路径 `leveragedGenesis` 允许代付（见 §4）。
 
-Launcher 在 `MemeverseLauncherUpgradeable.sol::setFundMetaData` 处（所有 `uAsset` 的必经配置入口）强制 `uAsset.decimals() == 18`（revert `InvalidUAssetDecimals`，见 [config-matrix.md §2](../verse/config-matrix.md)），与固定 18 decimals 的 GenesisCredit 同标度。作为纵深防御，`GenesisCreditRegistry.sol::deployCredit` 继续拒绝 decimals 不等于 18 的 `uAsset`（revert `InvalidUAssetDecimals`），`POLendUpgradeable.sol::leveragedGenesisWithCredit` 在该 verse 首次解析 credit token 的流程内（经 `creditOf(uAsset)` 取得地址后、写入 `market.creditToken` 缓存前）继续校验 `uAsset` 与 GenesisCredit 均为 18 decimals（不满足时 revert `CreditDecimalsMismatch`）。
+- 直连 `leveragedGenesisWithCredit(verseId, creditAmount, user)` 依次检查 `whenNotPaused`、金额与用户非零（`ZeroInput`）、`msg.sender == user`（`CreditPayerMismatch`）。
+- 转发 `leveragedGenesisWithCreditFor(verseId, creditAmount, user)` 依次检查 `whenNotPaused`、`creditRouter != address(0) && msg.sender == creditRouter`（`PermissionDenied`）、金额与用户非零（`ZeroInput`）。受信 Router 须将其调用者原样传为 `user`，包括合约钱包。POLend 只校验 Router 身份，无法独立验证外层用户意图，见 [安全边界 §4.3](../../SECURITY_AND_APPROVALS.md)。
+
+上述检查通过后，两入口共用 `_enterCredit` 的市场校验、额度预检、账务与托管。
+
+Launcher 在 `MemeverseLauncherUpgradeable.sol::setFundMetaData` 处（所有 `uAsset` 的必经配置入口）强制 `uAsset.decimals() == 18`（revert `InvalidUAssetDecimals`，见 [config-matrix.md §2](../verse/config-matrix.md)），与固定 18 decimals 的 GenesisCredit 同标度。作为纵深防御，`GenesisCreditRegistry.sol::deployCredit` 继续拒绝 decimals 不等于 18 的 `uAsset`（revert `InvalidUAssetDecimals`），`POLendUpgradeable.sol::_enterCredit` 在该 verse 首次解析 credit token 的流程内（经 `creditOf(uAsset)` 取得地址后、写入 `market.creditToken` 缓存前）继续校验 `uAsset` 与 GenesisCredit 均为 18 decimals（不满足时 revert `CreditDecimalsMismatch`）。
 
 - 只允许 Launcher 已注册的 verse
 - 只允许 Launcher verse 处于 `Genesis`
@@ -230,20 +235,19 @@ Launcher 在 `MemeverseLauncherUpgradeable.sol::setFundMetaData` 处（所有 `u
 - market 为 `Genesis` 时，继续累计
 - `creditAmount > 0`
 - 要求该 verse 的 `uAsset` 已完成全局 reserve 配置
-- 经 `GenesisCreditRegistry` 查该 `uAsset` 对应的 GenesisCredit 地址；无则 revert `NoCreditForUAsset`（credit 是可选路径，不影响正常 `leveragedGenesis`）
-- `GenesisCredit.transferFrom(msg.sender, POLendUpgradeable, creditAmount)` → 托管到 `POLendUpgradeable`（**不 burn**，finalize 时统一 burn）
+- 两入口优先读同一 `market.creditToken`，首次经 `GenesisCreditRegistry` 查该 `uAsset` 对应的 GenesisCredit 地址并缓存，之后切换 `creditFactory` 不改变该 verse 币种。首次解析无对应代币则 revert `NoCreditForUAsset`（credit 是可选路径，不影响正常 `leveragedGenesis`）
+- `user` 授权 POLend 代理，POLend 调用 `GenesisCredit.transferFrom(user, POLendUpgradeable, creditAmount)` 直接托管（finalize 时统一 burn）。Router 不收券、不获 Credit 授权、不得注册为 sink
 - `creditInterestPaid[verseId][user] += creditAmount`（按受益人 `user` 记账）
 - `market.totalCreditInterest += creditAmount`
 - `market.totalLeveragedInterest += creditAmount`（real + credit 合计，用于 D 推导 + debt cap 预检；不计入成盘门槛）
 - 不 mint `uAsset`（与正常路径一致，mint 发生在 finalize）
-- emit `LeveragedGenesisWithCredit(verseId, payer, user, creditAmount)`（`payer` 为 `msg.sender`，且恒等于 `user`）
-- credit 路径付款人绑定：`msg.sender != user` 时 revert `CreditPayerMismatch`（在零值校验之后、状态与子上限校验之前）；真实 `uAsset` 路径 `leveragedGenesis` 的代付（payer≠user）例外不变
+- emit `LeveragedGenesisWithCredit(verseId, user, user, creditAmount)`，返回 `borrowedAmount = Math.mulDiv(creditAmount, 1e18, market.interestRate)`
 - sink-only 转移门：`GenesisCredit.sol::_update` 要求每笔非 mint/burn 的非零移动至少一侧是已注册 sink（`GenesisCredit.sol::isCreditSink`），用户↔用户（含自转）非零 `transfer` / `transferFrom` 一律 revert `NonSinkTransfer`，无可用额度或白名单豁免；零值移动不转移任何价值，豁免该门（ERC20 零值转账语义不变）；burn（`to == address(0)`）与 OFT 源端 debit 不受该门阻断，POLend 托管入账 / 退款出账 / finalize burn 均经 sink 一侧通过
 - OFT 跨链自桥：`GenesisCredit.sol::send` 要求 `SendParam.to == msg.sender`，收款人非发送人本人 revert `OFTRecipientMismatch`（校验在 burn 之前，失败时源端余额不变；目的端无对应校验，实现依赖各链同版本字节码，见 [operations.md §3.12](../../operations.md)）
 - 发行前置 sink 注册：sink 集为空（`creditSinkCount == 0`）时一切非零 mint（含分发器领券 mint 与 OFT 入站 `_credit`）revert `CreditSinksNotConfigured`（零值 mint 不转移任何价值、豁免该门），即未注册 sink 前不可能发行有值 credit；部署顺序固定为先部署 credit、再注册 `POLendUpgradeable` 为 sink（`GenesisCredit.sol::setCreditSink`），之后才允许分发器额度 / 活动开闸领券（register-before-issue，顺序错误 fail-closed、无可流通窗口）
 - 分发器领券绑定本人：`claimMerkle` / `claimVoucher` 均要求 `to == msg.sender`，否则 revert `RecipientMismatch`，credit 只能 mint 给领券人本人（签名摘要与函数签名不变，前端不得代指定收款地址）
 - 受托铸币者：持有 mint 额度（`mintCap`）的地址为受托方，部署清单须逐 credit token 记录额度持有者；受托方临时直铸属运营信任面，不在反 farming 范围内
-- 捐赠语义：`leveragedGenesisWithCredit` 之外向 sink（`POLendUpgradeable`）直接 `transfer` 的 credit 不入 `creditInterestPaid` 账本、不产生任何退款或 burn 权益、不可恢复（无 rescue 入口），按捐赠处理，不影响既有 verse 账本的精确 burn / 退款量
+- 捐赠语义：两个 Credit 入口之外向 sink（`POLendUpgradeable`）直接 `transfer` 的 credit 不入 `creditInterestPaid` 账本、不产生任何退款或 burn 权益、不可恢复（无 rescue 入口），按捐赠处理，不影响既有 verse 账本的精确 burn / 退款量
 
 预检与错误优先级：先执行与 `leveragedGenesis` 相同的聚合预检（`actualNormalFunds > MAX_SUPPORTED_TOTAL_GENESIS_FUNDS` 或 `previewTotalDebt > MAX_SUPPORTED_TOTAL_GENESIS_FUNDS - actualNormalFunds` revert `InvalidConfig`；`previewTotalDebt > rawDebtCap` revert `DebtCapExceeded`），通过后再校验单 Verse Credit 债务子上限（`previewCreditDebt <= creditDebtCap`，见 §3；超出 revert `IPOLend.CreditDebtCapExceeded`）。GenesisCredit 抵扣的利息同时受总 `debtCap` 与 `creditDebtCap` 约束，不引入额外 uAsset 通胀上限放松。
 
@@ -257,7 +261,7 @@ event LeveragedGenesisWithCredit(uint256 indexed verseId, address indexed payer,
 
 GenesisCredit pause 开关与 credit 路径的交互：GenesisCredit 提供 owner-only 转账暂停开关（`src/credit/GenesisCredit.sol::pause` / `::unpause`，继承 OZ `ERC20Pausable`，override `_update` 的标准全挡模式；与 `setMintCap` 复用同一 OZ Ownable 权限面，不新增角色；`paused()` view 查询状态）。pause 期间该 GenesisCredit 的所有 ERC20 状态变更路径 revert OZ `EnforcedPause`，对 POLend 侧 credit 路径的影响：
 
-- `leveragedGenesisWithCredit` 的 `GenesisCredit.transferFrom` 托管 revert，新 credit 抵扣被阻断（真付 `uAsset` 的 `leveragedGenesis` 路径不受影响）
+- 两个 Credit 入口的 `GenesisCredit.transferFrom` 托管 revert，新 credit 抵扣被阻断（真付 `uAsset` 的 `leveragedGenesis` 路径不受影响）
 - Refund 终态 `claimRefund` 双腿解耦（real 腿与 credit 腿独立 pending）：credit 腿转移在暂停期间失败时不回滚整笔——emit `CreditRefundPending`、credit 仍托管、credit 腿位不消费，unpause（或重新注册 sink）后再次调用 `claimRefund` 只补 credit 腿完成（资金不丢）。零 credit 路径：real-only 参与者（`creditInterestPaid == 0`）只执行 real `uAsset` 腿，不受 pause 影响；mixed 参与者（real 与 credit 两栏均非零）pause 期间 real 腿照常付至 `to`（emit `ClaimRefund`），仅 credit 腿 defer 到重试调用——不再整笔延迟。同一 deferral 适用于 POLendUpgradeable 已被摘除 sink 的情形（credit 腿 sink 一侧失效、转移失败）
 - `finalizeLeveragedGenesis` 的 `GenesisCredit.burn`（烧托管 credit）revert，finalize 被阻断——burn 仅在 `market.totalCreditInterest != 0` 时调用（`POLendUpgradeable.sol::finalizeLeveragedGenesis`）；real-only 市场（`totalCreditInterest == 0`）不触碰 credit token，finalize 不受 pause 影响
 - OFT 语义：send 侧 `_burn` 与 receive 侧 `_mint` 同受全挡；单链 pause 期间 LayerZero 消息 delivery 失败转为 retryable/storeable，不丢失。`send` 的 pause 检查先于自桥收款人校验，暂停态恒 revert `EnforcedPause`

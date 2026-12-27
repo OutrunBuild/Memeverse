@@ -154,6 +154,10 @@ interface IPOLend {
         uint256 indexed verseId, address indexed user, address indexed to, uint256 uAssetAmount, uint256 memecoinAmount
     );
     event CreditFactoryChanged(address indexed oldFactory, address indexed newFactory);
+    /// @notice Emitted when the owner enables, rotates, or revokes the trusted Credit router.
+    /// @param oldRouter Previous router address (zero when disabled).
+    /// @param newRouter New router address (zero when disabled).
+    event CreditRouterChanged(address indexed oldRouter, address indexed newRouter);
     /// @notice Emitted when a user opens (or adds to) a leveraged-genesis position by escrowing
     ///         GenesisCredit (instead of the raw uAsset) as interest.
     /// @dev Escrow only — the credit is not burned here. It is burned later in
@@ -206,6 +210,11 @@ interface IPOLend {
 
     function setCreditFactory(address newFactory) external;
 
+    /// @notice Set the single trusted address allowed to call `leveragedGenesisWithCreditFor`.
+    /// @dev Zero disables routed credit entry without affecting the direct self-only entry.
+    /// @param newRouter New trusted router address, or zero to disable.
+    function setCreditRouter(address newRouter) external;
+
     function registerLendMarket(uint256 verseId) external;
 
     /// @notice Open or top up a leveraged-genesis position by paying real-uAsset interest.
@@ -235,6 +244,18 @@ interface IPOLend {
     /// @param user Address credited with the leveraged position (must equal `msg.sender`).
     /// @return borrowedAmount uAsset-denominated debt minted against this interest.
     function leveragedGenesisWithCredit(uint256 verseId, uint256 creditAmount, address user)
+        external
+        returns (uint256 borrowedAmount);
+
+    /// @notice Open or add to a leveraged-genesis position through the trusted Credit router.
+    ///         POLend pulls GenesisCredit directly from `user`; the router never holds or transfers credit.
+    /// @dev Only the configured non-zero credit router may call this entry. The router must pass
+    ///      its own caller as `user`, preserving self-funded ownership and refund routing.
+    /// @param verseId Memeverse identifier.
+    /// @param creditAmount Amount of GenesisCredit to escrow as interest.
+    /// @param user Address credited with the leveraged position.
+    /// @return borrowedAmount uAsset-denominated debt minted against this interest.
+    function leveragedGenesisWithCreditFor(uint256 verseId, uint256 creditAmount, address user)
         external
         returns (uint256 borrowedAmount);
 
@@ -282,6 +303,10 @@ interface IPOLend {
     /// @notice Returns the single-verse GenesisCredit debt sub-cap ratio in basis points (`0..10000`).
     /// @return Configured ratio applied to the clamped effective debt cap.
     function creditDebtCapRatio() external view returns (uint256);
+
+    /// @notice Returns the trusted address allowed to route Credit entries, or zero when disabled.
+    /// @return Configured credit router address.
+    function creditRouter() external view returns (address);
 
     /// @notice Consolidated leveraged-debt snapshot for a registered verse.
     /// @dev Reverts `InvalidState()` when the verse market is unregistered (`market.interestRate == 0`).

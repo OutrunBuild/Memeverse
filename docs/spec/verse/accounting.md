@@ -32,7 +32,8 @@
 `preorderCap = (totalNormalFunds + totalLeveragedDebt) * 70% * preorderCapRatio / BPS_BASE`
 - `totalLeveragedDebt` 由当前 market 利率和 `totalLeveragedInterest` 推导；无杠杆参与时视为 0。
 - `Refund` 状态下，preorder 用户按 `userPreorderFunds` 一次性退回该 verse 的 `uAsset`。
-- launcher 无组合原子入口，仅保留独立 `genesis` 与 `preorder` 两步语义：preorder 容量始终按各自调用时刻的 `totalNormalFunds + totalLeveragedDebt` 独立计算（公式同上），两笔独立调用之间不保证容量占用连续；创世+预购的原子组合参与位于 OutStake 仓 `OutrunRouter.sol::genesisAndPreorder` / `::leveragedGenesisAndPreorder`（多来源 FundInput）。容量、退款与结算仍以本节独立口径为准，不引入新记账口径。
+- Launcher 的 `genesis` 和 `preorder` 各自独立。两次交易间不保留容量。OutStake 的 `OutrunRouter` 通过 `genesisAndPreorder` / `leveragedGenesisAndPreorder` 组合普通或真实杠杆创世与预购，旧 `FundSource.Credit = 3` 编码失效。
+- `leveragedGenesisWithCreditAndPreorderByUAsset` 与 `leveragedGenesisWithCreditAndPreorderByPSM` 固定以 Router 调用者为两腿受益人。先经 [POLend 转发入口](../polend/genesis.md) 托管 Credit，再由 Launcher 按已包含本笔债务的基数校验预购容量。预购金额分别为用户投入的 uAsset 和 PSM 扣费后实际铸出的净 uAsset，任一腿失败整笔回滚。
 
 ### 2.4 公开预览接口
 

@@ -2,6 +2,7 @@
 pragma solidity ^0.8.35;
 
 import {Test} from "forge-std/Test.sol";
+import {Vm} from "forge-std/Vm.sol";
 import {ERC1967Proxy} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
@@ -37,6 +38,28 @@ import {MockLauncherSwapIntegrationProxyDeployer} from "../mocks/verse/LauncherS
 import {UniversalAssetForPOLendSettlementInvariant} from "../mocks/verse/LauncherSettlementMocks.sol";
 import {GenesisCreditEndpointStub} from "../mocks/credit/GenesisCreditEndpointStub.sol";
 
+/// @notice Minimal OutStake router surface consumed by the external integration fixture.
+interface IOutstakeRouterCreditCombo {
+    function setPolend(address polend_) external;
+
+    function polend() external view returns (address);
+
+    function memeverseLauncher() external view returns (address);
+
+    function leveragedGenesisWithCreditAndPreorderByUAsset(
+        uint256 verseId,
+        uint256 creditAmount,
+        uint256 preorderAmount
+    ) external;
+
+    function leveragedGenesisWithCreditAndPreorderByPSM(
+        uint256 verseId,
+        uint256 creditAmount,
+        address reserveToken,
+        uint256 amountIn
+    ) external payable;
+}
+
 /// @notice Real-stack launch-gate integration tests exercising `MemeverseLauncherUpgradeable` +
 ///         `MemeverseLaunchImpl` + `POLendUpgradeable` + `POLSplitterUpgradeable` + `GenesisCredit`
 ///         + the real Uniswap v4 swap stack. Verifies that GenesisCredit never satisfies
@@ -44,6 +67,9 @@ import {GenesisCreditEndpointStub} from "../mocks/credit/GenesisCreditEndpointSt
 contract MemeverseLauncherCreditLaunchGateTest is Test, MemeverseLauncherTestHelper, HookStorageHelper {
     uint256 internal constant VERSE_ID = 1;
     uint256 internal constant MIN_TOTAL_FUND = 1 ether;
+    bytes32 internal constant LEVERAGED_GENESIS_WITH_CREDIT_TOPIC =
+        keccak256("LeveragedGenesisWithCredit(uint256,address,address,uint256)");
+    bytes32 internal constant PREORDER_TOPIC = keccak256("Preorder(uint256,address,address,uint256)");
 
     address internal constant REGISTRAR = address(0xBEEF);
     address internal constant NORMAL_USER = address(0xAAA1);
@@ -212,6 +238,165 @@ contract MemeverseLauncherCreditLaunchGateTest is Test, MemeverseLauncherTestHel
         credit.approve(address(polend), amount);
         polend.leveragedGenesisWithCredit(VERSE_ID, amount, user);
         vm.stopPrank();
+    }
+
+    function _deployOutstakeRouter() internal returns (address combo) {
+        bytes memory initcode = vm.envOr("OUTSTAKE_ROUTER_INITCODE", bytes(""));
+        if (initcode.length == 0) {
+            vm.skip(true);
+            return address(0);
+        }
+        bytes memory creationCode = abi.encodePacked(initcode, abi.encode(address(this), launcherProxy));
+        address deployed;
+        assembly {
+            deployed := create(0, add(creationCode, 0x20), mload(creationCode))
+        }
+        require(deployed != address(0), "OutStake router deployment failed");
+        return deployed;
+    }
+
+    function _assertCreditComboEvents(Vm.Log[] memory logs, address combo, uint256 creditAmount, uint256 preorderAmount)
+        internal
+        view
+    {
+        uint256 creditIndex = type(uint256).max;
+        uint256 preorderIndex = type(uint256).max;
+        bytes32 userTopic = bytes32(uint256(uint160(CREDIT_USER)));
+
+        for (uint256 i = 0; i < logs.length; ++i) {
+            if (logs[i].emitter == address(polend) && logs[i].topics[0] == LEVERAGED_GENESIS_WITH_CREDIT_TOPIC) {
+                assertEq(creditIndex, type(uint256).max, "one credit event");
+                creditIndex = i;
+                assertEq(logs[i].topics[1], bytes32(VERSE_ID), "credit event verse");
+                assertEq(logs[i].topics[2], userTopic, "credit event payer");
+                assertEq(logs[i].topics[3], userTopic, "credit event user");
+                assertEq(abi.decode(logs[i].data, (uint256)), creditAmount, "credit event amount");
+            }
+            if (logs[i].emitter == launcherProxy && logs[i].topics[0] == PREORDER_TOPIC) {
+                assertEq(preorderIndex, type(uint256).max, "one preorder event");
+                preorderIndex = i;
+                assertEq(logs[i].topics[1], bytes32(VERSE_ID), "preorder event verse");
+                assertEq(logs[i].topics[2], bytes32(uint256(uint160(combo))), "preorder caller is the router");
+                assertEq(logs[i].topics[3], userTopic, "preorder event user");
+                assertEq(abi.decode(logs[i].data, (uint256)), preorderAmount, "preorder event amount");
+            }
+        }
+        assertTrue(creditIndex != type(uint256).max, "credit event emitted");
+        assertTrue(preorderIndex != type(uint256).max, "preorder event emitted");
+        assertLt(creditIndex, preorderIndex, "credit event precedes preorder event");
+    }
+
+    function test_CreditE2E_ExactCapacityAndRefund() external {
+        address combo = _deployOutstakeRouter();
+        if (combo == address(0)) return;
+
+        assertEq(polend.creditRouter(), address(0), "routed credit entry starts disabled");
+        assertTrue(credit.isCreditSink(address(polend)), "POLend is the Credit sink");
+        assertFalse(credit.isCreditSink(combo), "router is never a Credit sink");
+
+        IOutstakeRouterCreditCombo(combo).setPolend(address(polend));
+        assertEq(IOutstakeRouterCreditCombo(combo).polend(), address(polend), "router POLend binding");
+        assertEq(IOutstakeRouterCreditCombo(combo).memeverseLauncher(), launcherProxy, "router launcher binding");
+        assertEq(polend.launcher(), launcherProxy, "POLend launcher binding");
+
+        credit.mint(CREDIT_USER, 1 ether);
+        uAsset.mint(CREDIT_USER, 1.75 ether);
+        vm.startPrank(CREDIT_USER);
+        credit.approve(address(polend), 1 ether);
+        uAsset.approve(combo, 1.75 ether);
+        vm.stopPrank();
+
+        vm.prank(CREDIT_USER);
+        vm.expectRevert(IPOLend.PermissionDenied.selector);
+        IOutstakeRouterCreditCombo(combo).leveragedGenesisWithCreditAndPreorderByUAsset(VERSE_ID, 1 ether, 1.75 ether);
+        assertEq(credit.balanceOf(CREDIT_USER), 1 ether, "unbound router moves no Credit");
+        assertEq(uAsset.balanceOf(CREDIT_USER), 1.75 ether, "unbound router moves no uAsset");
+        assertEq(polend.getTotalLeveragedDebt(VERSE_ID), 0, "unbound router books no debt");
+        (uint256 paidBefore,,) = launcher.userPreorderData(VERSE_ID, CREDIT_USER);
+        assertEq(paidBefore, 0, "unbound router books no preorder");
+
+        polend.setCreditRouter(combo);
+        assertEq(polend.creditRouter(), combo, "POLend trusts the router");
+        assertEq(launcher.previewPreorderCapacity(VERSE_ID), 0, "no preorder capacity before credit");
+
+        vm.recordLogs();
+        vm.prank(CREDIT_USER);
+        IOutstakeRouterCreditCombo(combo).leveragedGenesisWithCreditAndPreorderByUAsset(VERSE_ID, 1 ether, 1.75 ether);
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        _assertCreditComboEvents(logs, combo, 1 ether, 1.75 ether);
+
+        assertEq(polend.getTotalLeveragedDebt(VERSE_ID), 10 ether, "credit interest books 10x debt");
+        assertEq(polend.getTotalCreditInterest(VERSE_ID), 1 ether, "credit interest ledger");
+        assertEq(polend.totalInterestPaid(VERSE_ID, CREDIT_USER), 1 ether, "user interest ledger");
+        assertEq(polend.getLendMarket(VERSE_ID).creditToken, address(credit), "market caches Credit");
+        (uint256 paid,,) = launcher.userPreorderData(VERSE_ID, CREDIT_USER);
+        assertEq(paid, 1.75 ether, "preorder recorded at exact capacity");
+        assertEq(launcher.previewPreorderCapacity(VERSE_ID), 0, "capacity exhausted");
+        assertEq(credit.balanceOf(address(polend)), 1 ether, "POLend escrows the Credit");
+        assertEq(credit.balanceOf(CREDIT_USER), 0, "user paid the Credit");
+        assertEq(credit.balanceOf(combo), 0, "router never holds Credit");
+        assertEq(credit.allowance(CREDIT_USER, address(polend)), 0, "POLend consumed exact Credit allowance");
+        assertEq(credit.allowance(CREDIT_USER, combo), 0, "router has no Credit allowance");
+        assertEq(uAsset.balanceOf(CREDIT_USER), 0, "user paid the preorder uAsset");
+        assertEq(uAsset.balanceOf(combo), 0, "router holds no uAsset residual");
+        assertEq(uAsset.balanceOf(launcherProxy), 1.75 ether, "launcher holds the preorder uAsset");
+
+        vm.warp(uint256(endTime) + 1);
+        assertEq(
+            uint256(launcher.changeStage(VERSE_ID)),
+            uint256(IMemeverseLauncher.Stage.Refund),
+            "credit-only verse refunds"
+        );
+
+        vm.startPrank(CREDIT_USER);
+        assertEq(launcher.refundPreorder(VERSE_ID), 1.75 ether, "preorder refunded in full");
+        assertEq(polend.claimRefund(VERSE_ID, CREDIT_REC), 0, "credit-only verse returns no real uAsset");
+        vm.stopPrank();
+
+        assertEq(uAsset.balanceOf(CREDIT_USER), 1.75 ether, "preorder uAsset returned");
+        assertEq(credit.balanceOf(CREDIT_USER), 1 ether, "Credit returned to the caller");
+        assertEq(credit.balanceOf(CREDIT_REC), 0, "no Credit sent to recipient argument");
+        assertEq(credit.balanceOf(address(polend)), 0, "POLend Credit escrow drained");
+        assertEq(launcher.getGenesisLaunchProgress(VERSE_ID).totalRealFunds, 0, "Credit did not fill real funds");
+        assertFalse(
+            launcher.getGenesisLaunchProgress(VERSE_ID).meetMinTotalFund,
+            "preorder and Credit do not satisfy the launch gate"
+        );
+    }
+
+    function test_CreditE2E_OneWeiOverRollsBack() external {
+        address combo = _deployOutstakeRouter();
+        if (combo == address(0)) return;
+
+        IOutstakeRouterCreditCombo(combo).setPolend(address(polend));
+        polend.setCreditRouter(combo);
+
+        credit.mint(CREDIT_USER, 1 ether);
+        uAsset.mint(CREDIT_USER, 1.75 ether + 1);
+        vm.startPrank(CREDIT_USER);
+        credit.approve(address(polend), 1 ether);
+        uAsset.approve(combo, 1.75 ether + 1);
+        vm.stopPrank();
+
+        vm.prank(CREDIT_USER);
+        vm.expectRevert(IMemeverseLauncher.InvalidLength.selector);
+        IOutstakeRouterCreditCombo(combo)
+            .leveragedGenesisWithCreditAndPreorderByUAsset(VERSE_ID, 1 ether, 1.75 ether + 1);
+
+        assertEq(polend.getLendMarket(VERSE_ID).creditToken, address(0), "reverted call leaves cache unset");
+        assertEq(polend.getTotalCreditInterest(VERSE_ID), 0, "reverted call leaves credit ledger empty");
+        assertEq(polend.getTotalLeveragedDebt(VERSE_ID), 0, "reverted call leaves debt empty");
+        assertEq(polend.totalInterestPaid(VERSE_ID, CREDIT_USER), 0, "reverted call leaves user interest empty");
+        assertEq(credit.allowance(CREDIT_USER, address(polend)), 1 ether, "Credit allowance restored");
+        assertEq(credit.balanceOf(CREDIT_USER), 1 ether, "Credit balance restored");
+        assertEq(credit.balanceOf(address(polend)), 0, "POLend Credit escrow empty");
+        assertEq(uAsset.balanceOf(CREDIT_USER), 1.75 ether + 1, "uAsset balance restored");
+        assertEq(uAsset.allowance(CREDIT_USER, combo), 1.75 ether + 1, "uAsset allowance restored");
+        assertEq(uAsset.balanceOf(combo), 0, "router uAsset balance empty");
+        assertEq(uAsset.balanceOf(launcherProxy), 0, "launcher uAsset balance empty");
+        assertEq(launcher.previewPreorderCapacity(VERSE_ID), 0, "preorder capacity unchanged");
+        (uint256 paid,,) = launcher.userPreorderData(VERSE_ID, CREDIT_USER);
+        assertEq(paid, 0, "preorder record unchanged");
     }
 
     function test_PureCreditFullDebtCap_CannotLaunchRefundsAndReturnsCredit() external {

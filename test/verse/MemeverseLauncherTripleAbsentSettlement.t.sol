@@ -142,16 +142,7 @@ contract MemeverseLauncherTripleAbsentSettlementTest is Test, MemeverseLauncherT
                     address(polendImpl),
                     abi.encodeCall(
                         POLendUpgradeable.initialize,
-                        (
-                            address(this),
-                            0.1 ether,
-                            10 ether,
-                            TREASURY,
-                            launcherProxy,
-                            address(splitter),
-                            address(this),
-                            5000
-                        )
+                        (address(this), 0.1 ether, 10 ether, TREASURY, launcherProxy, address(splitter), 5000)
                     )
                 )
             )

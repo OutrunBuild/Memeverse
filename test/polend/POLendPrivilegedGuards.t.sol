@@ -63,7 +63,6 @@ contract POLendPrivilegedGuardsTest is Test, POLendStorageHelper {
                             address(this),
                             address(launcher),
                             address(splitter),
-                            address(this),
                             10000
                         )
                     )

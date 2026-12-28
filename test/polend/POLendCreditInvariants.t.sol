@@ -13,18 +13,30 @@ import {POLendUpgradeable} from "../../src/polend/POLendUpgradeable.sol";
 import {IPOLend} from "../../src/polend/interfaces/IPOLend.sol";
 import {IMemeverseLauncher} from "../../src/verse/interfaces/IMemeverseLauncher.sol";
 import {BurnableMockERC20} from "../mocks/polend/POLendMocks.sol";
-import {MockGenesisCreditRegistry} from "../mocks/credit/MockGenesisCreditRegistry.sol";
 
 /// @notice Pausable credit token mock mirroring GenesisCredit's total pause block on transfer,
 ///         transferFrom, and burn so the stateful handler can fuzz pause/unpause transitions.
 contract PausableCreditMock is MockERC20 {
     bool public paused;
     uint256 public burnedAmount;
+    mapping(address minter => uint256 cap) public mintCap;
+    mapping(address minter => uint256 amount) public minted;
 
     constructor() MockERC20("CREDIT", "CREDIT", 18) {}
 
     function setPaused(bool paused_) external {
         paused = paused_;
+    }
+
+    function mint(address to, uint256 value) public override {
+        minted[msg.sender] += value;
+        super.mint(to, value);
+    }
+
+    function remainingMintCap(address minter) external view returns (uint256) {
+        uint256 cap = mintCap[minter];
+        uint256 used = minted[minter];
+        return cap > used ? cap - used : 0;
     }
 
     function burn(uint256 amount) external {
@@ -143,7 +155,6 @@ contract CreditAccountingHandler is Test {
     // invariant must therefore hold globally across verses, not per-verse.
     BurnableMockERC20 internal yt;
     InvariantLauncher internal launcher;
-    MockGenesisCreditRegistry internal factory;
     POLendUpgradeable internal polend;
 
     // Ghost counter incremented on each successful claimLeveragedYT. The canary test
@@ -187,12 +198,11 @@ contract CreditAccountingHandler is Test {
         credit = new PausableCreditMock();
         yt = new BurnableMockERC20("YT", "YT");
         launcher = new InvariantLauncher();
-        factory = new MockGenesisCreditRegistry();
-        factory.setCreditOf(address(uAsset), address(credit));
 
         // interestRate 0.1e18 => debt = interest * 10; leveragedDebtFactor 20e18 leaves room to
         // lower to 10e18 and raise to 40e18 mid-flight while remaining valid.
-        polend = _deployPOLend(RATE, INITIAL_FACTOR, address(this), address(launcher), address(factory));
+        polend = _deployPOLend(RATE, INITIAL_FACTOR, address(this), address(launcher));
+        polend.setCredit(address(uAsset), address(credit));
         polend.setMaxSettlementDustReserve(address(uAsset), uint128(1e9));
         launcher.setDependencies(address(uAsset), address(polend));
 
@@ -209,19 +219,16 @@ contract CreditAccountingHandler is Test {
         polend.registerLendMarket(VERSE_B);
     }
 
-    function _deployPOLend(
-        uint256 interestRate,
-        uint256 leveragedDebtFactor,
-        address treasury,
-        address launcher_,
-        address creditFactory_
-    ) internal returns (POLendUpgradeable) {
+    function _deployPOLend(uint256 interestRate, uint256 leveragedDebtFactor, address treasury, address launcher_)
+        internal
+        returns (POLendUpgradeable)
+    {
         POLendUpgradeable impl = new POLendUpgradeable();
         // Splitter is never exercised by the credit lifecycle (no settlement); a non-zero placeholder
         // satisfies initialize's address(0) validation.
         bytes memory data = abi.encodeCall(
             POLendUpgradeable.initialize,
-            (address(this), interestRate, leveragedDebtFactor, treasury, launcher_, address(this), creditFactory_, 5000)
+            (address(this), interestRate, leveragedDebtFactor, treasury, launcher_, address(this), 5000)
         );
         return POLendUpgradeable(address(new ERC1967Proxy(address(impl), data)));
     }

@@ -5,7 +5,7 @@ import {IOAppCore} from "@layerzerolabs/oapp-evm/contracts/oapp/interfaces/IOApp
 import {OptionsBuilder} from "@layerzerolabs/oapp-evm/contracts/oapp/libs/OptionsBuilder.sol";
 import {ERC1967Proxy} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol";
 
-import {BaseScript} from "./BaseScript.s.sol";
+import {GenesisCreditAirdropBase} from "./DeployGenesisCreditAirdrop.s.sol";
 import {console} from "forge-std/console.sol";
 import {Memecoin} from "../src/token/Memecoin.sol";
 import {IOutrunDeployer} from "./deployment/interfaces/IOutrunDeployer.sol";
@@ -27,7 +27,6 @@ import {MemeverseFeePreviewReader} from "../src/verse/MemeverseFeePreviewReader.
 import {MemeverseLiquidityImpl} from "../src/verse/MemeverseLiquidityImpl.sol";
 import {POLendUpgradeable} from "../src/polend/POLendUpgradeable.sol";
 import {POLSplitterUpgradeable} from "../src/polend/POLSplitterUpgradeable.sol";
-import {GenesisCreditRegistry} from "../src/credit/GenesisCreditRegistry.sol";
 import {GenesisCreditDistributor} from "../src/credit/GenesisCreditDistributor.sol";
 import {IGenesisCredit} from "../src/credit/interfaces/IGenesisCredit.sol";
 import {OmnichainMemecoinStakerUpgradeable} from "../src/interoperation/OmnichainMemecoinStakerUpgradeable.sol";
@@ -45,7 +44,7 @@ import {IMemeverseUniswapHookLens} from "../src/swap/interfaces/IMemeverseUniswa
 import {IMemeverseUniswapHook} from "../src/swap/interfaces/IMemeverseUniswapHook.sol";
 import {RealV4PoolManagerBytecode} from "./RealV4PoolManagerBytecode.sol";
 
-contract MemeverseScript is BaseScript {
+contract MemeverseScript is GenesisCreditAirdropBase {
     using OptionsBuilder for bytes;
 
     uint256 public constant DAY = 24 * 3600;
@@ -78,9 +77,8 @@ contract MemeverseScript is BaseScript {
     string internal constant SALT_POLEND_IMPLEMENTATION = "POLendImplementation";
     string internal constant SALT_POLSPLITTER = "POLSplitter";
     string internal constant SALT_POLSPLITTER_IMPLEMENTATION = "POLSplitterImplementation";
-    // Salt value frozen pre-rename ("GenesisCreditFactory") so the CREATE3 registry address stays at 0x32b847cBB95aB9337aF0a99290f04f7ffc3d2005.
-    string internal constant SALT_GENESIS_CREDIT_REGISTRY = "GenesisCreditFactory";
-    string internal constant SALT_GENESIS_CREDIT_DISTRIBUTOR = "GenesisCreditDistributor";
+    // SALT_GENESIS_CREDIT_DISTRIBUTOR is inherited from GenesisCreditAirdropBase so the
+    // core and standalone airdrop scripts share one CREATE3 salt namespace.
     string internal constant SALT_MEMEVERSE_UNISWAP_HOOK_LENS = "MemeverseUniswapHookLens";
     string internal constant SALT_MEMEVERSE_SWAP_ROUTER = "MemeverseSwapRouter";
     string internal constant SALT_MEMEVERSE_YT_FLASH_SWAP_ROUTER = "MemeverseYTFlashSwapRouter";
@@ -144,7 +142,6 @@ contract MemeverseScript is BaseScript {
     address internal MEMEVERSE_OMNICHAIN_INTEROPERATION;
     address internal POLEND;
     address internal POLSPLITTER;
-    address internal CREDIT_FACTORY;
     address internal MEMEVERSE_SWAP_ROUTER;
 
     // Expected registration DAY for the target network; set from the EXPECTED_DAY env var in
@@ -174,9 +171,11 @@ contract MemeverseScript is BaseScript {
         // Batches in dependency order (optimizer tier per forge invocation, see script/deploy.sh):
         //   predict   — log every CREATE3 predicted address (run once per generation, any tier,
         //               no broadcast needed); operator or deploy-all.sh writes them into .env
-        //   core      — tier 100000: GenesisCreditRegistry + GenesisCreditDistributor (every chain —
-        //               the per-chain credit path reads creditOf from the local registry and mints
-        //               on demand via the local distributor) + POLend (impl+proxy)
+        //   core      — tier 100000: GenesisCreditDistributor + POLend (impl+proxy) on every chain
+        //   claim     — standalone Season 1 crUUSD airdrop deployment (zero product dependency;
+        //               handled before product env loading)
+        //   wire-credit — one-way product integration: POLend.setCredit(uAsset, credit) and
+        //               credit.setCreditSink(POLend, true) from POLEND/UUSD/SEASON1_CREDIT
         //   launcher  — tier 25000: Launcher impl+proxy + 4 siblings + fundMetaData(UETH/UUSD)
         //   splitter  — tier 15000: POLSplitter impl+proxy
         //   governor  — tier 500: Governor implementation template (exceeds EIP-170 at 5000+)
@@ -191,12 +190,24 @@ contract MemeverseScript is BaseScript {
         //               unaffected by DEPLOYMENT_NONCE generations)
         //   open      — readiness-gated setSupportedUAsset(UETH/UUSD, true) as the final step;
         //               requires MEMEVERSE_SWAP_ROUTER + MEMEVERSE_UNISWAP_HOOK wired on Launcher
+        bytes32 batch = keccak256(bytes(vm.envOr("BATCH", string(""))));
+        if (batch == keccak256(bytes("claim"))) {
+            // Standalone airdrop deployment: zero product env (no UUSD/POLend) is loaded or read.
+            uint256 claimNonce = _claimDeploymentNonce();
+            _loadClaimEnv();
+            _deployStandaloneSeason1Airdrop(claimNonce);
+            return;
+        }
+        if (batch == keccak256(bytes("wire-credit"))) {
+            _wireCreditFromEnv();
+            return;
+        }
+
         _loadScriptEnv();
 
         _chainsInit();
 
         uint256 nonce = vm.envOr("DEPLOYMENT_NONCE", uint256(1));
-        bytes32 batch = keccak256(bytes(vm.envOr("BATCH", string(""))));
         // "Center chain" = the chain hosting MemeverseRegistrationCenter (+ AtLocal Registrar).
         // Fixed deployment infrastructure, not the per-registration
         // omnichainIds the registrant chooses. Configurable via CENTER_CHAIN_ID (chainid, not
@@ -214,15 +225,13 @@ contract MemeverseScript is BaseScript {
             _getDeployedMemeverseOmnichainInteroperation(nonce);
             _getDeployedOmnichainMemecoinStaker(nonce);
             _getDeployedMemeverseLauncher(nonce);
-            _getDeployedGenesisCreditRegistry(nonce);
             _getDeployedGenesisCreditDistributor(nonce);
             _getDeployedPOLend(nonce);
             _getDeployedPOLSplitter(nonce);
             _getDeployedSwapStack(nonce);
         } else if (batch == keccak256(bytes("core"))) {
-            // Every chain, not center-only: each chain hosts its own credit registry and
-            // multi-credit distributor before POLend binds the registry pointer.
-            _deployGenesisCreditRegistry(nonce);
+            // Every chain, not center-only: each chain hosts its own multi-credit distributor,
+            // then POLend is deployed; uAsset -> credit bindings are owner-configured via setCredit.
             _deployGenesisCreditDistributor(nonce);
             _deployPOLend(nonce);
         } else if (batch == keccak256(bytes("launcher"))) {
@@ -267,10 +276,73 @@ contract MemeverseScript is BaseScript {
                 string.concat(
                     "UnknownBatch: '",
                     vm.envOr("BATCH", string("<unset>")),
-                    "' (expected one of: predict core launcher splitter governor impls infra center open)"
+                    "' (expected one of: predict core claim wire-credit launcher splitter governor impls infra center open)"
                 )
             );
         }
+    }
+
+    /// @dev Explicit positive deployment generation for the claim batch; never defaults.
+    function _claimDeploymentNonce() internal view returns (uint256 nonce) {
+        return _requirePositiveDeploymentNonce();
+    }
+
+    /// @dev Loads only the airdrop deployment dependencies and chain endpoint pins for `claim`.
+    function _loadClaimEnv() internal {
+        OUTRUN_DEPLOYER = vm.envAddress("OUTRUN_DEPLOYER");
+        owner = vm.envAddress("OWNER");
+        endpoints[uint32(SEASON1_ETHEREUM_SEPOLIA_CHAIN_ID)] = vm.envAddress("ETHEREUM_SEPOLIA_ENDPOINT");
+        endpoints[uint32(SEASON1_BASE_SEPOLIA_CHAIN_ID)] = vm.envAddress("BASE_SEPOLIA_ENDPOINT");
+        endpointIds[uint32(SEASON1_ETHEREUM_SEPOLIA_CHAIN_ID)] = uint32(vm.envUint("ETHEREUM_SEPOLIA_EID"));
+        endpointIds[uint32(SEASON1_BASE_SEPOLIA_CHAIN_ID)] = uint32(vm.envUint("BASE_SEPOLIA_EID"));
+    }
+
+    function _airdropOutrunDeployer() internal view override returns (address) {
+        return OUTRUN_DEPLOYER;
+    }
+
+    function _airdropOwner() internal view override returns (address) {
+        return owner;
+    }
+
+    function _airdropLocalEndpoint() internal view override returns (address) {
+        return endpoints[uint32(block.chainid)];
+    }
+
+    function _airdropEndpointId(uint256 chainId) internal view override returns (uint32) {
+        return endpointIds[uint32(chainId)];
+    }
+
+    /// @dev Loads the one-way product wiring inputs and binds the Season 1 credit to POLend.
+    function _wireCreditFromEnv() internal {
+        address polend_ = vm.envAddress("POLEND");
+        address uAsset_ = vm.envAddress("UUSD");
+        address credit_ = vm.envAddress("SEASON1_CREDIT");
+        require(polend_ != address(0) && uAsset_ != address(0) && credit_ != address(0), "WIRE_CREDIT_ZERO_INPUT");
+        _wireCreditToPolend(polend_, uAsset_, credit_);
+    }
+
+    /// @notice Performs the one-way product integration between POLend and a GenesisCredit token.
+    /// @dev Idempotently binds `credit` to `uAsset` in POLend and registers POLend as a credit sink,
+    ///      then asserts both readbacks. Both calls are owner-gated, so the broadcaster must own
+    ///      the POLend instance and the credit token.
+    /// @param polend_ POLendUpgradeable proxy to bind.
+    /// @param uAsset_ Universal asset key in POLend.
+    /// @param credit_ GenesisCredit token to bind and register as sink consumer.
+    function wireCreditToPolend(address polend_, address uAsset_, address credit_) public broadcaster {
+        _wireCreditToPolend(polend_, uAsset_, credit_);
+    }
+
+    function _wireCreditToPolend(address polend_, address uAsset_, address credit_) internal {
+        require(polend_ != address(0) && uAsset_ != address(0) && credit_ != address(0), "WIRE_CREDIT_ZERO_INPUT");
+        if (POLendUpgradeable(polend_).creditOf(uAsset_) != credit_) {
+            POLendUpgradeable(polend_).setCredit(uAsset_, credit_);
+        }
+        require(POLendUpgradeable(polend_).creditOf(uAsset_) == credit_, "WIRE_CREDIT_UASSET_MISMATCH");
+        if (!IGenesisCredit(credit_).isCreditSink(polend_)) {
+            IGenesisCredit(credit_).setCreditSink(polend_, true);
+        }
+        require(IGenesisCredit(credit_).isCreditSink(polend_), "WIRE_CREDIT_SINK_NOT_SET");
     }
 
     function _loadScriptEnv() internal {
@@ -311,7 +383,7 @@ contract MemeverseScript is BaseScript {
     // back, checks code at them, and compares them against these pins, so the standalone readiness
     // entry must load them from env; run() gets them from this same loader via _loadScriptEnv's
     // _loadReadinessEnv tail call.
-    function _loadReadinessEnv() internal {
+    function _loadReadinessEnv() internal virtual {
         owner = vm.envAddress("OWNER");
         UUSD = vm.envAddress("UUSD");
         UETH = vm.envAddress("UETH");
@@ -334,9 +406,12 @@ contract MemeverseScript is BaseScript {
         // load as address(0) and fail closed in _requireSwapReady.
         MEMEVERSE_SWAP_ROUTER = _optionalEnvAddress("MEMEVERSE_SWAP_ROUTER");
         MEMEVERSE_UNISWAP_HOOK = _optionalEnvAddress("MEMEVERSE_UNISWAP_HOOK");
-        // Credit factory pin: optional like POLEND; onboard step 3 and the per-chain readiness
-        // sink probe read the storage pin (absent env leaves the readiness probe skipped).
-        CREDIT_FACTORY = _optionalEnvAddress("CREDIT_FACTORY_PROXY");
+    }
+
+    /// @dev Canonical registration-center env pin; overridable so tests can inject the pin
+    ///      without mutating process-wide environment variables.
+    function _canonicalRegistrationCenter() internal view virtual returns (address) {
+        return vm.envAddress("MEMEVERSE_REGISTRATION_CENTER");
     }
 
     /// @dev Center chain id: CENTER_CHAIN_ID env (chainid, NOT eid), falling back to BSC Testnet
@@ -435,10 +510,6 @@ contract MemeverseScript is BaseScript {
 
     function _getDeployedOmnichainMemecoinStaker(uint256 nonce) internal view {
         _getDeployed(SALT_OMNICHAIN_MEMECOIN_STAKER, _memeverseLauncherDeployCaller(), nonce);
-    }
-
-    function _getDeployedGenesisCreditRegistry(uint256 nonce) internal view {
-        _getDeployed(SALT_GENESIS_CREDIT_REGISTRY, _memeverseLauncherDeployCaller(), nonce);
     }
 
     function _getDeployedGenesisCreditDistributor(uint256 nonce) internal view {
@@ -855,29 +926,9 @@ contract MemeverseScript is BaseScript {
         console.log("POLSplitterUpgradeable deployed on %s", polSplitterAddr);
     }
 
-    /// @notice Deploys GenesisCreditRegistry with the local LayerZero endpoint and owner baked in.
-    /// @dev Deploys via OutrunDeployer CREATE3; each per-uAsset GenesisCredit is later deployed on
-    ///      demand by `GenesisCreditRegistry.deployCredit` with no home-chain restriction.
-    function _deployGenesisCreditRegistry(uint256 nonce) internal {
-        address localEndpoint = endpoints[uint32(block.chainid)];
-        require(localEndpoint != address(0), "ZERO_LOCAL_ENDPOINT");
-        require(OUTRUN_DEPLOYER != address(0), "ZERO_OUTRUN_DEPLOYER");
-        require(owner != address(0), "ZERO_OWNER");
-
-        bytes32 salt = _saltFrom(SALT_GENESIS_CREDIT_REGISTRY, nonce);
-        bytes memory code = abi.encodePacked(type(GenesisCreditRegistry).creationCode, abi.encode(localEndpoint, owner));
-        address deployed = _deployOnce(salt, code);
-
-        require(_readAddress(deployed, "lzEndpoint()") == localEndpoint, "CREDIT_REGISTRY_ENDPOINT_MISMATCH");
-        require(_readAddress(deployed, "owner()") == owner, "CREDIT_REGISTRY_OWNER_MISMATCH");
-
-        console.log("GenesisCreditRegistry deployed on %s", deployed);
-        CREDIT_FACTORY = deployed;
-    }
-
     /// @notice Deploys the per-chain multi-credit GenesisCreditDistributor via OutrunDeployer CREATE3.
-    /// @dev Plain constructor-deployed contract with no deploy-time wiring to GenesisCreditRegistry or
-    ///      POLend; campaigns/pools and `GenesisCredit.setMintCap` are configured post-deploy.
+    /// @dev Plain constructor-deployed contract with no deploy-time wiring to POLend or any credit
+    ///      token; campaigns/pools and `GenesisCredit.setMintCap` are configured post-deploy.
     function _deployGenesisCreditDistributor(uint256 nonce) internal {
         require(OUTRUN_DEPLOYER != address(0), "ZERO_OUTRUN_DEPLOYER");
         require(owner != address(0), "ZERO_OWNER");
@@ -1084,16 +1135,6 @@ contract MemeverseScript is BaseScript {
         );
         require(POLEND_CREDIT_DEBT_CAP_RATIO <= 10000, "POLEND_CREDIT_DEBT_CAP_RATIO_OVERFLOW");
 
-        // Wire the GenesisCreditRegistry into POLendUpgradeable at initialize time. Prefer the registry
-        // deployed earlier in this script run (`_deployGenesisCreditRegistry` sets CREDIT_FACTORY);
-        // fall back to the CREDIT_FACTORY_PROXY env var for a standalone POLendUpgradeable deploy where the
-        // registry was deployed in a prior run. The deploy-owner fallback remains only so a
-        // standalone POLendUpgradeable deploy with no registry still passes initialize's zero-check;
-        // setCreditFactory is then the post-deploy remediation path that swaps in the real registry.
-        address creditFactoryProxy =
-            CREDIT_FACTORY != address(0) ? CREDIT_FACTORY : vm.envOr("CREDIT_FACTORY_PROXY", initialOwner);
-        require(creditFactoryProxy != address(0), "ZERO_CREDIT_FACTORY_PROXY");
-
         bytes memory initializeData = abi.encodeCall(
             POLendUpgradeable.initialize,
             (
@@ -1103,7 +1144,6 @@ contract MemeverseScript is BaseScript {
                 POLEND_TREASURY,
                 launcherProxy,
                 polSplitterProxy,
-                creditFactoryProxy,
                 POLEND_CREDIT_DEBT_CAP_RATIO
             )
         );
@@ -1236,8 +1276,9 @@ contract MemeverseScript is BaseScript {
     ///      owner-only via the broadcaster modifier, so a mid-way failure leaves the uAsset fully
     ///      unregistered (whitelist never set). Standalone runs must provide every env var
     ///      hard-loaded by `_loadReadinessEnv` (the single authority for the standalone readiness
-    ///      surface), plus the onboard-specific MEMEVERSE_REGISTRATION_CENTER and, when withCredit
-    ///      is true, CREDIT_FACTORY_PROXY (optional otherwise). Standalone runs load
+    ///      surface), plus the onboard-specific MEMEVERSE_REGISTRATION_CENTER. Credit tokens and
+    ///      their POLend uAsset -> credit binding are configured separately before onboarding when
+    ///      `withCredit` is true. Standalone runs load
     ///      MEMEVERSE_SWAP_ROUTER/MEMEVERSE_UNISWAP_HOOK via `_loadReadinessEnv` and fail closed in
     ///      `_requireSwapReady` if absent. All envs hard-loaded by
     ///      _loadReadinessEnv are required on every standalone entry that calls it (including
@@ -1247,10 +1288,10 @@ contract MemeverseScript is BaseScript {
     /// @param minTotalFund Launcher minimum total fund for the uAsset.
     /// @param fundBasedAmount Launcher fund-based amount for the uAsset.
     /// @param maxReserve POLendUpgradeable settlement-dust max reserve cap for the uAsset.
-    /// @param withCredit Whether to deploy a GenesisCredit for the credit path.
-    /// @param creditName GenesisCredit name (ignored unless withCredit).
-    /// @param creditSymbol GenesisCredit symbol (ignored unless withCredit).
-    /// @param creditDelegate GenesisCredit delegate (ignored unless withCredit; must be non-zero).
+    /// @param withCredit Whether to verify an already-bound GenesisCredit and register POLend as its sink.
+    /// @param creditName Retained for ABI compatibility; unused because onboarding no longer deploys credit.
+    /// @param creditSymbol Retained for ABI compatibility; unused because onboarding no longer deploys credit.
+    /// @param creditDelegate Retained for ABI compatibility; unused because onboarding no longer deploys credit.
     function onboardUAsset(
         address registrationCenter,
         address uAsset,
@@ -1268,7 +1309,7 @@ contract MemeverseScript is BaseScript {
         require(registrationCenter != address(0), "ZERO_REGISTRATION_CENTER");
         _requireRegistrationCenterReady(registrationCenter);
         // _loadScriptEnv hard-requires this var, so the canonical pin cannot be skipped.
-        address canonicalCenter = vm.envAddress("MEMEVERSE_REGISTRATION_CENTER");
+        address canonicalCenter = _canonicalRegistrationCenter();
         require(registrationCenter == canonicalCenter, "REGISTRATION_CENTER_MISMATCH");
         require(_readAddress(MEMEVERSE_LAUNCHER, "owner()") == owner, "LAUNCHER_OWNER_NOT_READY");
         // The whitelist must not open while the router/hook/facets/lens/pool managers or the
@@ -1290,29 +1331,23 @@ contract MemeverseScript is BaseScript {
         POLendUpgradeable(POLEND).setMaxSettlementDustReserve(uAsset, maxReserve);
         _requireReserveReady(uAsset, "RESERVE_NOT_READY");
 
-        // 3) Optional GenesisCredit for the credit path (deployCredit is owner-only; per-uAsset
-        //    CREATE3 salt makes repeat deploys revert, so only deploy when absent).
+        // 3) Optional GenesisCredit readiness for the credit path. Credit tokens are deployed by
+        //    their standalone scripts and bound to POLend via setCredit; onboarding verifies the
+        //    binding and registers POLend as a credit sink before opening the whitelist.
         if (withCredit) {
-            require(creditDelegate != address(0), "ZERO_CREDIT_DELEGATE");
-            address creditFactory =
-                CREDIT_FACTORY != address(0) ? CREDIT_FACTORY : vm.envOr("CREDIT_FACTORY_PROXY", address(0));
-            require(_readAddress(creditFactory, "owner()") == owner, "CREDIT_FACTORY_OWNER_NOT_READY");
-            require(_readAddress(POLEND, "creditFactory()") == creditFactory, "POLEND_CREDIT_FACTORY_NOT_READY");
-            if (_readCreditOf(creditFactory, uAsset) == address(0)) {
-                GenesisCreditRegistry(creditFactory).deployCredit(uAsset, creditName, creditSymbol, creditDelegate);
-            }
-            address credit = _readCreditOf(creditFactory, uAsset);
+            address credit = POLendUpgradeable(POLEND).creditOf(uAsset);
             require(credit != address(0), "CREDIT_NOT_READY");
-            // Register POLend as the credit sink before the whitelist opens: minting is impossible
-            // until a sink exists, and user-to-user moves require a sink on either side. Skipped
-            // when already registered so a manually registered credit (owner != script owner) can
-            // still complete onboarding on re-run; the owner readback stays fail-closed otherwise.
             if (!IGenesisCredit(credit).isCreditSink(POLEND)) {
                 require(_readAddress(credit, "owner()") == owner, "CREDIT_SINK_OWNER_NOT_READY");
                 IGenesisCredit(credit).setCreditSink(POLEND, true);
             }
             require(IGenesisCredit(credit).isCreditSink(POLEND), "CREDIT_SINK_NOT_READY");
         }
+        // Legacy deployment arguments stay in the ABI for existing bootstrap callers; credit
+        // deployment and binding are intentionally handled outside onboarding.
+        creditName;
+        creditSymbol;
+        creditDelegate;
 
         // 4) RegistrationCenter whitelist LAST — completion marker; every surface above must
         //    already be in place before registrations for this uAsset can be accepted.
@@ -1356,20 +1391,20 @@ contract MemeverseScript is BaseScript {
     /// @dev Gate body behind `checkPerChainRegistrationReadiness` (the public entry loads the env
     ///      and chain pins first). Asserts the per-chain registration surface — the union of the
     ///      canonical UETH/UUSD pair and `uAssets` must have a configured settlement-dust reserve
-    ///      cap and usable launcher fund metadata, and — when a credit factory pin is configured
-    ///      in this scope and a credit is deployed for the uAsset — a registered POLend credit
-    ///      sink (`_requireCreditSinkReady`) — plus the deployment-shared probes this chain's
-    ///      own contracts must still satisfy: registry chain-pair content, the deployer's five
-    ///      baked implementation pointers (code + identity against this run's pins), the launcher's
-    ///      full wiring identity (the six registrar/proxyDeployer/yieldDispatcher/polend/polSplitter/
-    ///      lzEndpointRegistry readbacks of the shared `_requireLauncherWiringReady` helper, same
-    ///      pointers and error strings as `_requireDeploymentReady`). The shared helpers
-    ///      (`_requireRegistryPairsReady`, `_requireBakedImplementationPointersReady`,
-    ///      `_requireCanonicalPairReady`, `_requireLauncherWiringReady`) mirror their
-    ///      `_requireDeploymentReady` counterparts; this per-chain gate additionally retains the
-    ///      registrar presence check (`REGISTRAR_CODE_NOT_READY`). Deployment-gate-only probes not
-    ///      run per-chain include staker/dispatcher `localEndpoint()` readbacks, launcher `owner()`
-    ///      readback, interoperation `LZ_ENDPOINT_REGISTRY()` readback,
+    ///      cap and usable launcher fund metadata, and — when POLend maps a credit for the uAsset —
+    ///      a registered POLend credit sink (`_requireCreditSinkReady`) — plus the deployment-shared
+    ///      probes this chain's own contracts must still satisfy: registry chain-pair content, the
+    ///      deployer's five baked implementation pointers (code + identity against this run's pins),
+    ///      the launcher's full wiring identity (the six registrar/proxyDeployer/yieldDispatcher/
+    ///      polend/polSplitter/lzEndpointRegistry readbacks of the shared
+    ///      `_requireLauncherWiringReady` helper, same pointers and error strings as
+    ///      `_requireDeploymentReady`). The shared helpers (`_requireRegistryPairsReady`,
+    ///      `_requireBakedImplementationPointersReady`, `_requireCanonicalPairReady`,
+    ///      `_requireLauncherWiringReady`) mirror their `_requireDeploymentReady` counterparts; this
+    ///      per-chain gate additionally retains the registrar presence check
+    ///      (`REGISTRAR_CODE_NOT_READY`). Deployment-gate-only probes not run per-chain include
+    ///      staker/dispatcher `localEndpoint()` readbacks, launcher `owner()` readback,
+    ///      interoperation `LZ_ENDPOINT_REGISTRY()` readback,
     ///      registrar/proxyDeployer/yieldDispatcher launcher back-references, POLEND/POLSPLITTER
     ///      back-references, endpoint-capability probes, and swap readiness.
     function _checkPerChainRegistrationReadiness(address[] calldata uAssets) internal view {
@@ -1390,43 +1425,26 @@ contract MemeverseScript is BaseScript {
         IMemeverseLauncher.LauncherContracts memory launcherContracts =
             IMemeverseLauncher(MEMEVERSE_LAUNCHER).getLauncherContracts();
         _requireLauncherWiringReady(launcherContracts);
-        // Credit-sink probes (canonical pair here, listed uAssets in the loop below): the factory
-        // is resolved from POLendUpgradeable's own pointer (the registry runtime resolution uses)
-        // and any configured env pin must agree with it; probing a stale or absent pin could
-        // report green while the real registry maps a credit with no POLend sink.
-        address creditFactory = _readCreditFactory();
-        if (creditFactory != address(0)) {
-            _requireCreditSinkReady(creditFactory, UETH);
-            _requireCreditSinkReady(creditFactory, UUSD);
-        }
+        // Credit-sink probes (canonical pair here, listed uAssets in the loop below): the
+        // uAsset -> credit binding is read from POLendUpgradeable itself, so a bound credit
+        // without a POLend sink is caught before the whitelist opens.
+        _requireCreditSinkReady(UETH);
+        _requireCreditSinkReady(UUSD);
         for (uint256 i = 0; i < uAssets.length; ++i) {
             address uAsset = uAssets[i];
             require(uAsset != address(0), "ZERO_UASSET");
             _requireReserveReady(uAsset, "RESERVE_NOT_READY");
             _requireFundMetaDataReady(uAsset, "FUND_METADATA_NOT_READY");
-            if (creditFactory != address(0)) {
-                _requireCreditSinkReady(creditFactory, uAsset);
-            }
+            _requireCreditSinkReady(uAsset);
         }
     }
 
-    /// @dev Resolves the credit factory from POLendUpgradeable's own `creditFactory()` pointer —
-    ///      the source runtime resolution actually uses — and requires any configured env pin to
-    ///      agree with it. A stale or absent environment pin would otherwise make the sink probes
-    ///      inspect the wrong registry and report green while the real credit has no POLend sink.
-    function _readCreditFactory() internal view returns (address creditFactory) {
-        creditFactory = _readAddress(POLEND, "creditFactory()");
-        require(CREDIT_FACTORY == address(0) || CREDIT_FACTORY == creditFactory, "POLEND_CREDIT_FACTORY_NOT_READY");
-    }
-
-    /// @dev Credit-sink probe shared by the readiness gates: when a credit is deployed for
-    ///      `uAsset` on the factory resolved via `_readCreditFactory`, the POLEND pin must be a
-    ///      registered credit sink, otherwise credit minting and bridging for that uAsset revert
-    ///      at runtime (onboarding registers the sink; see onboardUAsset step 3). Skipped when no
-    ///      credit is deployed (credit path is optional pre-onboard); callers skip it entirely when
-    ///      POLendUpgradeable reports no credit factory (zero pointer).
-    function _requireCreditSinkReady(address creditFactory, address uAsset) internal view {
-        address credit = _readCreditOf(creditFactory, uAsset);
+    /// @dev Credit-sink probe shared by the readiness gates: when POLend has a credit bound for
+    ///      `uAsset`, the POLEND pin must be a registered credit sink, otherwise credit escrow and
+    ///      refund transfers revert at runtime (onboarding registers the sink; see onboardUAsset
+    ///      step 3). Skipped when no credit is bound (credit path is optional pre-onboard).
+    function _requireCreditSinkReady(address uAsset) internal view {
+        address credit = POLendUpgradeable(POLEND).creditOf(uAsset);
         if (credit != address(0)) {
             require(IGenesisCredit(credit).isCreditSink(POLEND), "CREDIT_SINK_NOT_READY");
         }
@@ -1507,14 +1525,10 @@ contract MemeverseScript is BaseScript {
         require(_readPolSplitterPolend() == POLEND, "POLSPLITTER_POLEND_NOT_READY");
 
         _requireCanonicalPairReady();
-        // Canonical credit-sink probe: a deployed UETH/UUSD credit whose POLend sink is missing
-        // would let the whitelist open while every credit path reverts. The factory is read from
-        // POLendUpgradeable itself (and any configured env pin must agree with it).
-        address creditFactory = _readCreditFactory();
-        if (creditFactory != address(0)) {
-            _requireCreditSinkReady(creditFactory, UETH);
-            _requireCreditSinkReady(creditFactory, UUSD);
-        }
+        // Canonical credit-sink probe: a bound UETH/UUSD credit whose POLend sink is missing
+        // would let the whitelist open while every credit path reverts.
+        _requireCreditSinkReady(UETH);
+        _requireCreditSinkReady(UUSD);
         _requireSwapReady(swapRouter, hook);
     }
 
@@ -1765,13 +1779,6 @@ contract MemeverseScript is BaseScript {
             registrationCenter.staticcall(abi.encodeWithSignature("supportedUAssets(address)", uAsset));
         require(success && data.length >= 32, "SUPPORTED_UASSET_NOT_READY");
         supported = abi.decode(data, (bool));
-    }
-
-    function _readCreditOf(address creditFactory, address uAsset) internal view returns (address credit) {
-        (bool success, bytes memory data) =
-            creditFactory.staticcall(abi.encodeWithSignature("creditOf(address)", uAsset));
-        require(success && data.length >= 32, "CREDIT_OF_NOT_READY");
-        credit = abi.decode(data, (address));
     }
 
     function _deployYieldDispatcher(uint256 nonce) internal {

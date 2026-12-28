@@ -414,6 +414,14 @@
         ]
       },
       {
+        "match": "^script/DeployGenesisCreditAirdrop\\.s\\.sol$",
+        "specs": [
+          "docs/spec/verse/deployment.md",
+          "docs/spec/verse/config-matrix.md",
+          "docs/spec/invariants.md"
+        ]
+      },
+      {
         "match": "^script/BaseScript\\.s\\.sol$",
         "specs": [
           "docs/spec/verse/deployment.md"
@@ -1075,10 +1083,12 @@
         },
         {
           "change_tests": [
-            "test/credit/GenesisCredit.t.sol"
+            "test/credit/GenesisCredit.t.sol",
+            "test/script/DeployGenesisCreditAirdrop.t.sol"
           ],
           "evidence_tests": [
-            "test/credit/GenesisCredit.t.sol"
+            "test/credit/GenesisCredit.t.sol",
+            "test/script/DeployGenesisCreditAirdrop.t.sol"
           ],
           "id": "credit-genesis-core",
           "paths": [
@@ -1088,16 +1098,19 @@
         },
         {
           "change_tests": [
-            "test/credit/GenesisCreditRegistry.t.sol"
+            "test/script/DeployGenesisCreditAirdrop.t.sol",
+            "test/script/MemeverseScript.t.sol"
           ],
           "evidence_tests": [
-            "test/credit/GenesisCreditRegistry.t.sol"
+            "test/script/DeployGenesisCreditAirdrop.t.sol",
+            "test/script/MemeverseScript.t.sol"
           ],
-          "id": "credit-registry",
+          "id": "script-airdrop-deploy",
           "paths": [
-            "src/credit/GenesisCreditRegistry.sol",
-            "src/credit/interfaces/IGenesisCreditRegistry.sol",
-            "src/common/access/NeverRenounceable.sol"
+            "script/DeployGenesisCreditAirdrop.s.sol",
+            "script/BaseScript.s.sol",
+            "script/deployment/OutrunDeployer.sol",
+            "script/deployment/interfaces/IOutrunDeployer.sol"
           ]
         },
         {

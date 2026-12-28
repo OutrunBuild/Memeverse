@@ -18,9 +18,9 @@ import {
     ReentrantClaimMockERC20
 } from "../mocks/polend/POLendMocks.sol";
 import {MockPOL} from "../mocks/polend/MockPOL.sol";
+import {MockGenesisCredit} from "../mocks/credit/MockGenesisCredit.sol";
 import {POLendStorageHelper} from "../mocks/polend/POLendStorageHelper.sol";
 import {MockLauncherForPOLend, MockSplitterForPOLend} from "../mocks/polend/POLendTestMocks.sol";
-import {MockGenesisCreditRegistry} from "../mocks/credit/MockGenesisCreditRegistry.sol";
 
 contract POLendTest is Test, POLendStorageHelper {
     uint256 internal constant VERSE_ID = 1;
@@ -127,7 +127,7 @@ contract POLendTest is Test, POLendStorageHelper {
     ) internal returns (POLendUpgradeable deployed) {
         POLendUpgradeable implementation = new POLendUpgradeable();
         return _deployPOLendWithImplementation(
-            implementation, interestRate, leveragedDebtFactor, treasury, launcher_, splitter_, address(this)
+            implementation, interestRate, leveragedDebtFactor, treasury, launcher_, splitter_
         );
     }
 
@@ -137,11 +137,10 @@ contract POLendTest is Test, POLendStorageHelper {
         uint256 leveragedDebtFactor,
         address treasury,
         address launcher_,
-        address splitter_,
-        address creditFactory_
+        address splitter_
     ) internal returns (POLendUpgradeable deployed) {
         return _deployPOLendWithRatio(
-            implementation, interestRate, leveragedDebtFactor, treasury, launcher_, splitter_, creditFactory_, 10000
+            implementation, interestRate, leveragedDebtFactor, treasury, launcher_, splitter_, 10000
         );
     }
 
@@ -152,21 +151,11 @@ contract POLendTest is Test, POLendStorageHelper {
         address treasury,
         address launcher_,
         address splitter_,
-        address creditFactory_,
         uint256 creditDebtCapRatio_
     ) internal returns (POLendUpgradeable deployed) {
         bytes memory data = abi.encodeCall(
             POLendUpgradeable.initialize,
-            (
-                address(this),
-                interestRate,
-                leveragedDebtFactor,
-                treasury,
-                launcher_,
-                splitter_,
-                creditFactory_,
-                creditDebtCapRatio_
-            )
+            (address(this), interestRate, leveragedDebtFactor, treasury, launcher_, splitter_, creditDebtCapRatio_)
         );
         return POLendUpgradeable(address(new ERC1967Proxy(address(implementation), data)));
     }
@@ -183,34 +172,24 @@ contract POLendTest is Test, POLendStorageHelper {
         POLendUpgradeable implementation = new POLendUpgradeable();
 
         vm.expectRevert(IPOLend.ZeroInput.selector);
-        _deployPOLendWithImplementation(
-            implementation, 0, 10e18, address(this), address(launcher), address(splitter), address(this)
-        );
+        _deployPOLendWithImplementation(implementation, 0, 10e18, address(this), address(launcher), address(splitter));
 
         implementation = new POLendUpgradeable();
 
         vm.expectRevert(IPOLend.InvalidConfig.selector);
         _deployPOLendWithImplementation(
-            implementation, 1e18 + 1, 10e18, address(this), address(launcher), address(splitter), address(this)
+            implementation, 1e18 + 1, 10e18, address(this), address(launcher), address(splitter)
         );
 
         implementation = new POLendUpgradeable();
 
         vm.expectRevert(IPOLend.ZeroInput.selector);
-        _deployPOLendWithImplementation(
-            implementation, 1e18, 0, address(this), address(launcher), address(splitter), address(this)
-        );
+        _deployPOLendWithImplementation(implementation, 1e18, 0, address(this), address(launcher), address(splitter));
 
         implementation = new POLendUpgradeable();
 
         POLendUpgradeable deployed = _deployPOLendWithImplementation(
-            implementation,
-            1e18,
-            MAX_LEVERAGED_DEBT_FACTOR,
-            address(this),
-            address(launcher),
-            address(splitter),
-            address(this)
+            implementation, 1e18, MAX_LEVERAGED_DEBT_FACTOR, address(this), address(launcher), address(splitter)
         );
         assertEq(deployed.leveragedDebtFactor(), MAX_LEVERAGED_DEBT_FACTOR, "max factor stored");
     }
@@ -220,13 +199,7 @@ contract POLendTest is Test, POLendStorageHelper {
 
         vm.expectRevert(IPOLend.InvalidConfig.selector);
         _deployPOLendWithImplementation(
-            implementation,
-            1e18,
-            MAX_LEVERAGED_DEBT_FACTOR + 1,
-            address(this),
-            address(launcher),
-            address(splitter),
-            address(this)
+            implementation, 1e18, MAX_LEVERAGED_DEBT_FACTOR + 1, address(this), address(launcher), address(splitter)
         );
     }
 
@@ -234,23 +207,17 @@ contract POLendTest is Test, POLendStorageHelper {
         POLendUpgradeable implementation = new POLendUpgradeable();
 
         vm.expectRevert(IPOLend.ZeroInput.selector);
-        _deployPOLendWithImplementation(
-            implementation, 1e17, 10e18, address(0), address(launcher), address(splitter), address(this)
-        );
+        _deployPOLendWithImplementation(implementation, 1e17, 10e18, address(0), address(launcher), address(splitter));
 
         implementation = new POLendUpgradeable();
 
         vm.expectRevert(IPOLend.ZeroInput.selector);
-        _deployPOLendWithImplementation(
-            implementation, 1e17, 10e18, address(this), address(0), address(splitter), address(this)
-        );
+        _deployPOLendWithImplementation(implementation, 1e17, 10e18, address(this), address(0), address(splitter));
 
         implementation = new POLendUpgradeable();
 
         vm.expectRevert(IPOLend.ZeroInput.selector);
-        _deployPOLendWithImplementation(
-            implementation, 1e17, 10e18, address(this), address(launcher), address(0), address(this)
-        );
+        _deployPOLendWithImplementation(implementation, 1e17, 10e18, address(this), address(launcher), address(0));
     }
 
     function testImplementationInitializerIsDisabled() external {
@@ -258,7 +225,7 @@ contract POLendTest is Test, POLendStorageHelper {
 
         vm.expectRevert(INVALID_INITIALIZATION_SELECTOR);
         implementation.initialize(
-            address(this), 1e17, 10e18, address(this), address(launcher), address(splitter), address(this), 10000
+            address(this), 1e17, 10e18, address(this), address(launcher), address(splitter), 10000
         );
     }
 
@@ -428,23 +395,18 @@ contract POLendTest is Test, POLendStorageHelper {
 
     // --- leveragedGenesisWithCredit ---
 
-    /// @dev Stand up a fresh MockGenesisCreditRegistry + credit token, register the
-    ///      (uAsset -> credit) pair, fund `user` with `amount` and approve POLendUpgradeable.
-    function _setupCreditPath(address user, uint256 amount)
-        internal
-        returns (BurnableMockERC20 credit, MockGenesisCreditRegistry factory)
-    {
-        factory = new MockGenesisCreditRegistry();
-        credit = new BurnableMockERC20("CREDIT", "CREDIT");
-        factory.setCreditOf(address(uAsset), address(credit));
-        polend.setCreditFactory(address(factory));
+    /// @dev Stand up a fresh credit token, bind the (uAsset -> credit) pair in POLend, fund
+    ///      `user` with `amount`, and approve POLendUpgradeable.
+    function _setupCreditPath(address user, uint256 amount) internal returns (BurnableMockERC20 credit) {
+        credit = new MockGenesisCredit("CREDIT", "CREDIT");
+        polend.setCredit(address(uAsset), address(credit));
         credit.mint(user, amount);
         vm.prank(user);
         credit.approve(address(polend), amount);
     }
 
     function test_LeveragedGenesisWithCredit_TransfersCreditAndAccumulates() external {
-        (BurnableMockERC20 credit,) = _setupCreditPath(ALICE, 10 ether);
+        BurnableMockERC20 credit = _setupCreditPath(ALICE, 10 ether);
 
         vm.expectEmit(true, true, true, true);
         emit LeveragedGenesisWithCredit(VERSE_ID, ALICE, ALICE, 10 ether);
@@ -464,10 +426,7 @@ contract POLendTest is Test, POLendStorageHelper {
     }
 
     function test_RevertWhen_NoCreditForUAsset() external {
-        MockGenesisCreditRegistry factory = new MockGenesisCreditRegistry();
-        polend.setCreditFactory(address(factory));
-        // Factory has no credit registered for `uAsset` => factory.creditOf returns address(0).
-
+        // No credit token is bound for `uAsset` => creditOf returns address(0).
         vm.prank(ALICE);
         vm.expectRevert(IPOLend.NoCreditForUAsset.selector);
         polend.leveragedGenesisWithCredit(VERSE_ID, 10 ether, ALICE);
@@ -484,7 +443,7 @@ contract POLendTest is Test, POLendStorageHelper {
     /// @notice Credit entry is self-only: a payer distinct from `user` reverts
     ///         `CreditPayerMismatch` and no credit ledger is accrued to anyone.
     function test_RevertWhen_LeveragedGenesisWithCreditPayerDiffers() external {
-        (BurnableMockERC20 credit,) = _setupCreditPath(ALICE, 5 ether);
+        BurnableMockERC20 credit = _setupCreditPath(ALICE, 5 ether);
 
         vm.prank(ALICE);
         vm.expectRevert(abi.encodeWithSelector(IPOLend.CreditPayerMismatch.selector, ALICE, BOB));
@@ -511,30 +470,131 @@ contract POLendTest is Test, POLendStorageHelper {
         polend.leveragedGenesisWithCredit(VERSE_ID, 10 ether, ALICE);
     }
 
-    /// @dev GenesisCredit is fixed at 18 decimals, so a 6-dec uAsset must not enter the credit path:
-    ///     its raw credit units would be treated as raw uAsset interest, scaling debt / launch gate /
-    ///     YT / residual by 1e12. POLendUpgradeable must reject the mismatch on first credit-token resolution
-    ///     (after `creditOf` succeeds, before caching) with `CreditDecimalsMismatch(uAsset, credit)`.
-    function test_RevertWhen_LeveragedGenesisWithCredit_CreditDecimalsMismatch() external {
-        uint256 verseId = 300;
+    /// @dev GenesisCredit is fixed at 18 decimals, so setCredit rejects both 6-dec uAssets and
+    ///      6-dec credit tokens at the binding boundary with `CreditDecimalsMismatch`.
+    function test_RevertWhen_SetCredit_DecimalsMismatch() external {
         MockERC20 usdc = new MockERC20("USDC", "USDC", 6);
-        launcher.setVerseUAsset(verseId, address(usdc));
-        launcher.setGenesisFunds(verseId, 0);
-        launcher.setFundMetaData(address(usdc), 1_000 ether, 1);
-        polend.setMaxSettlementDustReserve(address(usdc), uint128(MAX_SETTLEMENT_DUST));
-        vm.prank(address(launcher));
-        polend.registerLendMarket(verseId);
+        BurnableMockERC20 credit = new MockGenesisCredit("CREDIT", "CREDIT");
 
-        // 18-dec GenesisCredit mapped to a 6-dec uAsset — exactly the misconfiguration the check
-        // guards against. The check fires before any transferFrom, so no credit funding is needed.
-        MockGenesisCreditRegistry factory = new MockGenesisCreditRegistry();
-        BurnableMockERC20 credit = new BurnableMockERC20("CREDIT", "CREDIT");
-        factory.setCreditOf(address(usdc), address(credit));
-        polend.setCreditFactory(address(factory));
+        vm.expectRevert(abi.encodeWithSelector(IPOLend.CreditDecimalsMismatch.selector, uint8(6), uint8(18)));
+        polend.setCredit(address(usdc), address(credit));
+
+        vm.expectRevert(abi.encodeWithSelector(IPOLend.CreditDecimalsMismatch.selector, uint8(18), uint8(6)));
+        polend.setCredit(address(uAsset), address(usdc));
+
+        assertEq(polend.creditOf(address(usdc)), address(0), "failed bind leaves uAsset unmapped");
+        assertEq(polend.creditOf(address(uAsset)), address(0), "failed bind leaves canonical uAsset unmapped");
+    }
+
+    function test_RevertWhen_CreditEntryAfterUnbind_NoCreditForUAsset() external {
+        MockGenesisCredit credit = new MockGenesisCredit("CREDIT", "CREDIT");
+        polend.setCredit(address(uAsset), address(credit));
+        polend.setCredit(address(uAsset), address(0));
+
+        assertEq(polend.creditOf(address(uAsset)), address(0), "unbound mapping");
+        vm.prank(ALICE);
+        vm.expectRevert(IPOLend.NoCreditForUAsset.selector);
+        polend.leveragedGenesisWithCredit(VERSE_ID, 10 ether, ALICE);
+    }
+
+    function test_RevertWhen_SetCredit_BindsUAssetAsCredit() external {
+        vm.expectRevert(IPOLend.InvalidConfig.selector);
+        polend.setCredit(address(uAsset), address(uAsset));
+        assertEq(polend.creditOf(address(uAsset)), address(0), "self-binding rejected");
+    }
+
+    function test_RevertWhen_SetCredit_CodelessCreditAddress() external {
+        vm.expectRevert();
+        polend.setCredit(address(uAsset), address(0xE0A));
+        assertEq(polend.creditOf(address(uAsset)), address(0), "codeless credit rejected");
+    }
+
+    function test_RevertWhen_SetCredit_Plain18DecimalsErc20() external {
+        MintableToken plain = new MintableToken("PLAIN", "PLAIN");
+        vm.expectRevert();
+        polend.setCredit(address(uAsset), address(plain));
+        assertEq(polend.creditOf(address(uAsset)), address(0), "non-credit ERC20 rejected");
+    }
+
+    function test_SetCredit_AcceptsCapAboveMinted() external {
+        MockGenesisCredit credit = new MockGenesisCredit("CREDIT", "CREDIT");
+        credit.setMintCap(address(polend), 100 ether);
+        credit.setMinted(address(polend), 40 ether);
+        assertEq(credit.remainingMintCap(address(polend)), 60 ether, "saturated remaining is cap minus minted");
+
+        polend.setCredit(address(uAsset), address(credit));
+        assertEq(polend.creditOf(address(uAsset)), address(credit), "cap above minted binds");
+    }
+
+    function test_SetCredit_AcceptsCapBelowMintedSaturatingZero() external {
+        MockGenesisCredit credit = new MockGenesisCredit("CREDIT", "CREDIT");
+        credit.setMintCap(address(polend), 20 ether);
+        credit.setMinted(address(polend), 40 ether);
+        assertEq(credit.remainingMintCap(address(polend)), 0, "saturated remaining floors at zero");
+
+        polend.setCredit(address(uAsset), address(credit));
+        assertEq(polend.creditOf(address(uAsset)), address(credit), "cap below minted binds at zero remaining");
+    }
+
+    function test_RevertWhen_SetCredit_RemainingMintCapInconsistent() external {
+        MockGenesisCredit credit = new MockGenesisCredit("CREDIT", "CREDIT");
+        credit.setMintCap(address(polend), 100 ether);
+        credit.setMinted(address(polend), 40 ether);
+        credit.setRemainingMintCapOverride(address(polend), 61 ether);
+
+        vm.expectRevert(IPOLend.InvalidConfig.selector);
+        polend.setCredit(address(uAsset), address(credit));
+        assertEq(polend.creditOf(address(uAsset)), address(0), "inconsistent probe leaves mapping unset");
+    }
+
+    /// @dev The owner-mutable binding can drift to a non-18-decimal token after setCredit; the
+    ///      first credit entry for a cold market must still reject it before caching.
+    function test_RevertWhen_ColdCreditEntry_DecimalsMismatchAfterBind() external {
+        MutableDecimalsGenesisCredit credit = new MutableDecimalsGenesisCredit();
+        polend.setCredit(address(uAsset), address(credit));
+        credit.setDecimals(6);
+
+        vm.prank(ALICE);
+        vm.expectRevert(abi.encodeWithSelector(IPOLend.CreditDecimalsMismatch.selector, uint8(18), uint8(6)));
+        polend.leveragedGenesisWithCredit(VERSE_ID, 1 ether, ALICE);
+        assertEq(polend.getLendMarket(VERSE_ID).creditToken, address(0), "cold direct entry leaves cache unset");
+    }
+
+    function test_RevertWhen_ColdRoutedCreditEntry_DecimalsMismatchAfterBind() external {
+        address creditRouter_ = address(0xC0DE);
+        MutableDecimalsGenesisCredit credit = new MutableDecimalsGenesisCredit();
+        polend.setCredit(address(uAsset), address(credit));
+        polend.setCreditRouter(creditRouter_);
+        credit.setDecimals(6);
+
+        vm.prank(creditRouter_);
+        vm.expectRevert(abi.encodeWithSelector(IPOLend.CreditDecimalsMismatch.selector, uint8(18), uint8(6)));
+        polend.leveragedGenesisWithCreditFor(VERSE_ID, 1 ether, BOB);
+        assertEq(polend.getLendMarket(VERSE_ID).creditToken, address(0), "cold routed entry leaves cache unset");
+    }
+
+    function test_RevertWhen_LeveragedGenesisWithCredit_UAssetDecimalsDriftsToNon18() external {
+        MockGenesisCredit credit = new MockGenesisCredit("CREDIT", "CREDIT");
+        polend.setCredit(address(uAsset), address(credit));
+        vm.mockCall(address(uAsset), abi.encodeWithSignature("decimals()"), abi.encode(uint8(6)));
 
         vm.prank(ALICE);
         vm.expectRevert(abi.encodeWithSelector(IPOLend.CreditDecimalsMismatch.selector, uint8(6), uint8(18)));
-        polend.leveragedGenesisWithCredit(verseId, 10 ether, ALICE);
+        polend.leveragedGenesisWithCredit(VERSE_ID, 1 ether, ALICE);
+        assertEq(polend.getLendMarket(VERSE_ID).creditToken, address(0), "cold direct entry leaves cache unset");
+    }
+
+    function test_RevertWhen_LeveragedGenesisWithCreditFor_UAssetDecimalsDriftsToNon18() external {
+        address creditRouter_ = address(0xC0DE);
+        MockGenesisCredit credit = new MockGenesisCredit("CREDIT", "CREDIT");
+        polend.setCredit(address(uAsset), address(credit));
+        polend.setCreditRouter(creditRouter_);
+        vm.mockCall(address(uAsset), abi.encodeWithSignature("decimals()"), abi.encode(uint8(6)));
+
+        vm.prank(creditRouter_);
+        vm.expectRevert(abi.encodeWithSelector(IPOLend.CreditDecimalsMismatch.selector, uint8(6), uint8(18)));
+        polend.leveragedGenesisWithCreditFor(VERSE_ID, 1 ether, BOB);
+        assertEq(polend.getLendMarket(VERSE_ID).creditToken, address(0), "cold routed entry leaves cache unset");
     }
 
     function test_LeveragedGenesisWithCredit_RespectsDebtCap() external {
@@ -549,11 +609,8 @@ contract POLendTest is Test, POLendStorageHelper {
         localPolend.setMaxSettlementDustReserve(address(uAsset), uint128(MAX_SETTLEMENT_DUST));
         vm.prank(address(launcher));
         localPolend.registerLendMarket(verseId);
-
-        MockGenesisCreditRegistry factory = new MockGenesisCreditRegistry();
-        BurnableMockERC20 credit = new BurnableMockERC20("CREDIT", "CREDIT");
-        factory.setCreditOf(address(uAsset), address(credit));
-        localPolend.setCreditFactory(address(factory));
+        BurnableMockERC20 credit = new MockGenesisCredit("CREDIT", "CREDIT");
+        localPolend.setCredit(address(uAsset), address(credit));
 
         credit.mint(ALICE, 201);
         vm.prank(ALICE);
@@ -588,11 +645,8 @@ contract POLendTest is Test, POLendStorageHelper {
         localPolend.setMaxSettlementDustReserve(address(uAsset), uint128(MAX_SETTLEMENT_DUST));
         vm.prank(address(launcher));
         localPolend.registerLendMarket(verseId);
-
-        MockGenesisCreditRegistry factory = new MockGenesisCreditRegistry();
-        BurnableMockERC20 credit = new BurnableMockERC20("CREDIT", "CREDIT");
-        factory.setCreditOf(address(uAsset), address(credit));
-        localPolend.setCreditFactory(address(factory));
+        BurnableMockERC20 credit = new MockGenesisCredit("CREDIT", "CREDIT");
+        localPolend.setCredit(address(uAsset), address(credit));
 
         credit.mint(ALICE, 1);
         vm.prank(ALICE);
@@ -622,11 +676,8 @@ contract POLendTest is Test, POLendStorageHelper {
         localPolend.setMaxSettlementDustReserve(address(uAsset), uint128(MAX_SETTLEMENT_DUST));
         vm.prank(address(launcher));
         localPolend.registerLendMarket(verseId);
-
-        MockGenesisCreditRegistry factory = new MockGenesisCreditRegistry();
-        BurnableMockERC20 credit = new BurnableMockERC20("CREDIT", "CREDIT");
-        factory.setCreditOf(address(uAsset), address(credit));
-        localPolend.setCreditFactory(address(factory));
+        BurnableMockERC20 credit = new MockGenesisCredit("CREDIT", "CREDIT");
+        localPolend.setCredit(address(uAsset), address(credit));
 
         credit.mint(ALICE, 11);
         vm.prank(ALICE);
@@ -651,7 +702,7 @@ contract POLendTest is Test, POLendStorageHelper {
         polend.leveragedGenesis(VERSE_ID, 10 ether, ALICE);
 
         // Then credit-funded leveraged genesis for the same verse & user.
-        (BurnableMockERC20 credit,) = _setupCreditPath(BOB, 4 ether);
+        BurnableMockERC20 credit = _setupCreditPath(BOB, 4 ether);
         vm.prank(BOB);
         polend.leveragedGenesisWithCredit(VERSE_ID, 4 ether, BOB);
 
@@ -949,7 +1000,7 @@ contract POLendTest is Test, POLendStorageHelper {
         vm.prank(ALICE);
         polend.leveragedGenesis(VERSE_ID, 100 ether, ALICE);
 
-        (BurnableMockERC20 credit,) = _setupCreditPath(BOB, 50 ether);
+        BurnableMockERC20 credit = _setupCreditPath(BOB, 50 ether);
         vm.prank(BOB);
         polend.leveragedGenesisWithCredit(VERSE_ID, 50 ether, BOB);
 
@@ -981,15 +1032,13 @@ contract POLendTest is Test, POLendStorageHelper {
     ///     (which would strand the first entrant's credit once the factory mapping changes).
     function test_LeveragedGenesisWithCredit_SecondEntryUsesCachedCreditTokenAfterFactoryChange() external {
         // First entry locks the cache to creditA.
-        (BurnableMockERC20 creditA,) = _setupCreditPath(ALICE, 10 ether);
+        BurnableMockERC20 creditA = _setupCreditPath(ALICE, 10 ether);
         vm.prank(ALICE);
         polend.leveragedGenesisWithCredit(VERSE_ID, 10 ether, ALICE);
 
         // Swap the factory mapping to a different token for the same uAsset.
-        MockGenesisCreditRegistry factoryB = new MockGenesisCreditRegistry();
-        BurnableMockERC20 creditB = new BurnableMockERC20("CREDIT_B", "CREDIT_B");
-        factoryB.setCreditOf(address(uAsset), address(creditB));
-        polend.setCreditFactory(address(factoryB));
+        BurnableMockERC20 creditB = new MockGenesisCredit("CREDIT_B", "CREDIT_B");
+        polend.setCredit(address(uAsset), address(creditB));
 
         // BOB approves both tokens so the entry succeeds whichever token it pulls; the balance
         // assertions below discriminate, rather than relying on a transferFrom revert.
@@ -1009,14 +1058,11 @@ contract POLendTest is Test, POLendStorageHelper {
 
     /// @notice Finalize burns the credit token cached at entry even if the factory mapping changes.
     function test_Finalize_ReadsCachedCreditTokenAfterFactoryChange() external {
-        (BurnableMockERC20 creditA,) = _setupCreditPath(ALICE, 10 ether);
+        BurnableMockERC20 creditA = _setupCreditPath(ALICE, 10 ether);
         vm.prank(ALICE);
         polend.leveragedGenesisWithCredit(VERSE_ID, 10 ether, ALICE);
-
-        MockGenesisCreditRegistry factoryB = new MockGenesisCreditRegistry();
-        BurnableMockERC20 creditB = new BurnableMockERC20("CREDIT_B", "CREDIT_B");
-        factoryB.setCreditOf(address(uAsset), address(creditB));
-        polend.setCreditFactory(address(factoryB));
+        BurnableMockERC20 creditB = new MockGenesisCredit("CREDIT_B", "CREDIT_B");
+        polend.setCredit(address(uAsset), address(creditB));
         creditB.mint(address(polend), 10 ether);
 
         uint256 polendCreditABefore = creditA.balanceOf(address(polend));
@@ -1038,7 +1084,7 @@ contract POLendTest is Test, POLendStorageHelper {
 
     /// @notice Pure-credit finalize: real slice is zero, so no dust/treasury movement; only burn.
     function test_Finalize_PureCredit_NoReserveTreasury_OnlyBurn() external {
-        (BurnableMockERC20 credit,) = _setupCreditPath(ALICE, 10 ether);
+        BurnableMockERC20 credit = _setupCreditPath(ALICE, 10 ether);
         vm.prank(ALICE);
         polend.leveragedGenesisWithCredit(VERSE_ID, 10 ether, ALICE);
 
@@ -1065,7 +1111,7 @@ contract POLendTest is Test, POLendStorageHelper {
     ///         pre-credit-feature finalize.
     function test_Finalize_PureReal_NoBurn() external {
         // Register a credit factory + token so any errant burn would be observable.
-        (BurnableMockERC20 credit,) = _setupCreditPath(BOB, 0);
+        BurnableMockERC20 credit = _setupCreditPath(BOB, 0);
         uAsset.mint(ALICE, 10 ether);
         vm.prank(ALICE);
         uAsset.approve(address(polend), 10 ether);
@@ -1184,14 +1230,11 @@ contract POLendTest is Test, POLendStorageHelper {
 
     /// @notice Refund pays the credit token cached at entry even if the factory mapping changes.
     function test_ClaimRefund_ReadsCachedCreditTokenAfterFactoryChange() external {
-        (BurnableMockERC20 creditA,) = _setupCreditPath(ALICE, 10 ether);
+        BurnableMockERC20 creditA = _setupCreditPath(ALICE, 10 ether);
         vm.prank(ALICE);
         polend.leveragedGenesisWithCredit(VERSE_ID, 10 ether, ALICE);
-
-        MockGenesisCreditRegistry factoryB = new MockGenesisCreditRegistry();
-        BurnableMockERC20 creditB = new BurnableMockERC20("CREDIT_B", "CREDIT_B");
-        factoryB.setCreditOf(address(uAsset), address(creditB));
-        polend.setCreditFactory(address(factoryB));
+        BurnableMockERC20 creditB = new MockGenesisCredit("CREDIT_B", "CREDIT_B");
+        polend.setCredit(address(uAsset), address(creditB));
         creditB.mint(address(polend), 10 ether);
 
         uint256 polendCreditBBefore = creditB.balanceOf(address(polend));
@@ -1292,13 +1335,11 @@ contract POLendTest is Test, POLendStorageHelper {
         );
     }
 
-    /// @dev Stand up a fresh MockGenesisCreditRegistry + credit token for the given uAsset and
-    ///      wire it into POLendUpgradeable. Returns the credit token so tests can mint/inspect balances.
+    /// @dev Stand up a fresh credit token for the given uAsset and bind it in POLendUpgradeable.
+    ///      Returns the credit token so tests can mint/inspect balances.
     function _wireCreditFactoryForUAsset(address uAsset_) internal returns (BurnableMockERC20 credit) {
-        MockGenesisCreditRegistry factory = new MockGenesisCreditRegistry();
-        credit = new BurnableMockERC20("CREDIT", "CREDIT");
-        factory.setCreditOf(uAsset_, address(credit));
-        polend.setCreditFactory(address(factory));
+        credit = new MockGenesisCredit("CREDIT", "CREDIT");
+        polend.setCredit(uAsset_, address(credit));
     }
 
     function testClaimLeveragedYT_MarksCallerAndTransfersToRecipient() external {
@@ -1706,20 +1747,31 @@ contract POLendTest is Test, POLendStorageHelper {
         assertTrue(treasurySuccess, "set treasury");
         assertEq(polend.treasury(), CAROL, "treasury");
 
-        // setCreditFactory mirrors setProtocolTreasury: owner-only, rejects zero, emits CreditFactoryChanged.
+        // setCredit mirrors setProtocolTreasury: owner-only, rejects zero uAsset, emits CreditTokenChanged.
+        MockERC20 usdc = new MockERC20("USDC", "USDC", 6);
+        BurnableMockERC20 validCredit = new MockGenesisCredit("CREDIT", "CREDIT");
         vm.prank(ALICE);
-        _expectLowLevelRevert(abi.encodeWithSignature("setCreditFactory(address)", CAROL), bytes4(0));
+        _expectLowLevelRevert(abi.encodeWithSignature("setCredit(address,address)", CAROL, CAROL), bytes4(0));
 
         _expectLowLevelRevert(
-            abi.encodeWithSignature("setCreditFactory(address)", address(0)), IPOLend.ZeroInput.selector
+            abi.encodeWithSignature("setCredit(address,address)", address(0), address(validCredit)),
+            IPOLend.ZeroInput.selector
         );
 
-        address oldFactory = polend.creditFactory();
-        vm.expectEmit(true, true, false, true);
-        emit IPOLend.CreditFactoryChanged(oldFactory, CAROL);
-        (bool factorySuccess,) = address(polend).call(abi.encodeWithSignature("setCreditFactory(address)", CAROL));
-        assertTrue(factorySuccess, "set creditFactory");
-        assertEq(polend.creditFactory(), CAROL, "creditFactory");
+        vm.expectEmit(true, true, true, true);
+        emit IPOLend.CreditTokenChanged(address(uAsset), address(0), address(validCredit));
+        (bool creditSuccess,) = address(polend)
+            .call(abi.encodeWithSignature("setCredit(address,address)", address(uAsset), address(validCredit)));
+        assertTrue(creditSuccess, "set credit");
+        assertEq(polend.creditOf(address(uAsset)), address(validCredit), "creditOf");
+        assertEq(polend.creditOf(address(usdc)), address(0), "unmapped uAsset");
+
+        vm.expectEmit(true, true, true, true);
+        emit IPOLend.CreditTokenChanged(address(uAsset), address(validCredit), address(0));
+        (bool unbindSuccess,) =
+            address(polend).call(abi.encodeWithSignature("setCredit(address,address)", address(uAsset), address(0)));
+        assertTrue(unbindSuccess, "unbind credit");
+        assertEq(polend.creditOf(address(uAsset)), address(0), "unbind clears mapping");
 
         vm.prank(ALICE);
         _expectLowLevelRevert(abi.encodeWithSignature("setDefaultInterestRate(uint256)", 2e17), bytes4(0));
@@ -2630,27 +2682,18 @@ contract POLendTest is Test, POLendStorageHelper {
 
     function testInitialize_CreditDebtCapRatioBounds() external {
         POLendUpgradeable zeroPolend = _deployPOLendWithRatio(
-            new POLendUpgradeable(), 1e17, 10e18, address(this), address(launcher), address(splitter), address(this), 0
+            new POLendUpgradeable(), 1e17, 10e18, address(this), address(launcher), address(splitter), 0
         );
         assertEq(zeroPolend.creditDebtCapRatio(), 0, "ratio 0 allowed");
 
         POLendUpgradeable fullPolend = _deployPOLendWithRatio(
-            new POLendUpgradeable(),
-            1e17,
-            10e18,
-            address(this),
-            address(launcher),
-            address(splitter),
-            address(this),
-            10000
+            new POLendUpgradeable(), 1e17, 10e18, address(this), address(launcher), address(splitter), 10000
         );
         assertEq(fullPolend.creditDebtCapRatio(), 10000, "ratio 10000 allowed");
 
         POLendUpgradeable invalidImpl = new POLendUpgradeable();
         vm.expectRevert(IPOLend.InvalidConfig.selector);
-        _deployPOLendWithRatio(
-            invalidImpl, 1e17, 10e18, address(this), address(launcher), address(splitter), address(this), 10001
-        );
+        _deployPOLendWithRatio(invalidImpl, 1e17, 10e18, address(this), address(launcher), address(splitter), 10001);
     }
 
     function testSetCreditDebtCapRatio_OnlyOwnerBoundsAndEvent() external {
@@ -2678,7 +2721,7 @@ contract POLendTest is Test, POLendStorageHelper {
     }
 
     function testSetCreditDebtCapRatio_LoweringIsNonRetroactiveAndFinalizeProceeds() external {
-        (BurnableMockERC20 credit,) = _setupCreditPath(ALICE, 600 ether);
+        BurnableMockERC20 credit = _setupCreditPath(ALICE, 600 ether);
         vm.prank(ALICE);
         polend.leveragedGenesisWithCredit(VERSE_ID, 600 ether, ALICE);
 
@@ -2698,7 +2741,7 @@ contract POLendTest is Test, POLendStorageHelper {
 
     function testSetCreditDebtCapRatio_LoweringAndZeroRatioDoNotBlockClaimRefund() external {
         // Verse 1: ratio lowered below existing credit debt (2_000 ether < 6_000 ether).
-        (BurnableMockERC20 credit,) = _setupCreditPath(ALICE, 600 ether);
+        BurnableMockERC20 credit = _setupCreditPath(ALICE, 600 ether);
         vm.prank(ALICE);
         polend.leveragedGenesisWithCredit(VERSE_ID, 600 ether, ALICE);
 
@@ -2753,7 +2796,6 @@ contract POLendTest is Test, POLendStorageHelper {
             address(this),
             address(launcher),
             address(splitter),
-            address(this),
             ratio
         );
         launcher.setVerseUAsset(verseId, address(uAsset));
@@ -2762,11 +2804,8 @@ contract POLendTest is Test, POLendStorageHelper {
         localPolend.setMaxSettlementDustReserve(address(uAsset), uint128(MAX_SETTLEMENT_DUST));
         vm.prank(address(launcher));
         localPolend.registerLendMarket(verseId);
-
-        MockGenesisCreditRegistry factory = new MockGenesisCreditRegistry();
-        BurnableMockERC20 credit = new BurnableMockERC20("CREDIT", "CREDIT");
-        factory.setCreditOf(address(uAsset), address(credit));
-        localPolend.setCreditFactory(address(factory));
+        BurnableMockERC20 credit = new MockGenesisCredit("CREDIT", "CREDIT");
+        localPolend.setCredit(address(uAsset), address(credit));
 
         uint256 expectedAggregateCap = uint256(type(uint128).max) - normalFunds;
         uint256 expectedCreditCap = Math.mulDiv(expectedAggregateCap, ratio, 10000);
@@ -2788,7 +2827,7 @@ contract POLendTest is Test, POLendStorageHelper {
     function testCreditDebtCap_ZeroOrderDependencyAtZeroNormalFunds() external {
         launcher.setGenesisFunds(VERSE_ID, 0);
         polend.setCreditDebtCapRatio(5000);
-        (BurnableMockERC20 credit,) = _setupCreditPath(ALICE, 501 ether);
+        BurnableMockERC20 credit = _setupCreditPath(ALICE, 501 ether);
 
         // debtCapBase = minTotalFund = 1000 ether, debtCap = 10000 ether, creditDebtCap = 5000 ether.
         vm.prank(ALICE);
@@ -2801,7 +2840,7 @@ contract POLendTest is Test, POLendStorageHelper {
     }
 
     function testCreditDebtCap_ZeroRatioBlocksNewCreditOnly() external {
-        (BurnableMockERC20 credit,) = _setupCreditPath(ALICE, 20 ether);
+        BurnableMockERC20 credit = _setupCreditPath(ALICE, 20 ether);
         vm.prank(ALICE);
         polend.leveragedGenesisWithCredit(VERSE_ID, 10 ether, ALICE);
 
@@ -2846,7 +2885,7 @@ contract POLendTest is Test, POLendStorageHelper {
         // Case 1: aggregate cap violated => InvalidConfig (even with ratio == 0).
         uint256 verseAgg = 401;
         POLendUpgradeable localAgg = _deployPOLendWithRatio(
-            new POLendUpgradeable(), 1e18, 2e18, address(this), address(launcher), address(splitter), address(this), 0
+            new POLendUpgradeable(), 1e18, 2e18, address(this), address(launcher), address(splitter), 0
         );
         launcher.setVerseUAsset(verseAgg, address(uAsset));
         launcher.setGenesisFunds(verseAgg, type(uint128).max);
@@ -2854,11 +2893,8 @@ contract POLendTest is Test, POLendStorageHelper {
         localAgg.setMaxSettlementDustReserve(address(uAsset), uint128(MAX_SETTLEMENT_DUST));
         vm.prank(address(launcher));
         localAgg.registerLendMarket(verseAgg);
-
-        MockGenesisCreditRegistry factory = new MockGenesisCreditRegistry();
-        BurnableMockERC20 credit = new BurnableMockERC20("CREDIT", "CREDIT");
-        factory.setCreditOf(address(uAsset), address(credit));
-        localAgg.setCreditFactory(address(factory));
+        BurnableMockERC20 credit = new MockGenesisCredit("CREDIT", "CREDIT");
+        localAgg.setCredit(address(uAsset), address(credit));
         credit.mint(ALICE, 200);
         vm.prank(ALICE);
         credit.approve(address(localAgg), 200);
@@ -3019,14 +3055,7 @@ contract POLendTest is Test, POLendStorageHelper {
         uint256 verseId = 900;
         MockSplitterForPOLend localSplitter = new MockSplitterForPOLend();
         POLendUpgradeable localPolend = _deployPOLendWithRatio(
-            new POLendUpgradeable(),
-            rate,
-            debtFactor,
-            address(this),
-            address(launcher),
-            address(localSplitter),
-            address(this),
-            ratio
+            new POLendUpgradeable(), rate, debtFactor, address(this), address(launcher), address(localSplitter), ratio
         );
         launcher.setVerseUAsset(verseId, address(uAsset));
         launcher.setGenesisFunds(verseId, normalFunds);
@@ -3034,11 +3063,8 @@ contract POLendTest is Test, POLendStorageHelper {
         localPolend.setMaxSettlementDustReserve(address(uAsset), uint128(MAX_SETTLEMENT_DUST));
         vm.prank(address(launcher));
         localPolend.registerLendMarket(verseId);
-
-        MockGenesisCreditRegistry factory = new MockGenesisCreditRegistry();
-        BurnableMockERC20 credit = new BurnableMockERC20("CREDIT", "CREDIT");
-        factory.setCreditOf(address(uAsset), address(credit));
-        localPolend.setCreditFactory(address(factory));
+        BurnableMockERC20 credit = new MockGenesisCredit("CREDIT", "CREDIT");
+        localPolend.setCredit(address(uAsset), address(credit));
 
         IPOLend.LeveragedDebtInfo memory initInfo = localPolend.getLeveragedDebtInfo(verseId);
         uint256 existingReal = initInfo.remainingAdditionalInterest > 0
@@ -3163,14 +3189,7 @@ contract POLendTest is Test, POLendStorageHelper {
         uint256 verseId = 901;
         MockSplitterForPOLend localSplitter = new MockSplitterForPOLend();
         POLendUpgradeable localPolend = _deployPOLendWithRatio(
-            new POLendUpgradeable(),
-            1e17,
-            20e18,
-            address(this),
-            address(launcher),
-            address(localSplitter),
-            address(this),
-            5000
+            new POLendUpgradeable(), 1e17, 20e18, address(this), address(launcher), address(localSplitter), 5000
         );
         launcher.setVerseUAsset(verseId, address(uAsset));
         launcher.setGenesisFunds(verseId, 0);
@@ -3178,11 +3197,8 @@ contract POLendTest is Test, POLendStorageHelper {
         localPolend.setMaxSettlementDustReserve(address(uAsset), uint128(MAX_SETTLEMENT_DUST));
         vm.prank(address(launcher));
         localPolend.registerLendMarket(verseId);
-
-        MockGenesisCreditRegistry factory = new MockGenesisCreditRegistry();
-        BurnableMockERC20 credit = new BurnableMockERC20("CREDIT", "CREDIT");
-        factory.setCreditOf(address(uAsset), address(credit));
-        localPolend.setCreditFactory(address(factory));
+        BurnableMockERC20 credit = new MockGenesisCredit("CREDIT", "CREDIT");
+        localPolend.setCredit(address(uAsset), address(credit));
 
         uint256 realInterest = 600 ether;
         uAsset.mint(BOB, realInterest);
@@ -3258,14 +3274,7 @@ contract POLendTest is Test, POLendStorageHelper {
         uint256 verseId = 405;
         uint256 normalFunds = uint256(type(uint128).max) - 10;
         POLendUpgradeable localPolend = _deployPOLendWithRatio(
-            new POLendUpgradeable(),
-            1e18,
-            2e18,
-            address(this),
-            address(launcher),
-            address(splitter),
-            address(this),
-            10000
+            new POLendUpgradeable(), 1e18, 2e18, address(this), address(launcher), address(splitter), 10000
         );
         launcher.setVerseUAsset(verseId, address(uAsset));
         launcher.setGenesisFunds(verseId, normalFunds);
@@ -3273,11 +3282,8 @@ contract POLendTest is Test, POLendStorageHelper {
         localPolend.setMaxSettlementDustReserve(address(uAsset), uint128(MAX_SETTLEMENT_DUST));
         vm.prank(address(launcher));
         localPolend.registerLendMarket(verseId);
-
-        MockGenesisCreditRegistry factory = new MockGenesisCreditRegistry();
-        BurnableMockERC20 credit = new BurnableMockERC20("CREDIT", "CREDIT");
-        factory.setCreditOf(address(uAsset), address(credit));
-        localPolend.setCreditFactory(address(factory));
+        BurnableMockERC20 credit = new MockGenesisCredit("CREDIT", "CREDIT");
+        localPolend.setCredit(address(uAsset), address(credit));
 
         // rawDebtCap = 2 * (MAX - 10), aggregateDebtCap = 10; amount exceeds both.
         uint256 amount = 2 * uint256(type(uint128).max);
@@ -3297,7 +3303,7 @@ contract POLendTest is Test, POLendStorageHelper {
     }
 
     function test_FinalizeLeveragedGenesis_RevertsNoCreditForUAssetWhenCachedCreditTokenMissing() external {
-        (BurnableMockERC20 credit,) = _setupCreditPath(ALICE, 10 ether);
+        BurnableMockERC20 credit = _setupCreditPath(ALICE, 10 ether);
         vm.prank(ALICE);
         polend.leveragedGenesisWithCredit(VERSE_ID, 10 ether, ALICE);
         seedMarketCreditTokenForTest(address(polend), VERSE_ID, address(0));
@@ -3309,7 +3315,7 @@ contract POLendTest is Test, POLendStorageHelper {
     }
 
     function test_ClaimRefund_RevertsNoCreditForUAssetWhenCachedCreditTokenMissing() external {
-        (BurnableMockERC20 credit,) = _setupCreditPath(ALICE, 10 ether);
+        BurnableMockERC20 credit = _setupCreditPath(ALICE, 10 ether);
         vm.prank(ALICE);
         polend.leveragedGenesisWithCredit(VERSE_ID, 10 ether, ALICE);
         setRefundStateForTest(address(polend), VERSE_ID);
@@ -3325,7 +3331,7 @@ contract POLendTest is Test, POLendStorageHelper {
     function test_SetCreditDebtCapRatio_RaisingMidGenesisReopensCreditHeadroom() external {
         uint256 verseId = 902;
         POLendUpgradeable localPolend = _deployPOLendWithRatio(
-            new POLendUpgradeable(), 1e17, 10e18, address(this), address(launcher), address(splitter), address(this), 0
+            new POLendUpgradeable(), 1e17, 10e18, address(this), address(launcher), address(splitter), 0
         );
         launcher.setVerseUAsset(verseId, address(uAsset));
         launcher.setGenesisFunds(verseId, 0);
@@ -3333,11 +3339,8 @@ contract POLendTest is Test, POLendStorageHelper {
         localPolend.setMaxSettlementDustReserve(address(uAsset), uint128(MAX_SETTLEMENT_DUST));
         vm.prank(address(launcher));
         localPolend.registerLendMarket(verseId);
-
-        MockGenesisCreditRegistry factory = new MockGenesisCreditRegistry();
-        BurnableMockERC20 credit = new BurnableMockERC20("CREDIT", "CREDIT");
-        factory.setCreditOf(address(uAsset), address(credit));
-        localPolend.setCreditFactory(address(factory));
+        BurnableMockERC20 credit = new MockGenesisCredit("CREDIT", "CREDIT");
+        localPolend.setCredit(address(uAsset), address(credit));
 
         credit.mint(ALICE, 1_001 ether);
         vm.prank(ALICE);
@@ -3388,14 +3391,7 @@ contract POLendTest is Test, POLendStorageHelper {
     function test_SetLeveragedDebtFactor_RaisingMidGenesisExpandsCreditHeadroom() external {
         uint256 verseId = 903;
         POLendUpgradeable localPolend = _deployPOLendWithRatio(
-            new POLendUpgradeable(),
-            1e17,
-            10e18,
-            address(this),
-            address(launcher),
-            address(splitter),
-            address(this),
-            5000
+            new POLendUpgradeable(), 1e17, 10e18, address(this), address(launcher), address(splitter), 5000
         );
         launcher.setVerseUAsset(verseId, address(uAsset));
         launcher.setGenesisFunds(verseId, 0);
@@ -3403,11 +3399,8 @@ contract POLendTest is Test, POLendStorageHelper {
         localPolend.setMaxSettlementDustReserve(address(uAsset), uint128(MAX_SETTLEMENT_DUST));
         vm.prank(address(launcher));
         localPolend.registerLendMarket(verseId);
-
-        MockGenesisCreditRegistry factory = new MockGenesisCreditRegistry();
-        BurnableMockERC20 credit = new BurnableMockERC20("CREDIT", "CREDIT");
-        factory.setCreditOf(address(uAsset), address(credit));
-        localPolend.setCreditFactory(address(factory));
+        BurnableMockERC20 credit = new MockGenesisCredit("CREDIT", "CREDIT");
+        localPolend.setCredit(address(uAsset), address(credit));
 
         credit.mint(ALICE, 1_001 ether);
         vm.prank(ALICE);
@@ -3465,26 +3458,29 @@ contract POLendTest is Test, POLendStorageHelper {
         assertEq(raw, abi.encode(typed), "typed struct encoding matches raw tuple");
     }
 
-    function test_SetCreditFactory_ToEmptyFactoryAfterCache_UsesCacheForWarmEntryFinalizeAndRefund() external {
-        (BurnableMockERC20 credit, MockGenesisCreditRegistry oldFactory) = _setupCreditPath(ALICE, 20 ether);
+    function test_SetCreditUnbindAfterCache_UsesCacheForWarmEntryFinalizeAndRefund() external {
+        BurnableMockERC20 credit = _setupCreditPath(ALICE, 20 ether);
         vm.prank(ALICE);
         polend.leveragedGenesisWithCredit(VERSE_ID, 10 ether, ALICE);
 
-        BurnableMockERC20 credit2 = new BurnableMockERC20("CREDIT2", "CREDIT2");
-        oldFactory.setCreditOf(address(otherUAsset), address(credit2));
+        BurnableMockERC20 credit2 = new MockGenesisCredit("CREDIT2", "CREDIT2");
+        polend.setCredit(address(otherUAsset), address(credit2));
         credit2.mint(BOB, 5 ether);
         vm.prank(BOB);
         credit2.approve(address(polend), 5 ether);
         vm.prank(BOB);
         polend.leveragedGenesisWithCredit(OTHER_VERSE_ID, 5 ether, BOB);
 
-        MockGenesisCreditRegistry emptyFactory = new MockGenesisCreditRegistry();
-        polend.setCreditFactory(address(emptyFactory));
+        polend.setCredit(address(uAsset), address(0));
+        polend.setCredit(address(otherUAsset), address(0));
+        assertEq(polend.creditOf(address(uAsset)), address(0), "uAsset mapping unbound");
+        assertEq(polend.getLendMarket(VERSE_ID).creditToken, address(credit), "uAsset market cache retained");
+        assertEq(polend.getLendMarket(OTHER_VERSE_ID).creditToken, address(credit2), "other market cache retained");
 
-        // Warm entry uses the cached credit token and never consults the now-empty factory.
+        // Warm entry uses the cached credit token and never consults the now-unbound mapping.
         vm.prank(ALICE);
         polend.leveragedGenesisWithCredit(VERSE_ID, 10 ether, ALICE);
-        assertEq(polend.getTotalCreditInterest(VERSE_ID), 20 ether, "warm entry bypasses empty factory");
+        assertEq(polend.getTotalCreditInterest(VERSE_ID), 20 ether, "warm entry bypasses unbound mapping");
         assertEq(credit.balanceOf(address(polend)), 20 ether, "cached credit escrowed");
 
         vm.prank(address(launcher));
@@ -3508,5 +3504,26 @@ contract POLendTest is Test, POLendStorageHelper {
             assertGe(revertData.length, 4, "revert selector length");
             assertEq(bytes4(revertData), selector, "revert selector");
         }
+    }
+}
+
+/// @notice Minimal credit-token stand-in whose decimals can change after the binding probe passes.
+contract MutableDecimalsGenesisCredit {
+    uint8 internal currentDecimals = 18;
+    mapping(address minter => uint256 cap) public mintCap;
+    mapping(address minter => uint256 amount) public minted;
+
+    function setDecimals(uint8 newDecimals) external {
+        currentDecimals = newDecimals;
+    }
+
+    function decimals() external view returns (uint8) {
+        return currentDecimals;
+    }
+
+    function remainingMintCap(address minter) external view returns (uint256) {
+        uint256 cap = mintCap[minter];
+        uint256 used = minted[minter];
+        return cap > used ? cap - used : 0;
     }
 }

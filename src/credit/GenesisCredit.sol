@@ -45,7 +45,8 @@ contract GenesisCredit is OFT, ERC20Pausable, IGenesisCredit {
     mapping(address minter => MinterData data) private _minters;
 
     /// @notice Registered credit sinks: addresses allowed on either side of a credit transfer.
-    /// @dev Minting is impossible until at least one sink is registered.
+    /// @dev Minting, burning, and self-recipient OFT bridging remain available while no sink is
+    ///      registered; direct transfers between non-sink holders remain blocked.
     mapping(address sink => bool enabled) public override isCreditSink;
 
     /// @notice Number of currently registered credit sinks.
@@ -212,21 +213,18 @@ contract GenesisCredit is OFT, ERC20Pausable, IGenesisCredit {
     ///      `_mint` (`mint` / OFT receive), and `_burn` (self-burn / OFT send) all funnel through
     ///      `_update`. The pause check runs once, here, before the sink gate; the body then calls
     ///      `ERC20._update` directly so the identical pause check inside `ERC20Pausable._update`
-    ///      is not executed a second time. The sink gate also runs here: non-zero mints require at
-    ///      least one registered sink and every non-zero non-mint/non-burn move requires a sink
-    ///      on either side, so credit cannot move directly between users. Zero-value moves
-    ///      (including zero-value mints) transfer nothing and pass both branches freely; pause
-    ///      still runs first.
+    ///      is not executed a second time. Minting (including airdrop claims and inbound OFT
+    ///      deliveries) and burning work even while `creditSinkCount == 0`, allowing standalone
+    ///      airdrop operation before any product integrates. Every non-zero non-mint/non-burn
+    ///      move still requires a sink on either side, so credit cannot move directly between
+    ///      users. Zero-value moves (including zero-value mints) transfer nothing and pass the
+    ///      sink gate freely; pause still runs first.
     function _update(address from, address to, uint256 value) internal override(ERC20Pausable, ERC20) {
         // Pause outranks every other revert so a paused token always reports `EnforcedPause`.
         if (paused()) revert Pausable.EnforcedPause();
-        if (from == address(0)) {
-            // Fresh issuance (mint and OFT receive) requires a registered sink, except that a
-            // zero-value mint transfers nothing and passes without one.
-            require(value == 0 || creditSinkCount != 0, CreditSinksNotConfigured());
-        } else if (to != address(0) && value != 0) {
-            // Burns (`to == address(0)`) and zero-value moves pass freely; every other move needs
-            // a sink on either side.
+        if (from != address(0) && to != address(0) && value != 0) {
+            // Burns (`to == address(0)`) and mints (`from == address(0)`) do not require a sink;
+            // every other non-zero move needs a sink on either side.
             require(isCreditSink[from] || isCreditSink[to], NonSinkTransfer(from, to));
         }
         // Pause already checked above; bypass ERC20Pausable's duplicate check.

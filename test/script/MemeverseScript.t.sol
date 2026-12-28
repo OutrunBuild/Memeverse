@@ -5,6 +5,7 @@ import {Test} from "forge-std/Test.sol";
 import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
 import {ERC1967Proxy} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol";
 import {IOAppCore} from "@layerzerolabs/oapp-evm/contracts/oapp/interfaces/IOAppCore.sol";
+import {IERC20Metadata} from "@openzeppelin/contracts/token/ERC20/extensions/IERC20Metadata.sol";
 
 import {MemeverseScript} from "../../script/MemeverseScript.s.sol";
 import {IOutrunDeployer} from "../../script/deployment/interfaces/IOutrunDeployer.sol";
@@ -23,8 +24,9 @@ import {LzEndpointRegistry} from "../../src/common/omnichain/LzEndpointRegistry.
 import {ILzEndpointRegistry} from "../../src/common/omnichain/interfaces/ILzEndpointRegistry.sol";
 import {MemeverseUniswapHookLens} from "../../src/swap/MemeverseUniswapHookLens.sol";
 import {POLendUpgradeable} from "../../src/polend/POLendUpgradeable.sol";
-import {GenesisCreditRegistry} from "../../src/credit/GenesisCreditRegistry.sol";
 import {IGenesisCredit} from "../../src/credit/interfaces/IGenesisCredit.sol";
+import {IGenesisCreditDistributor} from "../../src/credit/interfaces/IGenesisCreditDistributor.sol";
+import {GenesisCredit} from "../../src/credit/GenesisCredit.sol";
 import {MockGenesisCreditEndpoint} from "../mocks/credit/MockGenesisCreditEndpoint.sol";
 import {GenesisCreditDistributor} from "../../src/credit/GenesisCreditDistributor.sol";
 import {LauncherReadinessMockBase} from "../mocks/verse/LauncherReadinessMockBase.sol";
@@ -155,9 +157,10 @@ contract MockScriptYieldDispatcher {
 }
 
 contract MockScriptPOLend {
+    address public owner;
     address public launcher;
     address public splitter;
-    address public creditFactory;
+    mapping(address uAsset => address credit) internal credits;
     mapping(address => DustState) internal dustStates;
 
     struct DustState {
@@ -170,12 +173,20 @@ contract MockScriptPOLend {
         splitter = splitter_;
     }
 
+    function setOwner(address owner_) external {
+        owner = owner_;
+    }
+
     function setSplitter(address splitter_) external {
         splitter = splitter_;
     }
 
-    function setCreditFactory(address creditFactory_) external {
-        creditFactory = creditFactory_;
+    function setCredit(address uAsset, address credit) external {
+        credits[uAsset] = credit;
+    }
+
+    function creditOf(address uAsset) external view returns (address) {
+        return credits[uAsset];
     }
 
     function setSettlementDustState(address uAsset, uint128 reserve, uint128 maxReserve) external {
@@ -267,6 +278,92 @@ contract MockScriptInteroperation {
 }
 
 contract MemeverseScriptHarness is MemeverseScript {
+    bool internal season1TestConfig;
+    bytes32 internal season1TestMerkleRoot;
+    address internal season1TestEvmSigner;
+    address internal season1TestVoucherSigner;
+    uint64 internal season1TestStartTime;
+    uint64 internal season1TestEndTime;
+    uint256 internal season1TestMintCap;
+    uint256 internal season1TestCampaignCap;
+    uint256 internal season1TestPoolCap;
+    uint256 internal season1TestMaxClaim;
+    address internal season1TestPeerCredit;
+    string internal season1TestCreditName = "Outrun Credit UUSD";
+
+    function setSeason1PeerCreditForTest(address peerCredit_) external {
+        season1TestPeerCredit = peerCredit_;
+    }
+
+    function setSeason1ClaimConfigForTest(
+        bytes32 merkleRoot_,
+        address evmSigner_,
+        address voucherSigner_,
+        uint64 startTime_,
+        uint64 endTime_,
+        uint256 mintCap_,
+        uint256 campaignCap_,
+        uint256 poolCap_,
+        uint256 maxClaim_
+    ) external {
+        season1TestConfig = true;
+        season1TestMerkleRoot = merkleRoot_;
+        season1TestEvmSigner = evmSigner_;
+        season1TestVoucherSigner = voucherSigner_;
+        season1TestStartTime = startTime_;
+        season1TestEndTime = endTime_;
+        season1TestMintCap = mintCap_;
+        season1TestCampaignCap = campaignCap_;
+        season1TestPoolCap = poolCap_;
+        season1TestMaxClaim = maxClaim_;
+        season1TestPeerCredit = address(0);
+        season1TestCreditName = "Outrun Credit UUSD";
+    }
+
+    function _season1MerkleRoot() internal view override returns (bytes32) {
+        return season1TestConfig ? season1TestMerkleRoot : super._season1MerkleRoot();
+    }
+
+    function _season1EvmSigner() internal view override returns (address) {
+        return season1TestConfig ? season1TestEvmSigner : super._season1EvmSigner();
+    }
+
+    function _season1VoucherSigner() internal view override returns (address) {
+        return season1TestConfig ? season1TestVoucherSigner : super._season1VoucherSigner();
+    }
+
+    function _season1StartTime() internal view override returns (uint64) {
+        return season1TestConfig ? season1TestStartTime : super._season1StartTime();
+    }
+
+    function _season1EndTime() internal view override returns (uint64) {
+        return season1TestConfig ? season1TestEndTime : super._season1EndTime();
+    }
+
+    function _season1MintCap() internal view override returns (uint256) {
+        return season1TestConfig ? season1TestMintCap : super._season1MintCap();
+    }
+
+    function _season1PeerCredit() internal view override returns (address) {
+        return season1TestPeerCredit;
+    }
+
+    function _season1CreditName() internal view override returns (string memory) {
+        return season1TestCreditName;
+    }
+
+    function _season1CampaignCap() internal view override returns (uint256) {
+        return season1TestConfig ? season1TestCampaignCap : super._season1CampaignCap();
+    }
+
+    function _season1PoolCap() internal view override returns (uint256) {
+        return season1TestConfig ? season1TestPoolCap : super._season1PoolCap();
+    }
+
+    function _season1MaxClaim() internal view override returns (uint256) {
+        return season1TestConfig ? season1TestMaxClaim : super._season1MaxClaim();
+    }
+
     function setDeploymentAddresses(
         address owner_,
         address ueth,
@@ -307,8 +404,21 @@ contract MemeverseScriptHarness is MemeverseScript {
         OUTRUN_DEPLOYER = deployer;
     }
 
+    function setSwapReadinessEnvForTest(address router, address hook) external {
+        MEMEVERSE_SWAP_ROUTER = router;
+        MEMEVERSE_UNISWAP_HOOK = hook;
+    }
+
     function setExpectedRegistrationDayForTest(uint256 day) external {
         expectedRegistrationDay = day;
+    }
+
+    /// @dev Readiness config is injected through storage setters so parallel tests never race on
+    ///      process-wide environment variables.
+    function _loadReadinessEnv() internal view override {}
+
+    function _canonicalRegistrationCenter() internal view override returns (address) {
+        return MEMEVERSE_REGISTRATION_CENTER;
     }
 
     /// @dev Reaches onboardUAsset's DAY/swap-readiness checks without `_loadReadinessEnv`, so
@@ -400,28 +510,24 @@ contract MemeverseScriptHarness is MemeverseScript {
         owner = owner_;
     }
 
-    function creditFactoryForTest() external view returns (address) {
-        return CREDIT_FACTORY;
-    }
-
-    function setCreditFactoryForTest(address creditFactory_) external {
-        CREDIT_FACTORY = creditFactory_;
-    }
-
-    function deployGenesisCreditRegistryForTest(uint256 nonce) external {
-        _deployGenesisCreditRegistry(nonce);
-    }
-
     function deployGenesisCreditDistributorForTest(uint256 nonce) external {
         _deployGenesisCreditDistributor(nonce);
     }
 
-    function getDeployedGenesisCreditRegistryForTest(uint256 nonce) external view {
-        _getDeployedGenesisCreditRegistry(nonce);
+    function deploySeason1ClaimForTest(uint256 nonce) external {
+        _deployStandaloneSeason1Airdrop(nonce);
+    }
+
+    function claimDeploymentNonceForTest() external view returns (uint256) {
+        return _claimDeploymentNonce();
     }
 
     function getDeployedGenesisCreditDistributorForTest(uint256 nonce) external view {
         _getDeployedGenesisCreditDistributor(nonce);
+    }
+
+    function wireCreditToPolendForTest(address polend_, address uAsset_, address credit_) external {
+        _wireCreditToPolend(polend_, uAsset_, credit_);
     }
 
     function deployOmnichainMemecoinStakerForTest(uint256 nonce) external {
@@ -566,6 +672,7 @@ contract MemeverseScriptTest is Test {
         yieldDispatcher = new MockScriptYieldDispatcher(address(launcher));
         splitter = new MockScriptPOLSplitter(address(launcher), address(0));
         polend = new MockScriptPOLend(address(launcher), address(splitter));
+        polend.setOwner(address(script));
         splitter.setPolend(address(polend));
 
         launcher.setOwner(address(script));
@@ -894,10 +1001,8 @@ contract MemeverseScriptTest is Test {
         polend.setSettlementDustState(UETH, 0, 1);
         polend.setSettlementDustState(UUSD, 0, 1);
         MockGenesisCreditEndpoint creditEndpoint = new MockGenesisCreditEndpoint();
-        GenesisCreditRegistry creditFactory = new GenesisCreditRegistry(address(creditEndpoint), address(this));
-        vm.mockCall(UETH, abi.encodeWithSignature("decimals()"), abi.encode(uint8(18)));
-        creditFactory.deployCredit(UETH, "Credit", "CRD", address(this));
-        polend.setCreditFactory(address(creditFactory));
+        GenesisCredit credit = new GenesisCredit("Credit", "CRD", address(creditEndpoint), address(this));
+        polend.setCredit(UETH, address(credit));
 
         vm.expectRevert("CREDIT_SINK_NOT_READY");
         script.openSupportedUAssetsAfterReadinessForTest(address(center), readyRouter, readyHook);
@@ -1013,9 +1118,8 @@ contract MemeverseScriptTest is Test {
     }
 
     // Step 3 sink registration, driven to completion through the production onboardUAsset:
-    // a real GenesisCreditRegistry (owner == script owner) deploys the credit with
-    // creditDelegate == owner, so the script registers POLend as sink before the whitelist
-    // opens. A second run exercises the already-deployed + already-registered idempotent path.
+    // a pre-bound real GenesisCredit (owner == script owner) has POLend registered as sink before
+    // the whitelist opens. A second run exercises the already-registered idempotent path.
     function testOnboardUAssetWithCreditRegistersPOLendSinkAndWhitelists() external {
         script.setBroadcastSender(address(script));
         address newAsset = address(0x1005);
@@ -1023,12 +1127,10 @@ contract MemeverseScriptTest is Test {
         center.setLzEndpointRegistry(LZ_ENDPOINT_REGISTRY);
         (address readyRouter, address readyHook) = _configureReadySwap();
         MockGenesisCreditEndpoint creditEndpoint = new MockGenesisCreditEndpoint();
-        GenesisCreditRegistry creditFactory = new GenesisCreditRegistry(address(creditEndpoint), address(script));
-        vm.mockCall(newAsset, abi.encodeWithSignature("decimals()"), abi.encode(uint8(18)));
+        address credit = address(new GenesisCredit("Credit", "CRD", address(creditEndpoint), address(script)));
+        polend.setCredit(newAsset, credit);
 
         _setOnboardEnv(address(center), readyRouter, readyHook, LZ_ENDPOINT_REGISTRY);
-        vm.setEnv("CREDIT_FACTORY_PROXY", vm.toString(address(creditFactory)));
-        vm.mockCall(address(polend), abi.encodeWithSignature("creditFactory()"), abi.encode(address(creditFactory)));
 
         script.onboardUAsset(
             address(center),
@@ -1042,7 +1144,6 @@ contract MemeverseScriptTest is Test {
             address(script)
         );
 
-        address credit = creditFactory.creditOf(newAsset);
         assertTrue(credit != address(0));
         assertTrue(IGenesisCredit(credit).isCreditSink(address(polend)));
         assertTrue(center.supportedUAssets(newAsset));
@@ -1074,15 +1175,11 @@ contract MemeverseScriptTest is Test {
         center.setLzEndpointRegistry(LZ_ENDPOINT_REGISTRY);
         (address readyRouter, address readyHook) = _configureReadySwap();
         MockGenesisCreditEndpoint creditEndpoint = new MockGenesisCreditEndpoint();
-        GenesisCreditRegistry creditFactory = new GenesisCreditRegistry(address(creditEndpoint), address(script));
-        vm.mockCall(newAsset, abi.encodeWithSignature("decimals()"), abi.encode(uint8(18)));
-        vm.prank(address(script));
-        address credit = creditFactory.deployCredit(newAsset, "Credit", "CRD", otherDelegate);
+        address credit = address(new GenesisCredit("Credit", "CRD", address(creditEndpoint), otherDelegate));
+        polend.setCredit(newAsset, credit);
         assertFalse(IGenesisCredit(credit).isCreditSink(address(polend)));
 
         _setOnboardEnv(address(center), readyRouter, readyHook, LZ_ENDPOINT_REGISTRY);
-        vm.setEnv("CREDIT_FACTORY_PROXY", vm.toString(address(creditFactory)));
-        vm.mockCall(address(polend), abi.encodeWithSignature("creditFactory()"), abi.encode(address(creditFactory)));
 
         vm.expectRevert("CREDIT_SINK_OWNER_NOT_READY");
         script.onboardUAsset(
@@ -1143,17 +1240,13 @@ contract MemeverseScriptTest is Test {
         center.setLzEndpointRegistry(LZ_ENDPOINT_REGISTRY);
         (address readyRouter, address readyHook) = _configureReadySwap();
         MockGenesisCreditEndpoint creditEndpoint = new MockGenesisCreditEndpoint();
-        GenesisCreditRegistry creditFactory = new GenesisCreditRegistry(address(creditEndpoint), address(script));
-        vm.mockCall(newAsset, abi.encodeWithSignature("decimals()"), abi.encode(uint8(18)));
-        vm.prank(address(script));
-        address credit = creditFactory.deployCredit(newAsset, "Credit", "CRD", otherDelegate);
+        address credit = address(new GenesisCredit("Credit", "CRD", address(creditEndpoint), otherDelegate));
+        polend.setCredit(newAsset, credit);
         vm.prank(otherDelegate);
         IGenesisCredit(credit).setCreditSink(address(polend), true);
         assertTrue(IGenesisCredit(credit).isCreditSink(address(polend)));
 
         _setOnboardEnv(address(center), readyRouter, readyHook, LZ_ENDPOINT_REGISTRY);
-        vm.setEnv("CREDIT_FACTORY_PROXY", vm.toString(address(creditFactory)));
-        vm.mockCall(address(polend), abi.encodeWithSignature("creditFactory()"), abi.encode(address(creditFactory)));
 
         script.onboardUAsset(
             address(center),
@@ -1202,23 +1295,18 @@ contract MemeverseScriptTest is Test {
         assertEq(fundBasedAmount, 0);
     }
 
-    // Step 3 factory binding: POLend.creditFactory() must equal the resolved creditFactory
-    // before any credit deploy, so a stale same-owner factory cannot orphan a credit token
-    // the real POLend would reject with NoCreditForUAsset.
-    function testOnboardUAssetWithCreditRevertsWhenPolendCreditFactoryDiffers() external {
+    // Step 3 credit readiness: onboarding withCredit requires POLend to already map a credit
+    // token for the uAsset; an unbound uAsset reverts before the whitelist opens.
+    function testOnboardUAssetWithCreditRevertsWhenCreditNotBound() external {
         script.setBroadcastSender(address(script));
         address newAsset = address(0x1010);
         MockScriptRegistrationCenter center = new MockScriptRegistrationCenter();
         center.setLzEndpointRegistry(LZ_ENDPOINT_REGISTRY);
         (address readyRouter, address readyHook) = _configureReadySwap();
-        MockGenesisCreditEndpoint creditEndpoint = new MockGenesisCreditEndpoint();
-        GenesisCreditRegistry creditFactory = new GenesisCreditRegistry(address(creditEndpoint), address(script));
-        vm.mockCall(address(polend), abi.encodeWithSignature("creditFactory()"), abi.encode(address(0xFAC7)));
 
         _setOnboardEnv(address(center), readyRouter, readyHook, LZ_ENDPOINT_REGISTRY);
-        vm.setEnv("CREDIT_FACTORY_PROXY", vm.toString(address(creditFactory)));
 
-        vm.expectRevert("POLEND_CREDIT_FACTORY_NOT_READY");
+        vm.expectRevert("CREDIT_NOT_READY");
         script.onboardUAsset(
             address(center),
             newAsset,
@@ -1232,7 +1320,7 @@ contract MemeverseScriptTest is Test {
         );
 
         assertFalse(center.supportedUAssets(newAsset));
-        assertEq(creditFactory.creditOf(newAsset), address(0));
+        assertEq(polend.creditOf(newAsset), address(0));
     }
 
     // Readiness gate: a codeless staker fails the localEndpoint() readback with
@@ -1509,33 +1597,13 @@ contract MemeverseScriptTest is Test {
         polend.setSettlementDustState(uAsset, 0, 1);
         launcher.setFundMetaData(uAsset, MIN_GREEN_MIN_TOTAL_FUND, MIN_GREEN_FUND_BASED_AMOUNT);
         MockGenesisCreditEndpoint creditEndpoint = new MockGenesisCreditEndpoint();
-        GenesisCreditRegistry creditFactory = new GenesisCreditRegistry(address(creditEndpoint), address(this));
-        vm.mockCall(uAsset, abi.encodeWithSignature("decimals()"), abi.encode(uint8(18)));
-        creditFactory.deployCredit(uAsset, "Credit", "CRD", address(this));
-        polend.setCreditFactory(address(creditFactory));
-        script.setCreditFactoryForTest(address(creditFactory));
+        GenesisCredit credit = new GenesisCredit("Credit", "CRD", address(creditEndpoint), address(this));
+        polend.setCredit(uAsset, address(credit));
 
         address[] memory uAssets = new address[](1);
         uAssets[0] = uAsset;
 
         vm.expectRevert("CREDIT_SINK_NOT_READY");
-        script.checkPerChainRegistrationReadinessForTest(uAssets);
-    }
-
-    // Per-chain readiness gate: the credit factory is resolved from POLendUpgradeable's own
-    // pointer, and a configured env pin that disagrees with it must block — otherwise the sink
-    // probes would inspect a different registry and report green for the wrong credit.
-    function testCheckPerChainRegistrationReadinessRevertsWhenFactoryPinDiffersFromPolend() external {
-        polend.setSettlementDustState(UETH, 0, 1);
-        polend.setSettlementDustState(UUSD, 0, 1);
-        MockGenesisCreditEndpoint creditEndpoint = new MockGenesisCreditEndpoint();
-        GenesisCreditRegistry creditFactory = new GenesisCreditRegistry(address(creditEndpoint), address(this));
-        polend.setCreditFactory(address(creditFactory));
-        script.setCreditFactoryForTest(address(0xBAD));
-
-        address[] memory uAssets = new address[](0);
-
-        vm.expectRevert("POLEND_CREDIT_FACTORY_NOT_READY");
         script.checkPerChainRegistrationReadinessForTest(uAssets);
     }
 
@@ -2189,7 +2257,7 @@ contract MemeverseScriptTest is Test {
     }
 
     // Regression: a zero local endpoint must fail loudly at deploy time instead of baking
-    // localEndpoint=0 into a permanently unusable dispatcher (same guard as _deployGenesisCreditRegistry).
+    // localEndpoint=0 into a permanently unusable dispatcher.
     function testDeployYieldDispatcherRevertsOnZeroLocalEndpoint() external {
         MockScriptOutrunDeployer deployer = new MockScriptOutrunDeployer();
         script.setOutrunDeployerForTest(address(deployer));
@@ -2563,23 +2631,6 @@ contract MemeverseScriptTest is Test {
         script.requireDeploymentReady(address(0), address(0));
     }
 
-    function testDeployGenesisCreditRegistryDeploysAtPredictedAddress() external {
-        OutrunDeployer realDeployer = new OutrunDeployer(address(script));
-        script.setOutrunDeployerForTest(address(realDeployer));
-        // setUp wired the current-chain endpoint = LOCAL_ENDPOINT and owner = address(script).
-
-        bytes32 salt = keccak256(abi.encodePacked("GenesisCreditFactory", uint256(7)));
-        address predicted = IOutrunDeployer(address(realDeployer)).getDeployed(address(script), salt);
-
-        script.deployGenesisCreditRegistryForTest(7);
-
-        assertGt(predicted.code.length, 0, "registry not deployed at predicted address");
-        assertEq(script.creditFactoryForTest(), predicted, "CREDIT_FACTORY must record deployed registry");
-        GenesisCreditRegistry registry = GenesisCreditRegistry(predicted);
-        assertEq(registry.lzEndpoint(), LOCAL_ENDPOINT);
-        assertEq(registry.owner(), address(script));
-    }
-
     function testDeployGenesisCreditDistributorDeploysAtPredictedAddress() external {
         OutrunDeployer realDeployer = new OutrunDeployer(address(script));
         script.setOutrunDeployerForTest(address(realDeployer));
@@ -2593,38 +2644,6 @@ contract MemeverseScriptTest is Test {
         GenesisCreditDistributor distributor = GenesisCreditDistributor(predicted);
         assertEq(distributor.owner(), address(script));
         assertFalse(distributor.paused());
-    }
-
-    function testDeployGenesisCreditRegistryRevertsOnZeroLocalEndpoint() external {
-        MockScriptOutrunDeployer deployer = new MockScriptOutrunDeployer();
-        script.setOutrunDeployerForTest(address(deployer));
-        script.setEndpointForTest(uint32(block.chainid), address(0));
-
-        vm.expectRevert("ZERO_LOCAL_ENDPOINT");
-        script.deployGenesisCreditRegistryForTest(7);
-
-        // The guard must fire before any OutrunDeployer call.
-        assertEq(deployer.lastSalt(), bytes32(0));
-        assertEq(deployer.lastCreationCode(), bytes(""));
-    }
-
-    function testDeployGenesisCreditRegistryRevertsOnZeroOutrunDeployer() external {
-        script.setOutrunDeployerForTest(address(0));
-
-        vm.expectRevert("ZERO_OUTRUN_DEPLOYER");
-        script.deployGenesisCreditRegistryForTest(7);
-    }
-
-    function testDeployGenesisCreditRegistryRevertsOnZeroOwner() external {
-        MockScriptOutrunDeployer deployer = new MockScriptOutrunDeployer();
-        script.setOutrunDeployerForTest(address(deployer));
-        script.setOwnerForTest(address(0));
-
-        vm.expectRevert("ZERO_OWNER");
-        script.deployGenesisCreditRegistryForTest(7);
-
-        assertEq(deployer.lastSalt(), bytes32(0));
-        assertEq(deployer.lastCreationCode(), bytes(""));
     }
 
     function testDeployGenesisCreditDistributorRevertsOnZeroOutrunDeployer() external {
@@ -2649,12 +2668,6 @@ contract MemeverseScriptTest is Test {
     function testPredictGenesisCreditWiringUsesCanonicalSalts() external {
         MockScriptOutrunDeployer deployer = new MockScriptOutrunDeployer();
         script.setOutrunDeployerForTest(address(deployer));
-
-        bytes32 registrySalt = keccak256(abi.encodePacked("GenesisCreditFactory", uint256(7)));
-        vm.expectCall(
-            address(deployer), abi.encodeCall(IOutrunDeployer.getDeployed, (address(script), registrySalt)), 1
-        );
-        script.getDeployedGenesisCreditRegistryForTest(7);
 
         bytes32 distributorSalt = keccak256(abi.encodePacked("GenesisCreditDistributor", uint256(7)));
         vm.expectCall(
@@ -2709,6 +2722,7 @@ contract MemeverseScriptTest is Test {
 
     function testLoadScriptEnv_ReadsRequiredCreditDebtCapRatio() external {
         _setOnboardEnv(address(script), address(0), address(0), LZ_ENDPOINT_REGISTRY);
+        vm.setEnv("MEMEVERSE_REGISTRATION_CENTER", vm.toString(address(script)));
         vm.setEnv("OUTRUN_DEPLOYER", vm.toString(address(0xD0E5)));
         vm.setEnv("POLEND_INTEREST_RATE", "100000000000000000");
         vm.setEnv("POLEND_LEVERAGED_DEBT_FACTOR", "10000000000000000000");
@@ -2728,27 +2742,24 @@ contract MemeverseScriptTest is Test {
     }
 
     function _setOnboardEnv(address center, address router, address hook, address endpointRegistry) private {
-        vm.setEnv("OWNER", vm.toString(address(script)));
-        vm.setEnv("UUSD", vm.toString(UUSD));
-        vm.setEnv("UETH", vm.toString(UETH));
-        vm.setEnv("MEMEVERSE_LAUNCHER", vm.toString(address(launcher)));
-        vm.setEnv("MEMEVERSE_REGISTRAR", vm.toString(address(registrar)));
-        vm.setEnv("MEMEVERSE_PROXY_DEPLOYER", vm.toString(address(proxyDeployer)));
-        vm.setEnv("MEMEVERSE_YIELD_DISPATCHER", vm.toString(address(yieldDispatcher)));
-        vm.setEnv("LZ_ENDPOINT_REGISTRY", vm.toString(endpointRegistry));
-        vm.setEnv("OMNICHAIN_MEMECOIN_STAKER", vm.toString(STAKER));
-        vm.setEnv("MEMECOIN_IMPLEMENTATION", vm.toString(MEMECOIN_IMPL));
-        vm.setEnv("POL_IMPLEMENTATION", vm.toString(POL_IMPL));
-        vm.setEnv("MEMECOIN_VAULT_IMPLEMENTATION", vm.toString(VAULT_IMPL));
-        vm.setEnv("MEMECOIN_GOVERNOR_IMPLEMENTATION", vm.toString(GOVERNOR_IMPL));
-        vm.setEnv("CYCLE_INCENTIVIZER_IMPLEMENTATION", vm.toString(INCENTIVIZER_IMPL));
-        vm.setEnv("MEMEVERSE_OMNICHAIN_INTEROPERATION", vm.toString(address(interoperation)));
-        vm.setEnv("POLEND", vm.toString(address(polend)));
-        vm.setEnv("POLSPLITTER", vm.toString(address(splitter)));
-        vm.setEnv("MEMEVERSE_SWAP_ROUTER", vm.toString(router));
-        vm.setEnv("MEMEVERSE_UNISWAP_HOOK", vm.toString(hook));
-        vm.setEnv("MEMEVERSE_REGISTRATION_CENTER", vm.toString(center));
-        vm.setEnv("EXPECTED_DAY", "86400");
+        script.setDeploymentAddresses(
+            address(script),
+            UETH,
+            UUSD,
+            address(launcher),
+            address(registrar),
+            address(proxyDeployer),
+            address(yieldDispatcher),
+            address(polend),
+            address(splitter)
+        );
+        script.setLzEndpointRegistryForTest(endpointRegistry);
+        script.setOmnichainMemecoinStakerForTest(STAKER);
+        script.setImplementationPinsForTest(MEMECOIN_IMPL, POL_IMPL, VAULT_IMPL, GOVERNOR_IMPL, INCENTIVIZER_IMPL);
+        script.setMemeverseOmnichainInteroperationForTest(address(interoperation));
+        script.setMemeverseRegistrationCenterForTest(center);
+        script.setSwapReadinessEnvForTest(router, hook);
+        script.setExpectedRegistrationDayForTest(86400);
     }
 
     function _configureReadySwap() internal returns (address readyRouter, address readyHook) {
@@ -2778,5 +2789,369 @@ contract MemeverseScriptTest is Test {
         vm.mockCall(READY_SWAP_FACET, abi.encodeWithSignature("poolManager()"), abi.encode(MOCK_POOL_MANAGER));
         vm.mockCall(READY_DYNAMIC_FEE_FACET, abi.encodeWithSignature("poolManager()"), abi.encode(MOCK_POOL_MANAGER));
         vm.mockCall(READY_SETTLEMENT_FACET, abi.encodeWithSignature("poolManager()"), abi.encode(MOCK_POOL_MANAGER));
+    }
+
+    // ---- Season 1 claim deployment (delegates to standalone airdrop logic) -----------------------
+
+    address internal constant SEASON1_EVM_SIGNER = address(0xE5E1);
+    address internal constant SEASON1_VOUCHER_SIGNER = address(0x50A0);
+    bytes32 internal constant SEASON1_ROOT = 0x5f4e1b1fea0e5e563426520a302a748ad6e2b3997a6581996fae7f53c6535922;
+
+    function _setupSeason1(uint256 chainId)
+        internal
+        returns (OutrunDeployer deployer_, MockGenesisCreditEndpoint endpoint_)
+    {
+        vm.chainId(chainId);
+        endpoint_ = new MockGenesisCreditEndpoint();
+        script.setEndpointForTest(11155111, address(endpoint_));
+        script.setEndpointForTest(84532, address(endpoint_));
+        script.setEndpointIdForTest(11155111, 40161);
+        script.setEndpointIdForTest(84532, 40245);
+        deployer_ = new OutrunDeployer(address(script));
+        script.setOutrunDeployerForTest(address(deployer_));
+    }
+
+    function _configureSeason1Ethereum(bytes32 merkleRoot_) internal {
+        script.setSeason1ClaimConfigForTest(
+            merkleRoot_, SEASON1_EVM_SIGNER, SEASON1_VOUCHER_SIGNER, 0, 0, 185 ether, 160 ether, 25 ether, 300 ether
+        );
+    }
+
+    function _configureSeason1Base() internal {
+        // Voucher signer is deliberately zero: Base Sepolia must never read it.
+        script.setSeason1ClaimConfigForTest(
+            SEASON1_ROOT, SEASON1_EVM_SIGNER, address(0), 0, 0, 160 ether, 160 ether, 0, 0
+        );
+    }
+
+    /// @dev Exercises the production env-backed configuration path in a single test so parallel
+    ///      tests never race on process-wide environment variables.
+    function _applySeason1Env() internal {
+        vm.setEnv("SEASON1_MERKLE_ROOT", vm.toString(SEASON1_ROOT));
+        vm.setEnv("SEASON1_EVM_SIGNER", vm.toString(SEASON1_EVM_SIGNER));
+        vm.setEnv("SEASON1_VOUCHER_SIGNER", vm.toString(SEASON1_VOUCHER_SIGNER));
+        vm.setEnv("SEASON1_START_TIME", "0");
+        vm.setEnv("SEASON1_END_TIME", "0");
+        vm.setEnv("SEASON1_ETHEREUM_MINT_CAP", vm.toString(uint256(185 ether)));
+        vm.setEnv("SEASON1_BASE_MINT_CAP", vm.toString(uint256(160 ether)));
+        vm.setEnv("SEASON1_ETHEREUM_CAMPAIGN_CAP", vm.toString(uint256(160 ether)));
+        vm.setEnv("SEASON1_BASE_CAMPAIGN_CAP", vm.toString(uint256(160 ether)));
+        vm.setEnv("SEASON1_VOUCHER_POOL_CAP", vm.toString(uint256(25 ether)));
+        vm.setEnv("SEASON1_VOUCHER_MAX_CLAIM", vm.toString(uint256(300 ether)));
+    }
+
+    function _season1Credit(OutrunDeployer deployer_, uint256 nonce) internal view returns (address) {
+        bytes32 salt = keccak256(abi.encodePacked("GenesisCredit:crUUSD", nonce));
+        return IOutrunDeployer(address(deployer_)).getDeployed(address(script), salt);
+    }
+
+    function _season1Distributor(OutrunDeployer deployer_, uint256 nonce) internal view returns (address) {
+        bytes32 salt = keccak256(abi.encodePacked("GenesisCreditDistributor", nonce));
+        return IOutrunDeployer(address(deployer_)).getDeployed(address(script), salt);
+    }
+
+    function testSeason1ClaimRevertsOnUnsupportedChains() external {
+        uint256[3] memory unsupported = [uint256(1), uint256(97), uint256(421614)];
+        for (uint256 i = 0; i < unsupported.length; ++i) {
+            vm.chainId(unsupported[i]);
+            vm.expectRevert("SEASON1_UNSUPPORTED_CHAIN");
+            script.deploySeason1ClaimForTest(11);
+        }
+    }
+
+    function testSeason1ClaimRequiresExplicitDeploymentNonce() external {
+        // The claim batch reads DEPLOYMENT_NONCE through this accessor and never falls back to 1.
+        vm.setEnv("DEPLOYMENT_NONCE", "");
+        vm.expectRevert("CLAIM_DEPLOYMENT_NONCE_REQUIRED");
+        script.claimDeploymentNonceForTest();
+    }
+
+    function testSeason1ClaimRevertsWhenDeploymentNonceIsZero() external {
+        // A zero nonce would silently reuse the generation-1 CREATE3 salts.
+        vm.setEnv("DEPLOYMENT_NONCE", "0");
+        vm.expectRevert("CLAIM_DEPLOYMENT_NONCE_REQUIRED");
+        script.claimDeploymentNonceForTest();
+    }
+
+    function testSeason1ClaimRevertsWhenMerkleRootIsZero() external {
+        _setupSeason1(11155111);
+        script.setSeason1ClaimConfigForTest(
+            bytes32(0), SEASON1_EVM_SIGNER, SEASON1_VOUCHER_SIGNER, 0, 0, 185 ether, 160 ether, 25 ether, 300 ether
+        );
+
+        vm.expectRevert("CLAIM_ZERO_MERKLE_ROOT");
+        script.deploySeason1ClaimForTest(11);
+    }
+
+    function testSeason1ClaimRevertsWhenEvmSignerIsZero() external {
+        _setupSeason1(11155111);
+        script.setSeason1ClaimConfigForTest(
+            SEASON1_ROOT, address(0), SEASON1_VOUCHER_SIGNER, 0, 0, 185 ether, 160 ether, 25 ether, 300 ether
+        );
+
+        vm.expectRevert("ZERO_EVM_SIGNER");
+        script.deploySeason1ClaimForTest(11);
+    }
+
+    function testSeason1ClaimRevertsWhenVoucherSignerIsZeroOnEthereum() external {
+        _setupSeason1(11155111);
+        script.setSeason1ClaimConfigForTest(
+            SEASON1_ROOT, SEASON1_EVM_SIGNER, address(0), 0, 0, 185 ether, 160 ether, 25 ether, 300 ether
+        );
+
+        vm.expectRevert("ZERO_VOUCHER_SIGNER");
+        script.deploySeason1ClaimForTest(11);
+    }
+
+    function testSeason1ClaimSucceedsWhenVoucherSignerIsZeroOnBaseSepolia() external {
+        // Base Sepolia has no voucher pool, so a zero voucher signer must not block the claim.
+        (OutrunDeployer deployer_,) = _setupSeason1(84532);
+        _configureSeason1Base();
+
+        script.deploySeason1ClaimForTest(12);
+
+        address credit = _season1Credit(deployer_, 12);
+        assertEq(IERC20Metadata(credit).symbol(), "crUUSD");
+        assertEq(polend.creditOf(UUSD), address(0), "claim does not touch POLend");
+    }
+
+    function testSeason1ClaimDeploysStandaloneOnEthereumSepoliaWithoutProductContracts() external {
+        uint256 nonce = 11;
+        (OutrunDeployer deployer_, MockGenesisCreditEndpoint endpoint_) = _setupSeason1(11155111);
+        // Production env-backed configuration path; kept as the only test mutating SEASON1_* keys.
+        _applySeason1Env();
+
+        script.deploySeason1ClaimForTest(nonce);
+
+        address credit = _season1Credit(deployer_, nonce);
+        address distributor = _season1Distributor(deployer_, nonce);
+        assertEq(IERC20Metadata(credit).name(), "Outrun Credit UUSD");
+        assertEq(IERC20Metadata(credit).symbol(), "crUUSD");
+        assertEq(IERC20Metadata(credit).decimals(), 18);
+        assertEq(GenesisCredit(credit).owner(), address(script));
+        assertEq(endpoint_.delegates(credit), address(script));
+        assertEq(IGenesisCredit(credit).mintCap(distributor), 185 ether);
+        assertEq(IGenesisCredit(credit).creditSinkCount(), 0, "airdrop deploy registers no sink");
+        assertEq(polend.creditOf(UUSD), address(0), "airdrop deploy leaves POLend untouched");
+
+        bytes32 wantPeer = bytes32(abi.encode(credit));
+        assertEq(IOAppCore(credit).peers(40245), wantPeer);
+
+        IGenesisCreditDistributor.MerkleCampaign memory campaign =
+            GenesisCreditDistributor(distributor).getMerkleCampaign(1);
+        assertEq(campaign.credit, credit);
+        assertTrue(campaign.requireSigner);
+        assertEq(campaign.signer, SEASON1_EVM_SIGNER);
+        assertEq(campaign.merkleRoot, SEASON1_ROOT);
+        assertEq(campaign.startTime, 0);
+        assertEq(campaign.endTime, 0);
+        assertEq(campaign.cap, 160 ether);
+        assertFalse(campaign.paused);
+
+        IGenesisCreditDistributor.VoucherPool memory pool = GenesisCreditDistributor(distributor).getVoucherPool(1);
+        assertEq(pool.credit, credit);
+        assertEq(pool.signer, SEASON1_VOUCHER_SIGNER);
+        assertEq(pool.startTime, 0);
+        assertEq(pool.endTime, 0);
+        assertEq(pool.cap, 25 ether);
+        assertEq(pool.maxClaimAmount, 300 ether);
+        assertFalse(pool.paused);
+    }
+
+    function testSeason1Claim_UsesHarnessPeerOverrideWithoutReadingEnv() external {
+        uint256 nonce = 11;
+        address overridePeer = address(0xA1C0DE);
+        (OutrunDeployer deployer_,) = _setupSeason1(11155111);
+        _configureSeason1Ethereum(SEASON1_ROOT);
+        script.setSeason1PeerCreditForTest(overridePeer);
+
+        script.deploySeason1ClaimForTest(nonce);
+
+        address credit = _season1Credit(deployer_, nonce);
+        assertEq(IERC20Metadata(credit).name(), "Outrun Credit UUSD", "harness credit name");
+        assertEq(IOAppCore(credit).peers(40245), bytes32(abi.encode(overridePeer)), "harness peer override stored");
+    }
+
+    function testSeason1ClaimDeploysWithoutVoucherPoolOnBaseSepolia() external {
+        uint256 nonce = 12;
+        (OutrunDeployer deployer_, MockGenesisCreditEndpoint endpoint_) = _setupSeason1(84532);
+        // Voucher signer is configured as zero: Base Sepolia must never read or require it.
+        _configureSeason1Base();
+
+        script.deploySeason1ClaimForTest(nonce);
+
+        address credit = _season1Credit(deployer_, nonce);
+        address distributor = _season1Distributor(deployer_, nonce);
+        assertEq(IERC20Metadata(credit).symbol(), "crUUSD");
+        assertEq(endpoint_.delegates(credit), address(script));
+        assertEq(IGenesisCredit(credit).mintCap(distributor), 160 ether);
+        assertEq(IGenesisCredit(credit).creditSinkCount(), 0, "airdrop deploy registers no sink");
+        assertEq(IOAppCore(credit).peers(40161), bytes32(abi.encode(credit)));
+        assertEq(GenesisCreditDistributor(distributor).getVoucherPool(1).credit, address(0));
+
+        IGenesisCreditDistributor.MerkleCampaign memory campaign =
+            GenesisCreditDistributor(distributor).getMerkleCampaign(1);
+        assertEq(campaign.credit, credit);
+        assertEq(campaign.signer, SEASON1_EVM_SIGNER);
+        assertEq(campaign.cap, 160 ether);
+        assertFalse(campaign.paused);
+    }
+
+    function testSeason1ClaimRerunPreservesPauseStateAndSkipsWrites() external {
+        uint256 nonce = 11;
+        (OutrunDeployer deployer_,) = _setupSeason1(11155111);
+        _configureSeason1Ethereum(SEASON1_ROOT);
+        script.deploySeason1ClaimForTest(nonce);
+
+        address distributor = _season1Distributor(deployer_, nonce);
+        address credit = _season1Credit(deployer_, nonce);
+        bytes32 wantPeer = bytes32(abi.encode(credit));
+        IGenesisCreditDistributor.MerkleCampaign memory beforeCampaign =
+            GenesisCreditDistributor(distributor).getMerkleCampaign(1);
+        IGenesisCreditDistributor.VoucherPool memory beforePool =
+            GenesisCreditDistributor(distributor).getVoucherPool(1);
+
+        vm.prank(address(script));
+        GenesisCreditDistributor(distributor).setMerkleCampaignPaused(1, true);
+        vm.prank(address(script));
+        GenesisCreditDistributor(distributor).setVoucherPoolPaused(1, true);
+
+        vm.expectCall(address(credit), abi.encodeCall(IOAppCore.setPeer, (uint32(40245), wantPeer)), 0);
+        vm.expectCall(
+            address(distributor),
+            abi.encodeWithSignature("updateMerkleCampaign(uint256,bytes32,address,uint64,uint64,uint256,bool)"),
+            0
+        );
+        vm.expectCall(
+            address(distributor),
+            abi.encodeWithSignature("updateVoucherPool(uint256,address,uint64,uint64,uint256,uint256,bool)"),
+            0
+        );
+        vm.expectCall(address(polend), abi.encodeWithSignature("setCredit(address,address)"), 0);
+        vm.expectCall(address(credit), abi.encodeCall(IGenesisCredit.setMintCap, (distributor, uint256(185 ether))), 0);
+        vm.expectCall(address(credit), abi.encodeCall(IGenesisCredit.setCreditSink, (address(polend), true)), 0);
+
+        script.deploySeason1ClaimForTest(nonce);
+
+        IGenesisCreditDistributor.MerkleCampaign memory afterCampaign =
+            GenesisCreditDistributor(distributor).getMerkleCampaign(1);
+        IGenesisCreditDistributor.VoucherPool memory afterPool = GenesisCreditDistributor(distributor).getVoucherPool(1);
+        assertTrue(afterCampaign.paused, "campaign pause preserved");
+        assertTrue(afterPool.paused, "pool pause preserved");
+        assertEq(afterCampaign.credit, beforeCampaign.credit);
+        assertEq(afterCampaign.merkleRoot, beforeCampaign.merkleRoot);
+        assertEq(afterCampaign.signer, beforeCampaign.signer);
+        assertEq(afterCampaign.startTime, beforeCampaign.startTime);
+        assertEq(afterCampaign.endTime, beforeCampaign.endTime);
+        assertEq(afterCampaign.cap, beforeCampaign.cap);
+        assertEq(afterPool.credit, beforePool.credit);
+        assertEq(afterPool.signer, beforePool.signer);
+        assertEq(afterPool.startTime, beforePool.startTime);
+        assertEq(afterPool.endTime, beforePool.endTime);
+        assertEq(afterPool.cap, beforePool.cap);
+        assertEq(afterPool.maxClaimAmount, beforePool.maxClaimAmount);
+        assertEq(IGenesisCredit(credit).mintCap(distributor), 185 ether);
+        assertEq(polend.creditOf(UUSD), address(0));
+    }
+
+    function testSeason1ClaimRerunRevertsWhenMerkleRootChanges() external {
+        uint256 nonce = 11;
+        _setupSeason1(11155111);
+        _configureSeason1Ethereum(SEASON1_ROOT);
+        script.deploySeason1ClaimForTest(nonce);
+
+        _configureSeason1Ethereum(bytes32(uint256(0xA11CE)));
+        vm.expectRevert("CLAIM_CAMPAIGN_ROOT_IMMUTABLE");
+        script.deploySeason1ClaimForTest(nonce);
+    }
+
+    function testSeason1ClaimRevertsWhenSignersMatchOnEthereumSepolia() external {
+        _setupSeason1(11155111);
+        script.setSeason1ClaimConfigForTest(
+            SEASON1_ROOT, SEASON1_EVM_SIGNER, SEASON1_EVM_SIGNER, 0, 0, 185 ether, 160 ether, 25 ether, 300 ether
+        );
+
+        vm.expectRevert("CLAIM_SIGNERS_MUST_DIFFER");
+        script.deploySeason1ClaimForTest(11);
+    }
+
+    function testSeason1ClaimRevertsOnExistingNonCrUusdCredit() external {
+        uint256 nonce = 11;
+        (OutrunDeployer deployer_, MockGenesisCreditEndpoint endpoint_) = _setupSeason1(11155111);
+        _configureSeason1Ethereum(SEASON1_ROOT);
+        bytes32 creditSalt = keccak256(abi.encodePacked("GenesisCredit:crUUSD", nonce));
+        address expectedCredit = _season1Credit(deployer_, nonce);
+        bytes memory creditCode = abi.encodePacked(
+            type(GenesisCredit).creationCode,
+            abi.encode("Outrun Credit UUSD", "cUUSD", address(endpoint_), address(script))
+        );
+        vm.prank(address(script));
+        address credit = deployer_.deploy(creditSalt, creditCode);
+        assertEq(credit, expectedCredit);
+
+        vm.expectRevert("CLAIM_CREDIT_SYMBOL_MISMATCH");
+        script.deploySeason1ClaimForTest(nonce);
+    }
+
+    function testSeason1ClaimRevertsWhenVoucherPoolExistsOnBaseSepolia() external {
+        uint256 nonce = 12;
+        (OutrunDeployer deployer_,) = _setupSeason1(84532);
+        _configureSeason1Base();
+        script.deploySeason1ClaimForTest(nonce);
+        address distributor = _season1Distributor(deployer_, nonce);
+        address credit = _season1Credit(deployer_, nonce);
+        vm.prank(address(script));
+        GenesisCreditDistributor(distributor).createVoucherPool(1, credit, address(0x50A1), 0, 0, 25 ether, 300 ether);
+
+        vm.expectRevert("CLAIM_POOL_FORBIDDEN_ON_CHAIN");
+        script.deploySeason1ClaimForTest(nonce);
+    }
+
+    function testSeason1ClaimRevertsWhenMintCapBelowCampaignPlusPool() external {
+        _setupSeason1(11155111);
+        script.setSeason1ClaimConfigForTest(
+            SEASON1_ROOT, SEASON1_EVM_SIGNER, SEASON1_VOUCHER_SIGNER, 0, 0, 184 ether, 160 ether, 25 ether, 300 ether
+        );
+
+        vm.expectRevert("CLAIM_MINT_CAP_TOO_LOW");
+        script.deploySeason1ClaimForTest(11);
+    }
+
+    // ---- One-way product wiring (`wire-credit`) ------------------------------------------------
+
+    function testWireCreditToPolend_BindsMappingAndRegistersSinkIdempotently() external {
+        MockGenesisCreditEndpoint endpoint = new MockGenesisCreditEndpoint();
+        address credit = address(new GenesisCredit("Outrun Credit UUSD", "crUUSD", address(endpoint), address(script)));
+
+        script.wireCreditToPolendForTest(address(polend), UUSD, credit);
+        assertEq(polend.creditOf(UUSD), credit, "credit mapping bound");
+        assertTrue(IGenesisCredit(credit).isCreditSink(address(polend)), "POLend registered as sink");
+        assertEq(IGenesisCredit(credit).creditSinkCount(), 1, "one sink");
+
+        // A second call is idempotent: the existing binding and sink are kept.
+        script.wireCreditToPolendForTest(address(polend), UUSD, credit);
+        assertEq(polend.creditOf(UUSD), credit, "mapping retained");
+        assertEq(IGenesisCredit(credit).creditSinkCount(), 1, "sink not double-counted");
+    }
+
+    function testWireCreditToPolend_ReplacesExistingMapping() external {
+        MockGenesisCreditEndpoint endpoint = new MockGenesisCreditEndpoint();
+        address oldCredit = address(new GenesisCredit("Old Credit", "old", address(endpoint), address(script)));
+        address newCredit = address(new GenesisCredit("New Credit", "new", address(endpoint), address(script)));
+        polend.setCredit(UUSD, oldCredit);
+
+        script.wireCreditToPolendForTest(address(polend), UUSD, newCredit);
+        assertEq(polend.creditOf(UUSD), newCredit, "mapping replaced");
+        assertTrue(IGenesisCredit(newCredit).isCreditSink(address(polend)), "new credit sink set");
+        assertFalse(IGenesisCredit(oldCredit).isCreditSink(address(polend)), "old credit untouched");
+    }
+
+    function testWireCreditToPolend_RevertsOnZeroInputs() external {
+        vm.expectRevert("WIRE_CREDIT_ZERO_INPUT");
+        script.wireCreditToPolendForTest(address(0), UUSD, address(0x1));
+        vm.expectRevert("WIRE_CREDIT_ZERO_INPUT");
+        script.wireCreditToPolendForTest(address(polend), address(0), address(0x1));
+        vm.expectRevert("WIRE_CREDIT_ZERO_INPUT");
+        script.wireCreditToPolendForTest(address(polend), UUSD, address(0));
     }
 }

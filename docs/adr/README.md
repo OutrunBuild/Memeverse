@@ -40,3 +40,4 @@ Put these in **commit messages, PR descriptions, or specs** instead:
 - [0016-genesis-credit-real-fund-launch-gate-and-subcap.md](0016-genesis-credit-real-fund-launch-gate-and-subcap.md) — Exclude GenesisCredit from launch gate (A2 sum), keep real interest out of debtCapBase, anchor creditDebtCapRatio to effectiveDebtCap
 - [0017-genesis-credit-sink-only.md](0017-genesis-credit-sink-only.md) — Sink-only GenesisCredit: self-claimed, self-funded credit entry, self-recipient OFT bridging, credit refunds to caller
 - [0018-credit-router.md](0018-credit-router.md) — One revocable router for atomic Credit entry and preorder with direct POLend escrow
+- [0019-decouple-genesis-credit-from-registry-and-pre-sink-mint.md](0019-decouple-genesis-credit-from-registry-and-pre-sink-mint.md) — Remove GenesisCreditRegistry, move uAsset->credit binding into POLend, allow pre-sink issuance

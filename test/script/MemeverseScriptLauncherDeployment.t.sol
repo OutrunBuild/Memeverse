@@ -148,7 +148,7 @@ contract MockReadinessYieldDispatcher {
 contract MockReadinessPOLend {
     address public launcher;
     address public splitter;
-    address public creditFactory;
+    mapping(address uAsset => address credit) internal credits;
     mapping(address uAsset => uint128 maxReserve) internal maxReserves;
 
     constructor(address launcher_, address splitter_) {
@@ -161,8 +161,12 @@ contract MockReadinessPOLend {
         splitter = splitter_;
     }
 
-    function setCreditFactory(address creditFactory_) external {
-        creditFactory = creditFactory_;
+    function setCredit(address uAsset, address credit) external {
+        credits[uAsset] = credit;
+    }
+
+    function creditOf(address uAsset) external view returns (address) {
+        return credits[uAsset];
     }
 
     function setReserve(address uAsset, uint128 maxReserve) external {

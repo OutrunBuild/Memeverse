@@ -14,7 +14,7 @@ abstract contract POLendStorageHelper is StorageSlotPrimitives {
 
     // Struct field slot offsets in POLendStorage (src/polend/POLendUpgradeable.sol:37-53).
     uint256 internal constant OFF_CREDIT_INTEREST_PAID = 5; // mapping(uint256 => mapping(address => uint256))
-    uint256 internal constant OFF_CREDIT_FACTORY = 6; // address
+    uint256 internal constant OFF_CREDIT_TOKENS = 6; // mapping(address uAsset => address credit)
     uint256 internal constant OFF_LEND_MARKETS = 7; // mapping(uint256 => LendMarket)
     uint256 internal constant OFF_LEVERAGED_INTEREST_PAID = 8; // mapping(uint256 => mapping(address => uint256))
     uint256 internal constant OFF_RESIDUAL_STATES = 9; // mapping(uint256 => ResidualState)

@@ -4,9 +4,10 @@
 #   ./deploy.sh <chain> <batch> [extra forge args...]
 #
 #   chain: bsc_testnet | sepolia | base_sepolia | arbitrum_sepolia
-#   batch: predict core launcher splitter governor impls infra center hook
+#   batch: predict core claim wire-credit launcher splitter governor impls infra center hook
 #          poolmanager swaprouter open bootstrap   (MemeverseScript / DeployMemeverseHookProxy)
 #          referral referralwire                  (DeployReferralRegistry)
+#          claim                                  (DeployGenesisCreditAirdrop, standalone airdrop)
 #
 # The optimizer tier is derived from the batch and applied via the matching
 # [profile.t<N>] in foundry.toml (FOUNDRY_PROFILE) — deploy, post-hoc rebuild and
@@ -18,7 +19,7 @@ script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 repo_root="$(cd -- "$script_dir/.." && pwd)"
 
 if [ $# -lt 2 ]; then
-    echo "usage: $0 <bsc_testnet|sepolia|base_sepolia|arbitrum_sepolia> <predict|core|launcher|splitter|governor|impls|infra|center|hook|poolmanager|swaprouter|open|bootstrap|referral|referralwire|lzsmoke> [extra forge args...]" >&2
+    echo "usage: $0 <bsc_testnet|sepolia|base_sepolia|arbitrum_sepolia> <predict|core|claim|wire-credit|launcher|splitter|governor|impls|infra|center|hook|poolmanager|swaprouter|open|bootstrap|referral|referralwire|lzsmoke> [extra forge args...]" >&2
     exit 1
 fi
 chain="$1"; batch="$2"; shift 2
@@ -29,14 +30,17 @@ case "$batch" in
     referral|referralwire) optimizer_runs=10000 ;; # referral Registry (DeployReferralRegistry); same tier as the hook batch
     splitter) optimizer_runs=15000 ;;
     launcher) optimizer_runs=25000 ;;
-    predict|core|impls|infra|center|poolmanager|swaprouter|open|bootstrap|lzsmoke) optimizer_runs=100000 ;;
+    predict|core|claim|wire-credit|impls|infra|center|poolmanager|swaprouter|open|bootstrap|lzsmoke) optimizer_runs=100000 ;;
     *) echo "unknown batch: $batch" >&2; exit 1 ;;
 esac
-# The hook, lzsmoke, referral and referralwire batches run their own scripts; every other batch
-# shares MemeverseScript (dispatched via the BATCH env var)
+# The hook, lzsmoke, claim, referral and referralwire batches run their own scripts; every other
+# batch shares MemeverseScript (dispatched via the BATCH env var)
 script_fqn="script/MemeverseScript.s.sol:MemeverseScript"
 if [ "$batch" = "hook" ]; then script_fqn="script/DeployMemeverseHookProxy.s.sol:DeployMemeverseHookProxy"; fi
 if [ "$batch" = "lzsmoke" ]; then script_fqn="script/LzCreditSmoke.s.sol:LzCreditSmoke"; fi
+if [ "$batch" = "claim" ]; then
+    script_fqn="script/DeployGenesisCreditAirdrop.s.sol:DeployGenesisCreditAirdrop"
+fi
 if [ "$batch" = "referral" ] || [ "$batch" = "referralwire" ]; then
     script_fqn="script/DeployReferralRegistry.s.sol:DeployReferralRegistry"
 fi
@@ -59,6 +63,14 @@ esac
 # of silently falling back to nonce=1 and tripping the old-generation address guard.
 _explicit_nonce="${DEPLOYMENT_NONCE:-}"
 source "$repo_root/.env"
+# The claim batch rotates the credit generation: require an explicit positive generation in the
+# shell environment instead of silently falling back to .env's CURRENT_DEPLOYMENT_NONCE. The
+# standalone DeployGenesisCreditAirdrop script independently enforces the same positive nonce.
+if [ "$batch" = "claim" ] && { [ -z "$_explicit_nonce" ] || [ "$_explicit_nonce" = "0" ]; }; then
+    echo "ERROR: claim batch requires an explicit positive DEPLOYMENT_NONCE in the environment" >&2
+    echo "       (not read from .env's CURRENT_DEPLOYMENT_NONCE)" >&2
+    exit 1
+fi
 export DEPLOYMENT_NONCE="${_explicit_nonce:-${CURRENT_DEPLOYMENT_NONCE:-1}}"
 export BATCH="$batch"
 

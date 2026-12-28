@@ -15,7 +15,6 @@ import {IPOLSplitter} from "./interfaces/IPOLSplitter.sol";
 import {POLRedeemLib} from "./POLRedeemLib.sol";
 import {IUniversalAssets} from "./interfaces/IUniversalAssets.sol";
 import {IMemeverseLauncher} from "../verse/interfaces/IMemeverseLauncher.sol";
-import {IGenesisCreditRegistry} from "../credit/interfaces/IGenesisCreditRegistry.sol";
 import {IGenesisCredit} from "../credit/interfaces/IGenesisCredit.sol";
 import {OutrunOwnableUpgradeable} from "../common/access/OutrunOwnableUpgradeable.sol";
 
@@ -59,7 +58,8 @@ contract POLendUpgradeable layout at erc7201("outrun.storage.POLend")
         // GenesisCredit interest per user, recorded by leveragedGenesisWithCredit; added on top
         // of leveragedInterestPaid.
         mapping(uint256 => mapping(address => uint256)) creditInterestPaid;
-        address creditFactory;
+        // Owner-managed uAsset -> GenesisCredit binding; one slot, preserving all other offsets.
+        mapping(address uAsset => address credit) creditTokens;
         mapping(uint256 => LendMarket) lendMarkets;
         // Real-uAsset interest only (per user); credit is in creditInterestPaid, and the `totalInterestPaid`
         // getter sums both.
@@ -100,7 +100,6 @@ contract POLendUpgradeable layout at erc7201("outrun.storage.POLend")
     /// @param treasury_ Protocol treasury receiving the full real-uAsset leveraged interest slice at finalize, plus dust-reserve overflow from over-capacity funding.
     /// @param launcher_ MemeverseLauncherUpgradeable authorized to drive verse lifecycle.
     /// @param splitter_ POLSplitterUpgradeable authorized to redeem PTs and burn backing.
-    /// @param creditFactory_ GenesisCreditRegistry issuing credit tokens.
     /// @param creditDebtCapRatio_ Single-verse GenesisCredit debt sub-cap ratio in bps (`0..10000`).
     function initialize(
         address initialOwner,
@@ -109,13 +108,11 @@ contract POLendUpgradeable layout at erc7201("outrun.storage.POLend")
         address treasury_,
         address launcher_,
         address splitter_,
-        address creditFactory_,
         uint256 creditDebtCapRatio_
     ) external initializer {
         if (interestRate_ == 0) revert ZeroInput();
         if (interestRate_ > 1e18) revert InvalidConfig();
         if (treasury_ == address(0) || launcher_ == address(0) || splitter_ == address(0)) revert ZeroInput();
-        if (creditFactory_ == address(0)) revert ZeroInput();
         if (creditDebtCapRatio_ > BPS_BASE) revert InvalidConfig();
         _validateLeverageConfig(interestRate_, leveragedDebtFactor_);
 
@@ -127,7 +124,6 @@ contract POLendUpgradeable layout at erc7201("outrun.storage.POLend")
         polendStorage.treasury = treasury_;
         polendStorage.launcher = launcher_;
         polendStorage.splitter = splitter_;
-        polendStorage.creditFactory = creditFactory_;
         polendStorage.creditDebtCapRatio = creditDebtCapRatio_;
     }
 
@@ -141,14 +137,36 @@ contract POLendUpgradeable layout at erc7201("outrun.storage.POLend")
         emit ProtocolTreasuryChanged(oldTreasury, newTreasury);
     }
 
-    /// @notice Update the credit factory that issues GenesisCredit tokens (onlyOwner). Emits `CreditFactoryChanged`.
-    /// @param newFactory New credit factory address (must not be zero).
-    function setCreditFactory(address newFactory) external onlyOwner {
-        if (newFactory == address(0)) revert ZeroInput();
+    /// @notice Bind or unbind the GenesisCredit token for a uAsset (onlyOwner).
+    /// @dev Reverts when `uAsset` is zero. A non-zero `newCredit` must differ from `uAsset`, report
+    ///      18 decimals for both tokens, and answer the read-only `IGenesisCredit` accounting probe
+    ///      (`mintCap`, `minted`, saturating `remainingMintCap` for this contract); passing zero
+    ///      unbinds future cold markets without changing an already cached `market.creditToken`.
+    /// @param uAsset Universal asset key.
+    /// @param newCredit GenesisCredit token address, or zero to unbind.
+    function setCredit(address uAsset, address newCredit) external onlyOwner {
+        if (uAsset == address(0)) revert ZeroInput();
+        if (newCredit != address(0)) {
+            if (newCredit == uAsset) revert InvalidConfig();
+            uint8 uAssetDecimals = IERC20Metadata(uAsset).decimals();
+            uint8 creditDecimals = IERC20Metadata(newCredit).decimals();
+            if (uAssetDecimals != 18 || creditDecimals != 18) {
+                revert CreditDecimalsMismatch(uAssetDecimals, creditDecimals);
+            }
+            uint256 creditCap = IGenesisCredit(newCredit).mintCap(address(this));
+            uint256 creditMinted = IGenesisCredit(newCredit).minted(address(this));
+            uint256 creditRemaining = IGenesisCredit(newCredit).remainingMintCap(address(this));
+            uint256 expectedRemaining = creditCap > creditMinted ? creditCap - creditMinted : 0;
+            if (creditRemaining != expectedRemaining) revert InvalidConfig();
+        }
 
-        address oldFactory = polendStorage.creditFactory;
-        polendStorage.creditFactory = newFactory;
-        emit CreditFactoryChanged(oldFactory, newFactory);
+        address oldCredit = polendStorage.creditTokens[uAsset];
+        // The event is emitted immediately below; lint cannot associate the namespaced mapping
+        // write with it.
+        // forge-lint: disable-next-line(missing-events-access-control)
+        polendStorage.creditTokens[uAsset] = newCredit;
+        // forge-lint: disable-next-line(reentrancy-events)
+        emit CreditTokenChanged(uAsset, oldCredit, newCredit);
     }
 
     /// @notice Set the single trusted address allowed to route Credit entries (onlyOwner).
@@ -366,8 +384,8 @@ contract POLendUpgradeable layout at erc7201("outrun.storage.POLend")
         // time. Per-verse `totalCreditInterest` is exclusive of other verses (state machine
         // forbids re-entering `Genesis`), keeping the same-uAsset multi-verse pool conserved.
         if (totalCredit != 0) {
-            // Read the cached credit token locked at first credit entry, not the live factory
-            // pointer (which setCreditFactory could have changed). Guard against zero as defense
+            // Read the cached credit token locked at first credit entry, not the live uAsset ->
+            // credit binding (which setCredit could have changed). Guard against zero as defense
             // in depth — finalize only runs for markets that had credit participation, so the
             // cache is always populated when totalCredit != 0.
             address credit = market.creditToken;
@@ -570,7 +588,7 @@ contract POLendUpgradeable layout at erc7201("outrun.storage.POLend")
         // A positive credit ledger with no cached credit token is corrupt state (entry caches the
         // token), not a deferrable credit failure — keep the historical `NoCreditForUAsset` revert
         // atomic by checking before either leg pays.
-        // Cached credit token, not the live factory pointer — rationale: `finalizeLeveragedGenesis`.
+        // Cached credit token, not the live uAsset -> credit binding — rationale: `finalizeLeveragedGenesis`.
         address credit = market.creditToken;
         if (creditPending && credit == address(0)) revert NoCreditForUAsset();
 
@@ -697,10 +715,11 @@ contract POLendUpgradeable layout at erc7201("outrun.storage.POLend")
         return polendStorage.splitter;
     }
 
-    /// @notice Address of the credit factory used to resolve per-uAsset GenesisCredit tokens.
-    /// @return Registered credit factory address.
-    function creditFactory() external view returns (address) {
-        return polendStorage.creditFactory;
+    /// @notice GenesisCredit token bound to `uAsset`, or zero when unbound.
+    /// @param uAsset Universal asset key.
+    /// @return credit Bound credit token address.
+    function creditOf(address uAsset) external view returns (address credit) {
+        return polendStorage.creditTokens[uAsset];
     }
 
     /// @notice Address of the trusted router allowed to call `leveragedGenesisWithCreditFor`.
@@ -853,20 +872,20 @@ contract POLendUpgradeable layout at erc7201("outrun.storage.POLend")
         if (IMemeverseLauncher(launcher_).getStageByVerseId(verseId) != IMemeverseLauncher.Stage.Genesis) {
             revert InvalidState();
         }
-        // Read the cached credit token first; only resolve via the factory on first credit entry for this
-        // verse — identity-lock rationale: see the `creditToken` field comment in IPOLend's `LendMarket`.
+        // Read the cached credit token first; only resolve via the internal uAsset -> credit binding
+        // on first credit entry for this verse — identity-lock rationale: see the `creditToken`
+        // field comment in IPOLend's `LendMarket`.
         address credit = market.creditToken;
         if (credit == address(0)) {
-            // Cold path only (first credit entry for this verse): resolves the credit token via
-            // creditOf and runs the 18-decimals guard. Declared inside the block rather than at
-            // the function top so the warm path — which skips this block — does not pay a cold
-            // SLOAD of market.uAsset (slot 0) it would never use.
+            // Cold path only (first credit entry for this verse): resolves the credit token from
+            // the internal binding and runs the 18-decimals guard. Declared inside the block rather
+            // than at the function top so the warm path — which skips this block — does not pay a
+            // cold SLOAD of market.uAsset (slot 0) it would never use.
             address marketUAsset_ = market.uAsset;
-            credit = IGenesisCreditRegistry(polendStorage.creditFactory).creditOf(marketUAsset_);
+            credit = polendStorage.creditTokens[marketUAsset_];
             if (credit == address(0)) revert NoCreditForUAsset();
-            // 18-decimals invariant: see `CreditDecimalsMismatch`'s @dev in IPOLend. A replaceable
-            // creditFactory pointer could map a non-18-dec uAsset to an 18-dec credit, so guard at
-            // the use boundary too, before caching. Runs once per verse, on first entry.
+            // 18-decimals invariant: see `CreditDecimalsMismatch`'s @dev in IPOLend. The binding is
+            // owner-mutable, so guard at the use boundary too, before caching. Runs once per verse.
             uint8 uAssetDecimals = IERC20Metadata(marketUAsset_).decimals();
             uint8 creditDecimals = IERC20Metadata(credit).decimals();
             if (uAssetDecimals != 18 || creditDecimals != 18) {

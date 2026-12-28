@@ -77,7 +77,7 @@ POLendUpgradeable 定义产品语义、资金流、状态边界、结算规则�
 - 杠杆侧全局结算与债务偿还
 - settle 前杠杆侧 PT fee 预兑付
 - settle 时预兑付 PT fee backing 的 repay
-- 维护 `GenesisCreditRegistry` 地址指针（用于按 `uAsset` 查 GenesisCredit 地址）
+- 维护 owner 可配置的 `uAsset -> credit` 绑定映射（`creditOf(uAsset)` 读取，`setCredit` 绑定/替换/解绑；slot 6 mapping 保持 ERC-7201 存储偏移）
 
 `POLendUpgradeable.protocolTreasury` 接收全部真付部分杠杆利息（realInterest = `totalLeveragedInterest - totalCreditInterest`）、Launcher over-capacity funding excess 以及其他明确归 treasury 的杠杆利息收入。该产品术语映射到当前实现 getter/storage `treasury()` / `treasury`，不要求 ABI 重命名。它不是 Memeverse DAO governor，不是 `yieldVault`，也不接收主池 fee 或辅助池 fee。
 
@@ -272,7 +272,7 @@ getTotalDebtByUAsset(uAsset)
 
 D mint 量始终基于 `totalLeveragedInterest`（real + credit 合计）按固定利率推导，credit 路径与正常路径口径一致；`globalDebtByUAsset[uAsset]` 在 `finalizeLeveragedGenesis` 时按合计债务增加，不区分来源。credit 利息同样受 `debtCap` + aggregate `MAX_SUPPORTED_TOTAL_GENESIS_FUNDS` 约束（见 §7），并另受单 Verse Credit 债务子上限 `creditDebtCapRatio` 约束（见 [genesis.md §3 / §4.1](genesis.md)），不引入额外 uAsset 通胀上限放松。
 
-单位一致性前提：`market.totalCreditInterest` 能与真付 `uAsset` 利息 raw-unit 同栏并入 `totalLeveragedInterest`、参与 debt 推导 / YT / residual 分配（注意：Credit 不计入成盘门槛，见 [genesis.md §3](genesis.md)），前提是 GenesisCredit 与该 verse `uAsset` 同为 18-decimal raw-unit 会计口径。Launcher 在 `MemeverseLauncherUpgradeable.sol::setFundMetaData` 处（所有 `uAsset` 的必经配置入口）强制 `uAsset.decimals() == 18`（revert `IMemeverseLauncher.InvalidUAssetDecimals(uint8 actual, uint8 expected)`，见 [config-matrix.md §2](../verse/config-matrix.md)）。作为纵深防御，`GenesisCreditRegistry.sol::deployCredit` 继续校验 `uAsset.decimals() == 18`（revert `InvalidUAssetDecimals`），`POLendUpgradeable.sol::_enterCredit` 在该 verse 首次解析 credit token 的流程内（经 `creditOf(uAsset)` 取得地址后、写入 `market.creditToken` 缓存前）继续校验 `uAsset` 与 GenesisCredit 均为 18 decimals，不满足时 revert `CreditDecimalsMismatch`（见 §8）。
+单位一致性前提：`market.totalCreditInterest` 能与真付 `uAsset` 利息 raw-unit 同栏并入 `totalLeveragedInterest`、参与 debt 推导 / YT / residual 分配（注意：Credit 不计入成盘门槛，见 [genesis.md §3](genesis.md)），前提是 GenesisCredit 与该 verse `uAsset` 同为 18-decimal raw-unit 会计口径。Launcher 在 `MemeverseLauncherUpgradeable.sol::setFundMetaData` 处（所有 `uAsset` 的必经配置入口）强制 `uAsset.decimals() == 18`（revert `IMemeverseLauncher.InvalidUAssetDecimals(uint8 actual, uint8 expected)`，见 [config-matrix.md §2](../verse/config-matrix.md)）。作为纵深防御，`POLendUpgradeable.sol::setCredit` 在绑定时要求非零 `uAsset` 与 `newCredit` 均为 18 decimals（不满足时 revert `CreditDecimalsMismatch`；`newCredit == address(0)` 解绑仅要求 `uAsset != address(0)`），`POLendUpgradeable.sol::_enterCredit` 在该 verse 首次解析 credit token 的流程内（经内部 `creditOf(uAsset)` 映射取得地址后、写入 `market.creditToken` 缓存前）再次校验 `uAsset` 与 GenesisCredit 均为 18 decimals，不满足时 revert `CreditDecimalsMismatch`（见 §8）。
 
 ### 6.7 Settlement dust reserve
 
@@ -471,9 +471,9 @@ remainingAdditionalCreditInterest = min(remainingAdditionalInterest, remainingCr
 - `POLendUpgradeable.sol::burnPreRedeemedBacking`：`amount == 0`
 - `POLendUpgradeable.sol::leveragedGenesis`：`interestAmount == 0 || user == address(0)`
 - `POLendUpgradeable.sol::leveragedGenesisWithCredit` / `POLendUpgradeable.sol::leveragedGenesisWithCreditFor`：`creditAmount == 0 || user == address(0)`
-- `POLendUpgradeable.sol::initialize`：`interestRate_ == 0 || treasury_ == address(0) || launcher_ == address(0) || splitter_ == address(0) || creditFactory_ == address(0)`（`leveragedDebtFactor` 零值经 `_validateLeverageConfig` 拒绝，已由 `setLeveragedDebtFactor` 条目覆盖）
+- `POLendUpgradeable.sol::initialize`：`interestRate_ == 0 || treasury_ == address(0) || launcher_ == address(0) || splitter_ == address(0)`（`leveragedDebtFactor` 零值经 `_validateLeverageConfig` 拒绝，已由 `setLeveragedDebtFactor` 条目覆盖）
 - `POLendUpgradeable.sol::setProtocolTreasury`：`newTreasury == address(0)`
-- `POLendUpgradeable.sol::setCreditFactory`：`newFactory == address(0)`
+- `POLendUpgradeable.sol::setCredit`：`uAsset == address(0)`（`ZeroInput`）；非零 `newCredit` 时 `newCredit == uAsset` 或只读 `IGenesisCredit` 账务探针不自洽（`remainingMintCap(address(this)) != (mintCap > minted ? mintCap - minted : 0)`）revert `InvalidConfig`，且 `uAsset` / `newCredit` decimals 任一非 18 时 `CreditDecimalsMismatch`（无该接口的普通 ERC20/无代码地址在接口调用处失败回滚；`newCredit == address(0)` 解绑仅要求 `uAsset != address(0)`）
 - `POLendUpgradeable.sol::recordLeveragedYT`：`yt == address(0) || totalLeveragedYT == 0`
 - `POLendUpgradeable.sol::fundSettlementDustReserve`：`amount == 0`（`uAsset` reserve 未配置分支为 `InvalidConfig`）
 - `POLendUpgradeable.sol::claimRefund`：`to == address(0)`
@@ -493,7 +493,7 @@ remainingAdditionalCreditInterest = min(remainingAdditionalInterest, remainingCr
 
 `recordPTBackingRatio` 的 settled 与已有 split 检查均为防御性守卫：正常流程中不会触发（Launcher 在 Genesis→Locked 建池流程中于任何 split 前调用一次；`split / merge` 被 `_requirePTBackingRatio` 门控，ratio 未记录时即 revert，故先 split 后 record 不可达）；其作用是在 Launcher 调用逻辑异常时阻止对已 settled 或存在未合并回零 split collateral 的 verse 重复记录 backing ratio。
 
-`GenesisCredit` / `GenesisCreditRegistry` / `GenesisCreditDistributor` 侧错误语义（受限 `mint`、owner-only 部署与双通道分发）：
+`GenesisCredit` / `GenesisCreditDistributor` 侧错误语义（受限 `mint`、独立空投部署与双通道分发）：
 
 GenesisCredit 侧（受限 `mint` + permissionless 自烧）：
 
@@ -501,18 +501,9 @@ GenesisCredit 侧（受限 `mint` + permissionless 自烧）：
 - `ZeroInput()`：`mint(amount == 0)` 或 `burn(amount == 0)`。
 - `MintCapExceeded(address minter, uint256 requested, uint256 remaining)`：`mint` 请求额超过调用方当前剩余累计铸币额度（`mintCap[msg.sender] > minted[msg.sender] ? mintCap[msg.sender] - minted[msg.sender] : 0`）；支持 `mintCap == 0` 与 `newCap <= minted` 封顶且无下溢/溢出。
 - `EnforcedPause()`：GenesisCredit 处于 pause 状态时，所有 ERC20 状态变更路径（`transfer` / `transferFrom` / `mint` / `burn` / OFT send 侧 `_burn` 与 receive 侧 `_mint`，经 `_update` 全挡）revert；未 pause 时 `unpause` revert `ExpectedPause()`。`pause()` / `unpause()` 为 owner-only（继承 OZ `ERC20Pausable`，与 `setMintCap` / `setCreditSink` 同一权限面；`setMintCap` 与 `setCreditSink` 均不受 pause 阻断），pause 期间对 POLend credit 路径（直连与转发托管 / `claimRefund` 退 credit / `finalizeLeveragedGenesis` burn）的阻断见 [genesis.md §4.1](genesis.md)。
-- `CreditSinksNotConfigured()`：mint（含 `mint` 与 OFT 入站 `_credit`）时 sink 集为空（`creditSinkCount == 0`）；部署须先注册 sink（register-before-issue），空 sink 集时一切发行停机。暂停态下该错误不出现（`EnforcedPause` 优先）。
-- `NonSinkTransfer(address from, address to)`：未暂停时，非 mint/burn 的非零移动两侧均非已注册 sink 时 revert（覆盖 `transfer` / `transferFrom`，含同地址自转）；零值移动与 burn（`to == address(0)`）豁免，POLend 托管/退回经 sink 一侧通过。
+- `NonSinkTransfer(address from, address to)`：未暂停时，非 mint/burn 的非零移动两侧均非已注册 sink 时 revert（覆盖 `transfer` / `transferFrom`，含同地址自转）；零值移动与 mint/burn（`from == address(0)` / `to == address(0)`，含 OFT 入站 `_credit`）豁免该门，空 sink 集时发行仍可用，POLend 托管/退回经 sink 一侧通过。
 - `OFTRecipientMismatch(address sender, address recipient)`：`GenesisCredit.sol::send` 时 `SendParam.to != msg.sender`（burn 之前 revert，源端余额不变；暂停态下 `EnforcedPause` 优先）。
 - `transferOwnership(address newOwner)`（覆盖 OZ `Ownable`）：非 `owner` 调用 revert `OwnableUnauthorizedAccount`，`newOwner == address(0)` revert `OwnableInvalidOwner`；成功时除调用 `super.transferOwnership(newOwner)` 外，同时原子执行 `endpoint.setDelegate(newOwner)`（LayerZero EndpointV2），使合约 `owner` 与该 endpoint delegate 保持一致（owner == delegate）。
-
-GenesisCreditRegistry 侧（owner-only 部署）：
-
-- `ZeroAddress()`：构造时 `lzEndpoint_` 为零地址（`owner_` 由 OZ Ownable 内部零地址校验）。
-- `ZeroUAsset()`：`deployCredit` 时 `uAsset == address(0)`。
-- `ZeroDelegate()`：`deployCredit` 时 `delegate == address(0)`。delegate 是 GenesisCredit 初始 owner / LayerZero admin delegate，零值时构造链由 OZ Ownable v5 构造器零地址校验先于 OAppCore 的 delegate 检查 revert `OwnableInvalidOwner(address(0))`；入口校验使失败清晰化（否则 owner 看到的是晦涩的 CREATE3 `INITIALIZATION_FAILED`）。
-- `AlreadyDeployed()`：`deployCredit` 时该 `uAsset` 已部署（`registry[uAsset] != address(0)`）。
-- `InvalidUAssetDecimals(uint8 actual, uint8 expected=18)`：`deployCredit` 时 `uAsset.decimals() != 18`。Launcher 已在 `MemeverseLauncherUpgradeable.sol::setFundMetaData` 处（所有 `uAsset` 的必经配置入口）强制 18-decimal `uAsset`（`IMemeverseLauncher.InvalidUAssetDecimals(uint8 actual, uint8 expected)`），`GenesisCreditRegistry` 侧此校验与 `POLendUpgradeable` 侧 `CreditDecimalsMismatch` 一并保留作为纵深防御，保证固定 18-dec 的 credit 与 `uAsset` raw-unit 1:1 记账成立。
 
 GenesisCreditDistributor 侧（双原语分发 + 两级暂停）：
 

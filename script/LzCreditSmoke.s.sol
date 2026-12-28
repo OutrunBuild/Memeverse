@@ -6,16 +6,20 @@ pragma solidity ^0.8.35;
 ///         cannot be sent) from the local chain to the first peered remote chain, proving the
 ///         end-to-end path: peers -> source burn -> LZ packet -> destination lzReceive -> mint.
 ///         Delivery is asynchronous; the orchestrator polls for arrival (this script only sends
-///         and logs destEid/fee). Tops up the broadcaster via faucet.claimHeld when short. Run on
-///         any peered chain with `bash script/deploy.sh <chain-alias> lzsmoke`.
+///         and logs destEid/fee). The asset is selected by `LZ_SMOKE_UASSET_KEY` (default `UUSD`).
+///         Credit address selection prefers `LZ_SMOKE_CREDIT` (standalone airdrop deployments need
+///         no POLend), falling back to `POLend.creditOf(uAsset)` via `POLEND`.
+///         Tops up the broadcaster via faucet.claimHeld when short and the faucet is configured
+///         for the token; a Mint-on-claim credit with no pre-funded balance fails closed with
+///         `SMOKE_INSUFFICIENT_CREDIT_BALANCE` (hold a balance before sending). Run on any peered
+///         chain with `bash script/deploy.sh <chain-alias> lzsmoke`.
 ///         NOTE: GenesisCredit uses the canonical OFT ABI (quoteSend/send), not the OutrunOFT
 ///         `quote` interface; options MUST be built via OptionsBuilder (0x0003 layout) — a
 ///         hand-rolled 0x0001 prefix is rejected by the executor.
-///         Precondition: both this chain's and the destination chain's credit must have a
-///         credit sink registered (for example the POLend contract) before this run; minting
-///         and inbound bridging revert while the sink set is empty, and a bare credit
-///         deployment registers none. The bridge recipient is always the broadcasting account
-///         itself (self-recipient sends only).
+///         Precondition: the bridge recipient is always the broadcasting account itself
+///         (self-recipient sends only). A credit sink is not required for minting or inbound
+///         bridging during the standalone airdrop period; a faucet top-up through claimHeld still
+///         requires a sink on either the faucet or the broadcaster.
 import {BaseScript} from "./BaseScript.s.sol";
 import {console2} from "forge-std/console2.sol";
 import {OptionsBuilder} from "@layerzerolabs/oapp-evm/contracts/oapp/libs/OptionsBuilder.sol";
@@ -27,12 +31,13 @@ interface IERC20Lite {
     function approve(address, uint256) external returns (bool);
 }
 
-interface IRegistryLite {
+interface IPOLendLite {
     function creditOf(address) external view returns (address);
 }
 
 interface IFaucetLite {
     function claimHeld(address) external;
+    function heldTokenInfos(address) external view returns (uint256 dailyLimit);
 }
 
 interface IGenesisCreditLite {
@@ -60,10 +65,13 @@ contract LzCreditSmoke is BaseScript {
         // msg.sender and the credit token only allows self-recipient sends, so the broadcaster is
         // also the bridge recipient; balance checks, faucet top-up, and approval target it.
         address broadcaster = deployer;
-        address registry = vm.envAddress("CREDIT_FACTORY_PROXY");
-        address ueth = vm.envAddress("UETH");
-
-        address credit = IRegistryLite(registry).creditOf(ueth);
+        string memory uAssetKey = vm.envOr("LZ_SMOKE_UASSET_KEY", string("UUSD"));
+        address credit = vm.envOr("LZ_SMOKE_CREDIT", address(0));
+        if (credit == address(0)) {
+            address polend = vm.envOr("POLEND", address(0));
+            require(polend != address(0), "CREDIT_SOURCE_MISSING");
+            credit = IPOLendLite(polend).creditOf(vm.envAddress(uAssetKey));
+        }
         require(credit != address(0), "CREDIT_MISSING");
         uint32 localEid = ILzEndpointLite(IOAppCoreLite(credit).endpoint()).eid();
 
@@ -84,26 +92,30 @@ contract LzCreditSmoke is BaseScript {
 
         uint256 amount = 1e12; // 1 SD: sharedDecimals=6 -> conversion rate 10^(18-6)=1e12;
         bool needClaim = IERC20Lite(credit).balanceOf(broadcaster) < amount;
-        address faucet = needClaim ? vm.envAddress("FAUCET") : address(0);
+        address faucet = address(0);
         // Preflight (staticcalls only, before broadcast): claimHeld transfers the faucet's held
         // balance, and the sink gate allows that move when either side is a registered sink —
-        // the faucet itself or the broadcaster (the recipient). Destination sink state cannot be
-        // read from this chain (the peer credit lives on the remote chain), so the header
-        // precondition applies there instead.
+        // the faucet itself or the broadcaster (the recipient). A Mint-on-claim credit generation
+        // has no pre-funded faucet pot (heldTokenInfos.dailyLimit == 0) and only registers the
+        // protocol sink, so a short broadcaster cannot be topped up here and must hold a balance
+        // first. Fail closed with a specific error instead of reporting a sink configuration
+        // problem. Destination sink state cannot be read from this chain (the peer credit lives
+        // on the remote chain), so the header precondition applies there instead.
         if (needClaim) {
-            require(
-                IGenesisCreditLite(credit).isCreditSink(faucet) || IGenesisCreditLite(credit).isCreditSink(broadcaster),
-                "SMOKE_FAUCET_NOT_SINK"
-            );
+            faucet = vm.envOr("FAUCET", address(0));
+            bool faucetCanDrip = faucet != address(0) && IFaucetLite(faucet).heldTokenInfos(credit) != 0
+                && IERC20Lite(credit).balanceOf(faucet) >= amount
+                && (IGenesisCreditLite(credit).isCreditSink(faucet)
+                    || IGenesisCreditLite(credit).isCreditSink(broadcaster));
+            require(faucetCanDrip, "SMOKE_INSUFFICIENT_CREDIT_BALANCE");
         }
-        console2.log("LZ_SMOKE_DEST_PRECONDITION destEid=%d requires dest credit sink registered", destEid);
         vm.startBroadcast(broadcaster);
         // claimHeld must run INSIDE the broadcast block: pre-broadcast calls in a forge script
         // are simulations only and never land.
         if (needClaim) {
             IFaucetLite(faucet).claimHeld(credit);
         }
-        require(IERC20Lite(credit).balanceOf(broadcaster) >= amount, "INSUFFICIENT_CREDIT");
+        require(IERC20Lite(credit).balanceOf(broadcaster) >= amount, "SMOKE_INSUFFICIENT_CREDIT_BALANCE");
         IERC20Lite(credit).approve(credit, amount);
         SendParam memory sp = SendParam({
             dstEid: destEid,

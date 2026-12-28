@@ -29,7 +29,6 @@ import {POLendUpgradeable} from "../../src/polend/POLendUpgradeable.sol";
 import {POLSplitterUpgradeable} from "../../src/polend/POLSplitterUpgradeable.sol";
 import {IPOLend} from "../../src/polend/interfaces/IPOLend.sol";
 import {GenesisCredit} from "../../src/credit/GenesisCredit.sol";
-import {GenesisCreditRegistry} from "../../src/credit/GenesisCreditRegistry.sol";
 
 import {MemeverseLauncherTestHelper} from "../mocks/verse/MemeverseLauncherTestHelper.sol";
 import {MockOFTDispatcher} from "../mocks/verse/LauncherLifecycleMocks.sol";
@@ -88,7 +87,6 @@ contract MemeverseLauncherCreditLaunchGateTest is Test, MemeverseLauncherTestHel
     address internal launcherProxy;
     POLendUpgradeable internal polend;
     POLSplitterUpgradeable internal splitter;
-    GenesisCreditRegistry internal creditRegistry;
     GenesisCredit internal credit;
     UniversalAssetForPOLendSettlementInvariant internal uAsset;
     uint128 internal endTime;
@@ -148,8 +146,7 @@ contract MemeverseLauncherCreditLaunchGateTest is Test, MemeverseLauncherTestHel
         );
 
         GenesisCreditEndpointStub endpoint = new GenesisCreditEndpointStub();
-        creditRegistry = new GenesisCreditRegistry(address(endpoint), address(this));
-        credit = GenesisCredit(creditRegistry.deployCredit(address(uAsset), "GenesisCredit", "GCR", address(this)));
+        credit = new GenesisCredit("GenesisCredit", "GCR", address(endpoint), address(this));
         credit.setMintCap(address(this), type(uint256).max);
 
         // interestRate = 0.1e18, leveragedDebtFactor = 10e18, creditDebtCapRatio = 10000:
@@ -162,20 +159,12 @@ contract MemeverseLauncherCreditLaunchGateTest is Test, MemeverseLauncherTestHel
                     address(polendImpl),
                     abi.encodeCall(
                         POLendUpgradeable.initialize,
-                        (
-                            address(this),
-                            0.1 ether,
-                            10 ether,
-                            TREASURY,
-                            launcherProxy,
-                            address(splitter),
-                            address(creditRegistry),
-                            10000
-                        )
+                        (address(this), 0.1 ether, 10 ether, TREASURY, launcherProxy, address(splitter), 10000)
                     )
                 )
             )
         );
+        polend.setCredit(address(uAsset), address(credit));
 
         // POLend is the credit sink: escrow and refund legs move credit through it.
         credit.setCreditSink(address(polend), true);

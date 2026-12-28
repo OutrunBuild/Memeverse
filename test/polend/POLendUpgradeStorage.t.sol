@@ -7,10 +7,10 @@ import {ERC1967Proxy} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.s
 import {POLendUpgradeable} from "../../src/polend/POLendUpgradeable.sol";
 import {IPOLend} from "../../src/polend/interfaces/IPOLend.sol";
 import {BurnableMockERC20} from "../mocks/polend/POLendMocks.sol";
+import {MockGenesisCredit} from "../mocks/credit/MockGenesisCredit.sol";
 import {MockLauncherForPOLend, MockSplitterForPOLend} from "../mocks/polend/POLendTestMocks.sol";
 import {POLendStorageHelper} from "../mocks/polend/POLendStorageHelper.sol";
 import {POLendUpgradeableV2} from "../mocks/upgrade/POLendUpgradeableV2.sol";
-import {MockGenesisCreditRegistry} from "../mocks/credit/MockGenesisCreditRegistry.sol";
 import {OutrunOwnable} from "../../src/common/access/OutrunOwnable.sol";
 
 /// @title POLendUpgradeStorageTest
@@ -60,7 +60,6 @@ contract POLendUpgradeStorageTest is Test, POLendStorageHelper {
                             TREASURY,
                             address(launcher),
                             address(splitter),
-                            address(this),
                             CREDIT_DEBT_CAP_RATIO
                         )
                     )
@@ -217,10 +216,8 @@ contract POLendUpgradeStorageTest is Test, POLendStorageHelper {
         assertEq(info.creditDebtCap, 0, "zero ratio yields zero creditDebtCap");
         assertEq(info.remainingAdditionalCreditInterest, 0, "zero ratio yields zero credit headroom");
 
-        MockGenesisCreditRegistry factory = new MockGenesisCreditRegistry();
-        BurnableMockERC20 credit = new BurnableMockERC20("CREDIT", "CREDIT");
-        factory.setCreditOf(address(uAsset), address(credit));
-        polend.setCreditFactory(address(factory));
+        BurnableMockERC20 credit = new MockGenesisCredit("CREDIT", "CREDIT");
+        polend.setCredit(address(uAsset), address(credit));
 
         credit.mint(ALICE, 1 ether);
         vm.prank(ALICE);
@@ -235,6 +232,22 @@ contract POLendUpgradeStorageTest is Test, POLendStorageHelper {
         vm.prank(ALICE);
         polend.leveragedGenesis(VERSE_ID, 1 ether, ALICE);
         assertEq(polend.getTotalLeveragedInterest(VERSE_ID), 1 ether, "real leverage unaffected");
+    }
+
+    /// @notice The owner-managed uAsset -> credit mapping occupies relative slot 6 and survives an upgrade.
+    function testUpgradeToV2ShellPreservesCreditTokenMapping() external {
+        BurnableMockERC20 credit = new MockGenesisCredit("CREDIT", "CREDIT");
+        polend.setCredit(address(uAsset), address(credit));
+        bytes32 creditSlot = _mappingAddrSlot(OFF_CREDIT_TOKENS, address(uAsset));
+        assertEq(polend.creditOf(address(uAsset)), address(credit), "pre: creditOf reads mapping");
+        assertEq(
+            vm.load(address(polend), creditSlot), bytes32(uint256(uint160(address(credit)))), "pre: credit mapping slot"
+        );
+
+        POLendUpgradeableV2 shell = new POLendUpgradeableV2();
+        polend.upgradeToAndCall(address(shell), "");
+
+        assertEq(vm.load(address(polend), creditSlot), bytes32(uint256(uint160(address(credit)))), "post: mapping word");
     }
 
     /// @notice `creditRouter` appends at relative slot 14, starts disabled on a legacy proxy,

@@ -239,14 +239,24 @@ contract GenesisCreditTest is Test {
         assertEq(credit.creditSinkCount(), 1);
     }
 
-    function test_RevertWhen_MintAfterAllSinksRemoved() external {
+    function test_MintAfterAllSinksRemoved_SucceedsWhileP2PTransfersStayBlocked() external {
         vm.prank(DELEGATE);
         credit.setCreditSink(SINK, false);
         assertEq(credit.creditSinkCount(), 0);
 
         vm.prank(MINTER);
-        vm.expectRevert(IGenesisCredit.CreditSinksNotConfigured.selector);
         credit.mint(ALICE, 1 ether);
+        assertEq(credit.balanceOf(ALICE), 1 ether);
+
+        vm.prank(ALICE);
+        vm.expectRevert(abi.encodeWithSelector(IGenesisCredit.NonSinkTransfer.selector, ALICE, BOB));
+        credit.transfer(BOB, 1);
+
+        vm.prank(ALICE);
+        credit.approve(BOB, 1);
+        vm.prank(BOB);
+        vm.expectRevert(abi.encodeWithSelector(IGenesisCredit.NonSinkTransfer.selector, ALICE, BOB));
+        credit.transferFrom(ALICE, BOB, 1);
     }
 
     function test_RevertWhen_SetCreditSinkByNonOwner() external {
@@ -261,18 +271,23 @@ contract GenesisCreditTest is Test {
         credit.setCreditSink(address(0), true);
     }
 
-    function test_RevertWhen_MintBeforeAnySinkRegistered() external {
+    function test_MintBeforeAnySinkRegistered_SucceedsWithZeroSinkCount() external {
         GenesisCredit freshCredit = new GenesisCredit("Credit UUSD", "crUUSD", address(localEndpoint), DELEGATE);
 
         vm.prank(DELEGATE);
         freshCredit.setMintCap(MINTER, 1 ether);
+        assertEq(freshCredit.creditSinkCount(), 0);
 
         vm.prank(MINTER);
-        vm.expectRevert(IGenesisCredit.CreditSinksNotConfigured.selector);
         freshCredit.mint(ALICE, 1 ether);
+        assertEq(freshCredit.balanceOf(ALICE), 1 ether);
+
+        vm.prank(ALICE);
+        vm.expectRevert(abi.encodeWithSelector(IGenesisCredit.NonSinkTransfer.selector, ALICE, BOB));
+        freshCredit.transfer(BOB, 1);
     }
 
-    function test_RevertWhen_MintPausedWithEmptySinkSetRevertsEnforcedPause() external {
+    function test_MintPausedWithEmptySinkSetRevertsEnforcedPause() external {
         vm.prank(DELEGATE);
         credit.pause();
 
@@ -281,10 +296,59 @@ contract GenesisCreditTest is Test {
         credit.setCreditSink(SINK, false);
         assertEq(credit.creditSinkCount(), 0);
 
-        // Pause outranks the empty-sink mint halt.
+        // Pause still outranks every other outcome on mint.
         vm.prank(MINTER);
         vm.expectRevert(Pausable.EnforcedPause.selector);
         credit.mint(ALICE, 1 ether);
+    }
+
+    function test_ZeroSinkCount_AllowsMintBurnAndOFTSelfBridgeButBlocksUserTransfers() external {
+        GenesisCredit source = new GenesisCredit("Credit UUSD", "crUUSD", address(localEndpoint), DELEGATE);
+        GenesisCredit remote = new GenesisCredit("Credit UUSD", "crUUSD", address(remoteEndpoint), DELEGATE);
+        vm.startPrank(DELEGATE);
+        source.setMintCap(MINTER, 100 ether);
+        source.setPeer(REMOTE_EID, bytes32(uint256(uint160(address(remote)))));
+        remote.setPeer(LOCAL_EID, bytes32(uint256(uint160(address(source)))));
+        vm.stopPrank();
+        assertEq(source.creditSinkCount(), 0);
+        assertEq(remote.creditSinkCount(), 0);
+
+        vm.prank(MINTER);
+        source.mint(ALICE, 100 ether);
+
+        vm.prank(ALICE);
+        vm.expectRevert(abi.encodeWithSelector(IGenesisCredit.NonSinkTransfer.selector, ALICE, BOB));
+        source.transfer(BOB, 1 ether);
+
+        vm.prank(ALICE);
+        source.burn(10 ether);
+        assertEq(source.balanceOf(ALICE), 90 ether);
+
+        SendParam memory sendParam = _sendParam(ALICE, 20 ether);
+        MessagingFee memory fee = MessagingFee({nativeFee: 0.01 ether, lzTokenFee: 0});
+        localEndpoint.setQuoteNativeFee(fee.nativeFee);
+        vm.deal(ALICE, fee.nativeFee);
+        vm.prank(ALICE);
+        source.send{value: fee.nativeFee}(sendParam, fee, ALICE);
+        assertEq(source.balanceOf(ALICE), 70 ether);
+
+        bytes memory message = localEndpoint.lastMessage();
+        Origin memory origin = Origin({srcEid: LOCAL_EID, sender: bytes32(uint256(uint160(address(source)))), nonce: 1});
+        vm.prank(address(remoteEndpoint));
+        remote.lzReceive(origin, bytes32("guid-sinkless"), message, address(0), bytes(""));
+        assertEq(remote.balanceOf(ALICE), 20 ether);
+        assertEq(remote.creditSinkCount(), 0);
+
+        vm.prank(ALICE);
+        vm.expectRevert(abi.encodeWithSelector(IGenesisCredit.NonSinkTransfer.selector, ALICE, BOB));
+        remote.transfer(BOB, 1 ether);
+
+        vm.prank(DELEGATE);
+        remote.setCreditSink(SINK, true);
+        vm.prank(ALICE);
+        remote.transfer(SINK, 5 ether);
+        assertEq(remote.balanceOf(SINK), 5 ether);
+        assertEq(remote.balanceOf(ALICE), 15 ether);
     }
 
     function test_TransferBetweenUsersReverts() external {
@@ -542,9 +606,9 @@ contract GenesisCreditTest is Test {
         assertEq(credit.balanceOf(ALICE), 100 ether);
     }
 
-    function test_RevertWhen_OFTReceiveBeforeSinkRegistered() external {
-        // Paired remote deployed WITHOUT a registered sink (deployment-order pin): the inbound
-        // OFT mint must halt until the owner registers one, then the same delivery succeeds.
+    function test_OFTReceiveBeforeSinkRegistered_SucceedsWithZeroSinkCount() external {
+        // Paired remote deployed WITHOUT a registered sink: standalone airdrop operation lets
+        // the inbound OFT mint succeed immediately; the receiver can still not transfer P2P.
         GenesisCredit remoteCredit = new GenesisCredit("Credit UUSD", "crUUSD", address(remoteEndpoint), DELEGATE);
         vm.prank(DELEGATE);
         credit.setPeer(REMOTE_EID, bytes32(uint256(uint160(address(remoteCredit)))));
@@ -565,20 +629,24 @@ contract GenesisCreditTest is Test {
         bytes memory message = localEndpoint.lastMessage();
         Origin memory origin = Origin({srcEid: LOCAL_EID, sender: bytes32(uint256(uint160(address(credit)))), nonce: 1});
         vm.prank(address(remoteEndpoint));
-        vm.expectRevert(IGenesisCredit.CreditSinksNotConfigured.selector);
         remoteCredit.lzReceive(origin, bytes32("guid-3"), message, address(0), bytes(""));
-        assertEq(remoteCredit.balanceOf(ALICE), 0);
+        assertEq(remoteCredit.balanceOf(ALICE), 40 ether);
+
+        vm.prank(ALICE);
+        vm.expectRevert(abi.encodeWithSelector(IGenesisCredit.NonSinkTransfer.selector, ALICE, BOB));
+        remoteCredit.transfer(BOB, 1 ether);
 
         vm.prank(DELEGATE);
         remoteCredit.setCreditSink(SINK, true);
-        vm.prank(address(remoteEndpoint));
-        remoteCredit.lzReceive(origin, bytes32("guid-3"), message, address(0), bytes(""));
-        assertEq(remoteCredit.balanceOf(ALICE), 40 ether);
+        vm.prank(ALICE);
+        remoteCredit.transfer(SINK, 10 ether);
+        assertEq(remoteCredit.balanceOf(SINK), 10 ether);
+        assertEq(remoteCredit.balanceOf(ALICE), 30 ether);
     }
 
     function test_OFTReceiveZeroAmount_SinklessRemoteSucceedsAndNormalDeliveryAfterRegistration() external {
         // Paired remote deployed WITHOUT a registered sink: a zero-amount OFT delivery mints
-        // nothing, so the empty-sink halt must not block it (pause still would).
+        // nothing, and normal delivery also works because minting no longer requires a sink.
         GenesisCredit remoteCredit = new GenesisCredit("Credit UUSD", "crUUSD", address(remoteEndpoint), DELEGATE);
         vm.prank(DELEGATE);
         credit.setPeer(REMOTE_EID, bytes32(uint256(uint160(address(remoteCredit)))));
@@ -607,10 +675,6 @@ contract GenesisCreditTest is Test {
         assertEq(remoteCredit.totalSupply(), 0, "zero delivery mints nothing");
         assertEq(remoteCredit.creditSinkCount(), 0, "remote still sinkless");
 
-        // Once a sink is registered, a normal-amount delivery to the same remote still works.
-        vm.prank(DELEGATE);
-        remoteCredit.setCreditSink(SINK, true);
-
         vm.deal(ALICE, fee.nativeFee);
         SendParam memory sendParam = _sendParam(ALICE, 40 ether);
         vm.prank(ALICE);
@@ -620,8 +684,15 @@ contract GenesisCreditTest is Test {
         Origin memory origin = Origin({srcEid: LOCAL_EID, sender: bytes32(uint256(uint160(address(credit)))), nonce: 2});
         vm.prank(address(remoteEndpoint));
         remoteCredit.lzReceive(origin, bytes32("guid-normal"), message, address(0), bytes(""));
-        assertEq(remoteCredit.balanceOf(ALICE), 40 ether, "normal delivery after registration");
+        assertEq(remoteCredit.balanceOf(ALICE), 40 ether, "normal delivery succeeds while sinkless");
         assertEq(remoteCredit.totalSupply(), 40 ether);
+
+        // Once a sink is registered, sink-direction transfers work too.
+        vm.prank(DELEGATE);
+        remoteCredit.setCreditSink(SINK, true);
+        vm.prank(ALICE);
+        remoteCredit.transfer(SINK, 10 ether);
+        assertEq(remoteCredit.balanceOf(SINK), 10 ether);
     }
 
     // ===== Pause (INV-27) =====

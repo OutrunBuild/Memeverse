@@ -227,7 +227,7 @@ GenesisCredit 与该 verse 的 `uAsset` 按 raw-unit 1:1 抵扣杠杆利息。�
 
 上述检查通过后，两入口共用 `_enterCredit` 的市场校验、额度预检、账务与托管。
 
-Launcher 在 `MemeverseLauncherUpgradeable.sol::setFundMetaData` 处（所有 `uAsset` 的必经配置入口）强制 `uAsset.decimals() == 18`（revert `InvalidUAssetDecimals`，见 [config-matrix.md §2](../verse/config-matrix.md)），与固定 18 decimals 的 GenesisCredit 同标度。作为纵深防御，`GenesisCreditRegistry.sol::deployCredit` 继续拒绝 decimals 不等于 18 的 `uAsset`（revert `InvalidUAssetDecimals`），`POLendUpgradeable.sol::_enterCredit` 在该 verse 首次解析 credit token 的流程内（经 `creditOf(uAsset)` 取得地址后、写入 `market.creditToken` 缓存前）继续校验 `uAsset` 与 GenesisCredit 均为 18 decimals（不满足时 revert `CreditDecimalsMismatch`）。
+Launcher 在 `MemeverseLauncherUpgradeable.sol::setFundMetaData` 处（所有 `uAsset` 的必经配置入口）强制 `uAsset.decimals() == 18`（revert `InvalidUAssetDecimals`，见 [config-matrix.md §2](../verse/config-matrix.md)），与固定 18 decimals 的 GenesisCredit 同标度。作为纵深防御，`POLendUpgradeable.sol::setCredit` 在绑定时要求非零 `uAsset` 与 `newCredit` 均为 18 decimals（不满足时 revert `CreditDecimalsMismatch`；`newCredit == address(0)` 解绑仅要求 `uAsset != address(0)`），`POLendUpgradeable.sol::_enterCredit` 在该 verse 首次解析 credit token 的流程内（经内部 `creditOf(uAsset)` 映射取得地址后、写入 `market.creditToken` 缓存前）再次校验 `uAsset` 与 GenesisCredit 均为 18 decimals（不满足时 revert `CreditDecimalsMismatch`）。
 
 - 只允许 Launcher 已注册的 verse
 - 只允许 Launcher verse 处于 `Genesis`
@@ -235,7 +235,7 @@ Launcher 在 `MemeverseLauncherUpgradeable.sol::setFundMetaData` 处（所有 `u
 - market 为 `Genesis` 时，继续累计
 - `creditAmount > 0`
 - 要求该 verse 的 `uAsset` 已完成全局 reserve 配置
-- 两入口优先读同一 `market.creditToken`，首次经 `GenesisCreditRegistry` 查该 `uAsset` 对应的 GenesisCredit 地址并缓存，之后切换 `creditFactory` 不改变该 verse 币种。首次解析无对应代币则 revert `NoCreditForUAsset`（credit 是可选路径，不影响正常 `leveragedGenesis`）
+- 两入口优先读同一 `market.creditToken`，首次经 POLend 内部 `uAsset -> credit` 绑定映射（`creditOf(uAsset)`）查该 `uAsset` 对应的 GenesisCredit 地址并缓存，之后 owner `setCredit` 解绑或替换映射不改变该 verse 币种。首次解析无对应代币则 revert `NoCreditForUAsset`（credit 是可选路径，不影响正常 `leveragedGenesis`）
 - `user` 授权 POLend 代理，POLend 调用 `GenesisCredit.transferFrom(user, POLendUpgradeable, creditAmount)` 直接托管（finalize 时统一 burn）。Router 不收券、不获 Credit 授权、不得注册为 sink
 - `creditInterestPaid[verseId][user] += creditAmount`（按受益人 `user` 记账）
 - `market.totalCreditInterest += creditAmount`
@@ -244,7 +244,7 @@ Launcher 在 `MemeverseLauncherUpgradeable.sol::setFundMetaData` 处（所有 `u
 - emit `LeveragedGenesisWithCredit(verseId, user, user, creditAmount)`，返回 `borrowedAmount = Math.mulDiv(creditAmount, 1e18, market.interestRate)`
 - sink-only 转移门：`GenesisCredit.sol::_update` 要求每笔非 mint/burn 的非零移动至少一侧是已注册 sink（`GenesisCredit.sol::isCreditSink`），用户↔用户（含自转）非零 `transfer` / `transferFrom` 一律 revert `NonSinkTransfer`，无可用额度或白名单豁免；零值移动不转移任何价值，豁免该门（ERC20 零值转账语义不变）；burn（`to == address(0)`）与 OFT 源端 debit 不受该门阻断，POLend 托管入账 / 退款出账 / finalize burn 均经 sink 一侧通过
 - OFT 跨链自桥：`GenesisCredit.sol::send` 要求 `SendParam.to == msg.sender`，收款人非发送人本人 revert `OFTRecipientMismatch`（校验在 burn 之前，失败时源端余额不变；目的端无对应校验，实现依赖各链同版本字节码，见 [operations.md §3.12](../../operations.md)）
-- 发行前置 sink 注册：sink 集为空（`creditSinkCount == 0`）时一切非零 mint（含分发器领券 mint 与 OFT 入站 `_credit`）revert `CreditSinksNotConfigured`（零值 mint 不转移任何价值、豁免该门），即未注册 sink 前不可能发行有值 credit；部署顺序固定为先部署 credit、再注册 `POLendUpgradeable` 为 sink（`GenesisCredit.sol::setCreditSink`），之后才允许分发器额度 / 活动开闸领券（register-before-issue，顺序错误 fail-closed、无可流通窗口）
+- 空 sink 集发行开放：`creditSinkCount == 0` 时非零 mint（含分发器领券 mint 与 OFT 入站 `_credit`）与 burn 仍允许，空投期可独立部署并发行 credit 而无需先注册 sink；用户↔用户非零 `transfer` / `transferFrom` 始终 revert `NonSinkTransfer`。产品对接时由 owner 分别调用 `POLendUpgradeable.setCredit(uAsset, credit)`（如尚未绑定）与 `GenesisCredit.setCreditSink(POLendUpgradeable, true)` 后，信用抵扣与 POLend sink 一侧转移才可达（register-after-issue 单向接线，不影响既有空投与自领）。
 - 分发器领券绑定本人：`claimMerkle` / `claimVoucher` 均要求 `to == msg.sender`，否则 revert `RecipientMismatch`，credit 只能 mint 给领券人本人（签名摘要与函数签名不变，前端不得代指定收款地址）
 - 受托铸币者：持有 mint 额度（`mintCap`）的地址为受托方，部署清单须逐 credit token 记录额度持有者；受托方临时直铸属运营信任面，不在反 farming 范围内
 - 捐赠语义：两个 Credit 入口之外向 sink（`POLendUpgradeable`）直接 `transfer` 的 credit 不入 `creditInterestPaid` 账本、不产生任何退款或 burn 权益、不可恢复（无 rescue 入口），按捐赠处理，不影响既有 verse 账本的精确 burn / 退款量

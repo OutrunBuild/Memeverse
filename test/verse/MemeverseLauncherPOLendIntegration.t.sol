@@ -117,7 +117,7 @@ contract MemeverseLauncherPOLendIntegrationTest is Test, MemeverseLauncherTestHe
         POLendUpgradeable implementation = new POLendUpgradeable();
         bytes memory data = abi.encodeCall(
             POLendUpgradeable.initialize,
-            (address(this), 0.1 ether, 10 ether, address(this), launcherProxy, address(splitter), address(this), 10000)
+            (address(this), 0.1 ether, 10 ether, address(this), launcherProxy, address(splitter), 10000)
         );
         return POLendUpgradeable(address(new ERC1967Proxy(address(implementation), data)));
     }
@@ -133,16 +133,7 @@ contract MemeverseLauncherPOLendIntegrationTest is Test, MemeverseLauncherTestHe
         POLendUpgradeable polendImplementation = new POLendUpgradeable();
         bytes memory polendData = abi.encodeCall(
             POLendUpgradeable.initialize,
-            (
-                address(this),
-                0.1 ether,
-                10 ether,
-                address(this),
-                launcherProxy,
-                address(realSplitter),
-                address(this),
-                10000
-            )
+            (address(this), 0.1 ether, 10 ether, address(this), launcherProxy, address(realSplitter), 10000)
         );
         realPolend = POLendUpgradeable(address(new ERC1967Proxy(address(polendImplementation), polendData)));
 

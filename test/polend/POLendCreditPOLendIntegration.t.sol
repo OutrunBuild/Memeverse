@@ -16,7 +16,6 @@ import {IPOLend} from "../../src/polend/interfaces/IPOLend.sol";
 import {IMemeverseLauncher} from "../../src/verse/interfaces/IMemeverseLauncher.sol";
 import {MintableToken, BurnableMockERC20} from "../mocks/polend/POLendMocks.sol";
 import {MockPOL} from "../mocks/polend/MockPOL.sol";
-import {MockGenesisCreditRegistry} from "../mocks/credit/MockGenesisCreditRegistry.sol";
 import {MockGenesisCreditEndpoint} from "../mocks/credit/MockGenesisCreditEndpoint.sol";
 import {PausableBurnableMockERC20} from "../mocks/credit/PausableBurnableMockERC20.sol";
 
@@ -232,7 +231,6 @@ contract GenesisCreditPOLendIntegration is Test {
     MockPOL internal pol;
     IntegrationLauncher internal launcher;
     IntegrationSplitter internal splitter;
-    MockGenesisCreditRegistry internal creditFactory;
     POLendUpgradeable internal polend;
 
     event ClaimRefund(uint256 indexed verseId, address indexed user, address indexed to, uint256 refundedAmount);
@@ -258,11 +256,9 @@ contract GenesisCreditPOLendIntegration is Test {
         launcher.setGenesisFunds(VERSE_ID, 1_000 ether);
         launcher.setMinTotalFund(address(uAsset), 1_000 ether);
 
-        creditFactory = new MockGenesisCreditRegistry();
-        creditFactory.setCreditOf(address(uAsset), address(credit));
-
         // interestRate = 0.1e18 => debt = interest * 10; leveragedDebtFactor = 10e18.
-        polend = _deployPOLend(1e17, 10e18, address(this), address(launcher), address(splitter), address(creditFactory));
+        polend = _deployPOLend(1e17, 10e18, address(this), address(launcher), address(splitter));
+        polend.setCredit(address(uAsset), address(credit));
         // Wire the launcher mock back to POLendUpgradeable so `changeStage` can read the real aggregate interest
         // for the launch-gate simulation.
         launcher.setPolend(address(polend));
@@ -277,12 +273,9 @@ contract GenesisCreditPOLendIntegration is Test {
         uint256 leveragedDebtFactor,
         address treasury,
         address launcher_,
-        address splitter_,
-        address creditFactory_
+        address splitter_
     ) internal returns (POLendUpgradeable) {
-        return _deployPOLendWithRatio(
-            interestRate, leveragedDebtFactor, treasury, launcher_, splitter_, creditFactory_, 10000
-        );
+        return _deployPOLendWithRatio(interestRate, leveragedDebtFactor, treasury, launcher_, splitter_, 10000);
     }
 
     function _deployPOLendWithRatio(
@@ -291,22 +284,12 @@ contract GenesisCreditPOLendIntegration is Test {
         address treasury,
         address launcher_,
         address splitter_,
-        address creditFactory_,
         uint256 creditDebtCapRatio
     ) internal returns (POLendUpgradeable) {
         POLendUpgradeable impl = new POLendUpgradeable();
         bytes memory data = abi.encodeCall(
             POLendUpgradeable.initialize,
-            (
-                address(this),
-                interestRate,
-                leveragedDebtFactor,
-                treasury,
-                launcher_,
-                splitter_,
-                creditFactory_,
-                creditDebtCapRatio
-            )
+            (address(this), interestRate, leveragedDebtFactor, treasury, launcher_, splitter_, creditDebtCapRatio)
         );
         return POLendUpgradeable(address(new ERC1967Proxy(address(impl), data)));
     }
@@ -598,9 +581,9 @@ contract GenesisCreditPOLendIntegration is Test {
 
     function test_CreditDebtCapRatio5000_BlocksExcessCreditWhileRealLeverageUnblocked() external {
         uint256 verseId = 3;
-        POLendUpgradeable polend50 = _deployPOLendWithRatio(
-            1e17, 10e18, address(this), address(launcher), address(splitter), address(creditFactory), 5000
-        );
+        POLendUpgradeable polend50 =
+            _deployPOLendWithRatio(1e17, 10e18, address(this), address(launcher), address(splitter), 5000);
+        polend50.setCredit(address(uAsset), address(credit));
         polend50.setMaxSettlementDustReserve(address(uAsset), MAX_DUST);
         launcher.setVerseUAsset(verseId, address(uAsset));
         launcher.setGenesisFunds(verseId, 0);
@@ -1008,13 +991,11 @@ contract GenesisCreditPOLendIntegration is Test {
     function test_RealGenesisCredit_EscrowAndRefundRoundTrip() external {
         MockGenesisCreditEndpoint endpoint = new MockGenesisCreditEndpoint();
         GenesisCredit realCredit = new GenesisCredit("RealCredit", "RC", address(endpoint), address(this));
-        // Sink registration must precede the first mint (an empty sink set halts minting).
+        // POLend is registered as a sink for escrow/refund movement; standalone minting no longer requires one.
         realCredit.setCreditSink(address(polend), true);
         realCredit.setMintCap(address(this), type(uint256).max);
 
-        MockGenesisCreditRegistry realFactory = new MockGenesisCreditRegistry();
-        realFactory.setCreditOf(address(uAsset), address(realCredit));
-        polend.setCreditFactory(address(realFactory));
+        polend.setCredit(address(uAsset), address(realCredit));
 
         realCredit.mint(BOB, 5 ether);
         vm.prank(BOB);
@@ -1046,9 +1027,7 @@ contract GenesisCreditPOLendIntegration is Test {
         realCredit.setCreditSink(address(polend), true);
         realCredit.setMintCap(address(this), type(uint256).max);
 
-        MockGenesisCreditRegistry realFactory = new MockGenesisCreditRegistry();
-        realFactory.setCreditOf(address(uAsset), address(realCredit));
-        polend.setCreditFactory(address(realFactory));
+        polend.setCredit(address(uAsset), address(realCredit));
 
         // Mixed participant: 10 ether real interest + 5 ether real-credit interest.
         uAsset.mint(BOB, 10 ether);
@@ -1119,9 +1098,7 @@ contract GenesisCreditPOLendIntegration is Test {
         realCredit.setCreditSink(address(polend), true);
         realCredit.setMintCap(address(this), type(uint256).max);
 
-        MockGenesisCreditRegistry realFactory = new MockGenesisCreditRegistry();
-        realFactory.setCreditOf(address(uAsset), address(realCredit));
-        polend.setCreditFactory(address(realFactory));
+        polend.setCredit(address(uAsset), address(realCredit));
 
         if (bobAmount != 0) realCredit.mint(BOB, bobAmount);
     }
@@ -1238,14 +1215,13 @@ contract GenesisCreditPOLendIntegration is Test {
         vm.prank(BOB);
         polend.leveragedGenesisWithCredit(VERSE_ID, 2 ether, BOB);
 
-        // The market cache must survive factory replacement after the first direct credit entry.
-        MockGenesisCreditRegistry switchedFactory = new MockGenesisCreditRegistry();
-        polend.setCreditFactory(address(switchedFactory));
+        // The market cache must survive credit mapping changes after the first direct credit entry.
+        polend.setCredit(address(uAsset), address(0));
         vm.prank(CREDIT_ROUTER);
         routed.leveragedGenesisWithCreditFor(VERSE_ID, 3 ether, BOB);
 
         IPOLend.LendMarket memory market = polend.getLendMarket(VERSE_ID);
-        assertEq(market.creditToken, address(realCredit), "cached credit token survives factory switch");
+        assertEq(market.creditToken, address(realCredit), "cached credit token survives mapping change");
         assertEq(polend.getTotalCreditInterest(VERSE_ID), 5 ether, "direct and routed entries share the ledger");
 
         // Total debt capacity still has headroom, but the credit sub-cap is saturated.

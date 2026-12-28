@@ -16,7 +16,7 @@ import {POLendUpgradeable} from "../../src/polend/POLendUpgradeable.sol";
 import {IPOLend} from "../../src/polend/interfaces/IPOLend.sol";
 
 import {BurnableMockERC20, MintableToken} from "../mocks/polend/POLendMocks.sol";
-import {MockGenesisCreditRegistry} from "../mocks/credit/MockGenesisCreditRegistry.sol";
+import {MockGenesisCredit} from "../mocks/credit/MockGenesisCredit.sol";
 import {POLendStorageHelper} from "../mocks/polend/POLendStorageHelper.sol";
 import {SettlementResultLauncher} from "../mocks/polend/POLendReserveMocks.sol";
 
@@ -60,7 +60,6 @@ abstract contract POLendSharedReserveFixture is Test, POLendStorageHelper {
                 address(this), // protocolTreasury
                 address(launcher),
                 address(0xD12), // polSplitter stub
-                address(this), // creditFactory (replaced per-test)
                 10000 // creditDebtCapRatio
             )
         );
@@ -268,11 +267,9 @@ contract POLendMixedCreditPathFuzz is POLendSharedReserveFixture {
         creditAmount = uint128(bound(creditAmount, 0, 50 ether));
         vm.assume(realAmount + creditAmount > 0);
 
-        // Credit path: factory resolves a credit token for this uAsset; CAROL holds it.
-        MockGenesisCreditRegistry factory = new MockGenesisCreditRegistry();
-        BurnableMockERC20 credit = new BurnableMockERC20("CREDIT", "CREDIT");
-        factory.setCreditOf(address(uAsset), address(credit));
-        polend.setCreditFactory(address(factory));
+        // Credit path: bind a credit token for this uAsset; CAROL holds it.
+        BurnableMockERC20 credit = new MockGenesisCredit("CREDIT", "CREDIT");
+        polend.setCredit(address(uAsset), address(credit));
         credit.mint(CAROL, creditAmount);
         vm.prank(CAROL);
         credit.approve(address(polend), creditAmount);

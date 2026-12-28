@@ -686,12 +686,11 @@ Splitter 给 POLendUpgradeable 的 allowance 只在 `preRedeemedPT > 0` 时设�
 - `protocolTreasury`
 - `launcher`
 - `splitter`
-- `creditFactory`（`GenesisCreditRegistry` 地址，用于按 `uAsset` 查 GenesisCredit 地址）
 - `creditDebtCapRatio`（单 Verse Credit 债务子上限比例，单位 bps，合法域 `[0, 10000]`，推荐部署默认值 `5000` = 50%）
 
-`protocolTreasury` 必须非零。
+`protocolTreasury` 必须非零。`creditTokens` 不在 `initialize` 参数列表内：初始为空映射（`uAsset -> credit` 全零，`creditOf(uAsset)` 读取），由 owner 后续经 `setCredit` 绑定/解绑。
 
-`creditFactory` 是可选运行态：若首次解析时该 `uAsset` 未部署对应 GenesisCredit，两个 Credit 入口均 revert `NoCreditForUAsset`，正常 `leveragedGenesis` 路径不受影响。`creditFactory` setter（owner-only）emit `CreditFactoryChanged(old, new)`。
+`creditOf(uAsset)` 是可选运行态：若首次解析时该 `uAsset` 未绑定对应 GenesisCredit，两个 Credit 入口均 revert `NoCreditForUAsset`，正常 `leveragedGenesis` 路径不受影响。`setCredit` setter（owner-only）在绑定、替换或解绑时 emit `CreditTokenChanged(uAsset, oldCredit, newCredit)`（`newCredit == address(0)` 为解绑）。
 
 `fullPrecisionMulDiv(leveragedDebtFactor, interestRate, 1) >= 1e36`。market 注册在复制当前默认配置前校验该约束；全局配置 setter 也必须保持同一约束，保证后续注册可用。`initialize` 输入的 `leveragedDebtFactor` 还必须满足 `<= MAX_LEVERAGED_DEBT_FACTOR`，其中 `MAX_LEVERAGED_DEBT_FACTOR = uint128.max * 1e18`；超出即 `InvalidConfig`。
 
@@ -730,12 +729,17 @@ Splitter 给 POLendUpgradeable 的 allowance 只在 `preRedeemedPT > 0` 时设�
 - 只影响之后执行的 market 注册检查、reserve credit 容量和 `executeGlobalSettlement` reserve 可用余额校验
 - 事件 `event SettlementDustReserveConfigured(address indexed uAsset, uint128 oldMaxReserve, uint128 newMaxReserve);`
 
-`setCreditFactory(newFactory)`：
+`setCredit(uAsset, newCredit)`：
 
 - 仅 owner
-- `newFactory != address(0)`
-- 替换 `GenesisCreditRegistry` 地址指针，影响两个 Credit 入口首次按 `uAsset` 查 GenesisCredit 的路径；只影响未来 credit 路径解析，正常 `leveragedGenesis` 路径与已锁定 `market.creditToken` 的 verse 不受影响
-- 事件 `event CreditFactoryChanged(address indexed oldFactory, address indexed newFactory);`
+- `uAsset != address(0)`（否则 `ZeroInput`）
+- `newCredit != address(0)` 时：
+  - `newCredit != uAsset`（否则 `InvalidConfig`，禁止把 uAsset 自身绑定为 credit token）
+  - `uAsset` 与 `newCredit` 的 `decimals()` 均为 18（否则 `CreditDecimalsMismatch(uint8 uAssetDecimals, uint8 creditDecimals)`）
+  - 只读 `IGenesisCredit` 账务探针：`mintCap(address(this))` / `minted(address(this))` / `remainingMintCap(address(this))` 必须自洽，即 `remainingMintCap(address(this)) == (cap > minted ? cap - minted : 0)`（不匹配 revert `InvalidConfig`；无该接口的普通 ERC20 或无代码地址在接口调用处失败回滚）。不要求此时已注册 sink，因为 `setCredit` 可先于 `setCreditSink` 调用；该探针防止把普通 ERC20 误绑并永久缓存进冷 Verse
+- `newCredit == address(0)` 解绑仅要求 `uAsset != address(0)`
+- 写入或解绑内部 `uAsset -> credit` 绑定映射，影响两个 Credit 入口首次按该 `uAsset` 解析 GenesisCredit 的路径；只影响未来冷 Verse 的首次解析，正常 `leveragedGenesis` 路径与已锁定 `market.creditToken` 的 verse 不受影响（解绑不清除已缓存的 `market.creditToken`）
+- 事件 `event CreditTokenChanged(address indexed uAsset, address indexed oldCredit, address indexed newCredit);`
 
 `setCreditRouter(newRouter)` 仅 owner 可调用，暂停期间仍可配置。唯一的 `creditRouter` 默认零值，不增加初始化参数。设置非零地址启用或轮换，清零禁用，变更时发出 `CreditRouterChanged(oldRouter, newRouter)`。原地址立即失去转发权限，直连、存量账务和退款不受影响。
 
@@ -780,7 +784,7 @@ Splitter 给 POLendUpgradeable 的 allowance 只在 `preRedeemedPT > 0` 时设�
 | `setDefaultInterestRate` | owner | 任意 | `0 < newRate <= 1e18`；当前 `leveragedDebtFactor` 与 `newRate` 满足杠杆约束 | 仅影响未来注册 market |
 | `setLeveragedDebtFactor` | owner | 任意 | `newFactor != 0`；`newFactor <= uint128.max * 1e18`；`newFactor` 与当前 `defaultInterestRate` 满足杠杆约束 | 仅影响可继续新增杠杆创世的 `None / Genesis` market 后续 `debtCap` / `remainingAdditionalInterest`（并同步缩放 `creditDebtCap` 与 `remainingAdditionalCreditInterest`，因 `creditDebtCap = Math.mulDiv(effectiveDebtCap, creditDebtCapRatio, BPS_BASE)`） |
 | `setMaxSettlementDustReserve` | owner | 任意 | `uAsset != address(0)`，`maxReserve > 0`，且下调时当前 `reserve <= maxReserve` | 配置该 `uAsset` 全局 settlement dust reserve 上限；不支持用 0 作为 launch-supported 运行模式 |
-| `setCreditFactory` | owner | 任意 | `newFactory != address(0)` | 替换 `GenesisCreditRegistry` 地址指针，影响两个 Credit 入口首次按 `uAsset` 查 GenesisCredit 的路径;emit `CreditFactoryChanged` |
+| `setCredit` | owner | 任意 | `uAsset != address(0)`；非零 `newCredit` 时 `newCredit != uAsset`（否则 `InvalidConfig`）、`uAsset` 与 `newCredit` 均为 18 decimals（否则 `CreditDecimalsMismatch`），且只读 `IGenesisCredit` 探针 `remainingMintCap(address(this)) == (cap > minted ? cap - minted : 0)`（不匹配或无接口 revert `InvalidConfig`/调用失败） | 绑定、替换或解绑 `uAsset -> credit` 映射，影响未来冷 Verse 首次解析；已缓存 `market.creditToken` 不受影响；emit `CreditTokenChanged` |
 | `setCreditRouter` | owner | 任意 | 允许零值 | 更换或撤销唯一转发地址，变更时发出 `CreditRouterChanged` |
 | `setCreditDebtCapRatio` | owner | 任意 | `newRatio <= 10000`（`BPS_BASE`；超出 `InvalidConfig`） | 非追溯调整单 Verse Credit 债务子上限比例（`0` 暂停新增 Credit、`10000` 禁用独立子上限）;emit `CreditDebtCapRatioChanged` |
 | upgrade authorization | owner（UUPS `_authorizeUpgrade`） | 按升级框架 | 新实现初始化与存储布局必须兼容 | 不改变既有 market 语义 |
@@ -806,12 +810,12 @@ Splitter 给 POLendUpgradeable 的 allowance 只在 `preRedeemedPT > 0` 时设�
 
 `initialize(...)` 是 proxy 初始化入口，用于部署编排和升级工具，不属于 Launcher / POLendUpgradeable / POLSplitterUpgradeable 运行期集成接口。`IPOLend` 与 `IPOLSplitter` 表达 runtime integration ABI；若部署脚本需要强类型 initializer，可使用单独的 initializer-only interface，不能把初始化入口误解为 per-verse 产品动作。
 
-两个 runtime integration ABI 清单逐项镜像 `IPOLend` 与 `IPOLSplitter`；`POLendUpgradeable` 与 `POLSplitterUpgradeable` 合约上另存在未纳入两接口的 accessor（`POLendUpgradeable` 的 `defaultInterestRate` / `leveragedDebtFactor` / `treasury` / `launcher` / `splitter` / `creditFactory` / `totalInterestPaid` / `residualStates`，以及 `POLSplitterUpgradeable` 的 `principalTokenImplementation` / `yieldTokenImplementation`），不在本清单收录口径内。
+两个 runtime integration ABI 清单逐项镜像 `IPOLend` 与 `IPOLSplitter`；`POLendUpgradeable` 与 `POLSplitterUpgradeable` 合约上另存在未纳入两接口的 accessor（`POLendUpgradeable` 的 `defaultInterestRate` / `leveragedDebtFactor` / `treasury` / `launcher` / `splitter` / `totalInterestPaid` / `residualStates`，以及 `POLSplitterUpgradeable` 的 `principalTokenImplementation` / `yieldTokenImplementation`），不在本清单收录口径内。
 
 `POLendUpgradeable` deployment / proxy 初始化 ABI：
 
 ```solidity
-function initialize(address initialOwner, uint256 interestRate_, uint256 leveragedDebtFactor_, address treasury_, address launcher_, address splitter_, address creditFactory_, uint256 creditDebtCapRatio_) external;
+function initialize(address initialOwner, uint256 interestRate_, uint256 leveragedDebtFactor_, address treasury_, address launcher_, address splitter_, uint256 creditDebtCapRatio_) external;
 ```
 
 `POLendUpgradeable` runtime integration ABI（`LeveragedDebtInfo` 已扩展为 9 字段，精确定义见 [core.md §7](core.md)）：
@@ -822,7 +826,7 @@ function leveragedGenesis(uint256 verseId, uint256 interestAmount, address user)
 function leveragedGenesisWithCredit(uint256 verseId, uint256 creditAmount, address user) external returns (uint256 borrowedAmount);
 function leveragedGenesisWithCreditFor(uint256 verseId, uint256 creditAmount, address user) external returns (uint256 borrowedAmount);
 function setCreditRouter(address newRouter) external;
-function setCreditFactory(address creditFactory) external;
+function setCredit(address uAsset, address newCredit) external;
 function setCreditDebtCapRatio(uint256 newRatio) external;
 function markRefundable(uint256 verseId) external;
 function finalizeLeveragedGenesis(uint256 verseId) external;
@@ -841,6 +845,7 @@ function setMaxSettlementDustReserve(address uAsset, uint128 maxReserve) externa
 function pause() external;
 function unpause() external;
 function creditRouter() external view returns (address);
+function creditOf(address uAsset) external view returns (address);
 function creditDebtCapRatio() external view returns (uint256);
 function getLendMarket(uint256 verseId) external view returns (LendMarket memory);
 function getTotalLeveragedDebt(uint256 verseId) external view returns (uint256);

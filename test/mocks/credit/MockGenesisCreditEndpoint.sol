@@ -10,6 +10,7 @@ import {
 /// @notice Minimal LayerZero endpoint stand-in supporting `setDelegate`, `quote`, and `send`.
 contract MockGenesisCreditEndpoint {
     address public delegate;
+    mapping(address oapp => address delegate_) internal _delegates;
     uint32 public lastDstEid;
     bytes32 public lastReceiver;
     bytes public lastMessage;
@@ -26,6 +27,13 @@ contract MockGenesisCreditEndpoint {
     function setDelegate(address delegate_) external {
         if (revertOnSetDelegate) revert("SET_DELEGATE_REVERTED");
         delegate = delegate_;
+        _delegates[msg.sender] = delegate_;
+    }
+
+    /// @notice LayerZero EndpointV2 `delegates(address)` readback for an OApp.
+    function delegates(address oapp) external view returns (address) {
+        address registered = _delegates[oapp];
+        return registered != address(0) ? registered : delegate;
     }
 
     function setQuoteNativeFee(uint256 nativeFee) external {

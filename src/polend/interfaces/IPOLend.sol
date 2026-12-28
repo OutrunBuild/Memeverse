@@ -28,8 +28,8 @@ interface IPOLend {
         MarketState state;
         // Cached GenesisCredit token address for this verse's uAsset, written on first
         // `leveragedGenesisWithCredit`. Locks the credit token identity at entry so finalize
-        // burn / claimRefund payout never re-resolve via a mutable creditFactory pointer
-        // (which could drift if `setCreditFactory` is changed mid-flight).
+        // burn / claimRefund payout never re-resolve via the mutable uAsset -> credit mapping
+        // (which could drift if `setCredit` is changed mid-flight).
         address creditToken;
     }
 
@@ -82,7 +82,7 @@ interface IPOLend {
     error SettlementDustReserveExceeded(uint256 amount, uint256 capacity);
     error SettlementDustInsufficient(uint256 deficit, uint256 availableReserve);
     /// @notice Reverts when `leveragedGenesisWithCredit` is called for a verse whose uAsset has no
-    ///         GenesisCredit token registered on the configured factory.
+    ///         GenesisCredit token bound in the POLend uAsset -> credit mapping.
     error NoCreditForUAsset();
 
     /// @notice Reverts when `leveragedGenesisWithCredit` is called with `msg.sender` different
@@ -93,10 +93,11 @@ interface IPOLend {
     ///      `DebtCapExceeded`, and `CreditDebtCapExceeded` for a mismatched payer.
     error CreditPayerMismatch(address payer, address user);
 
-    /// @notice Reverts when the verse uAsset or its resolved GenesisCredit token is not 18 decimals.
+    /// @notice Reverts when a GenesisCredit binding or first use involves a non-18-decimal token.
     /// @dev GenesisCredit is fixed at 18 decimals, so credit-path raw-unit accounting only stays
-    ///      correct when the verse uAsset is also 18 decimals. Checked once when a verse first
-    ///      resolves its credit token (`creditOf(uAsset)` succeeds) and before caching it.
+    ///      correct when both the uAsset and the credit token are 18 decimals. Enforced when
+    ///      `setCredit` binds a non-zero credit and again on the first credit entry before
+    ///      caching `market.creditToken`.
     error CreditDecimalsMismatch(uint8 uAssetDecimals, uint8 creditDecimals);
 
     event ProtocolTreasuryChanged(address indexed oldTreasury, address indexed newTreasury);
@@ -153,7 +154,11 @@ interface IPOLend {
     event ClaimResidual(
         uint256 indexed verseId, address indexed user, address indexed to, uint256 uAssetAmount, uint256 memecoinAmount
     );
-    event CreditFactoryChanged(address indexed oldFactory, address indexed newFactory);
+    /// @notice Emitted when the owner binds or unbinds the GenesisCredit token for a uAsset.
+    /// @param uAsset Universal asset whose credit binding changed.
+    /// @param oldCredit Previous credit token address (zero when previously unbound).
+    /// @param newCredit New credit token address (zero when unbound).
+    event CreditTokenChanged(address indexed uAsset, address indexed oldCredit, address indexed newCredit);
     /// @notice Emitted when the owner enables, rotates, or revokes the trusted Credit router.
     /// @param oldRouter Previous router address (zero when disabled).
     /// @param newRouter New router address (zero when disabled).
@@ -208,7 +213,14 @@ interface IPOLend {
 
     function setMaxSettlementDustReserve(address uAsset, uint128 maxReserve) external;
 
-    function setCreditFactory(address newFactory) external;
+    /// @notice Bind or unbind the GenesisCredit token for a uAsset (onlyOwner).
+    /// @dev Reverts `ZeroInput` when `uAsset` is zero. A non-zero `newCredit` requires both the
+    ///      uAsset and credit token to report 18 decimals, otherwise reverts
+    ///      `CreditDecimalsMismatch`. Passing address(0) unbinds the uAsset for future cold
+    ///      markets; an already cached `market.creditToken` remains unchanged.
+    /// @param uAsset Universal asset key.
+    /// @param newCredit Credit token address, or zero to unbind.
+    function setCredit(address uAsset, address newCredit) external;
 
     /// @notice Set the single trusted address allowed to call `leveragedGenesisWithCreditFor`.
     /// @dev Zero disables routed credit entry without affecting the direct self-only entry.
@@ -238,7 +250,8 @@ interface IPOLend {
     ///      cap `DebtCapExceeded()`, then single-verse credit sub-cap `CreditDebtCapExceeded()` where
     ///      `previewCreditDebt > Math.mulDiv(effectiveDebtCap, creditDebtCapRatio, 10000)` (equivalently
     ///      `nextTotalCreditInterest > ((creditDebtCap + 1) * rate - 1) / 1e18`). Also reverts
-    ///      `NoCreditForUAsset()` / `CreditDecimalsMismatch` when first resolving the verse credit token.
+    ///      `NoCreditForUAsset()` when the uAsset has no bound credit token, and
+    ///      `CreditDecimalsMismatch` when first resolving a bound non-18-decimal token.
     /// @param verseId Memeverse identifier.
     /// @param creditAmount Amount of GenesisCredit to escrow as interest.
     /// @param user Address credited with the leveraged position (must equal `msg.sender`).
@@ -303,6 +316,11 @@ interface IPOLend {
     /// @notice Returns the single-verse GenesisCredit debt sub-cap ratio in basis points (`0..10000`).
     /// @return Configured ratio applied to the clamped effective debt cap.
     function creditDebtCapRatio() external view returns (uint256);
+
+    /// @notice Returns the GenesisCredit token bound to `uAsset`, or zero when unbound.
+    /// @param uAsset Universal asset key.
+    /// @return credit Bound credit token address.
+    function creditOf(address uAsset) external view returns (address credit);
 
     /// @notice Returns the trusted address allowed to route Credit entries, or zero when disabled.
     /// @return Configured credit router address.

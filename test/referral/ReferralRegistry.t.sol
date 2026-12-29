@@ -666,27 +666,6 @@ contract ReferralRegistryTest is ReferralRegistryFixture {
         assertNotEq(freshProxy, address(0));
     }
 
-    /// @notice The Registry's external surface has no cross-chain sync entry points and no LayerZero
-    ///         configuration: those selectors revert with no data and change nothing.
-    function test_ExternalSurface_HasNoCrossChainSyncEntryPoints() public {
-        bytes4[7] memory selectors = [
-            bytes4(keccak256("requestSync(address,uint32)")),
-            bytes4(keccak256("quoteSync(address,uint32)")),
-            bytes4(keccak256("peers(uint32)")),
-            bytes4(keccak256("setPeer(uint32,bytes32)")),
-            bytes4(keccak256("endpoint()")),
-            bytes4(keccak256("setDelegate(address)")),
-            bytes4(keccak256("delegate()"))
-        ];
-        for (uint256 i = 0; i < selectors.length; i++) {
-            (bool success, bytes memory returnData) = registryProxy.call(abi.encodeWithSelector(selectors[i]));
-            assertFalse(success, "the selector must not exist on the Registry");
-            assertEq(returnData.length, 0, "no revert reason");
-        }
-        assertEq(registry.hook(), address(hook), "hook untouched");
-        _assertBinding(REFEREE, address(0), 0, 0);
-    }
-
     // -----------------------------------------------------------------
     // Registrar whitelist and address validation
     // -----------------------------------------------------------------

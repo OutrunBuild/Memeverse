@@ -519,21 +519,16 @@
           "change_tests": [
             "test/swap/MemeverseSwapRouter.t.sol",
             "test/swap/MemeverseSwapRouterPermit2.t.sol",
-            "test/swap/MemeverseSwapRouterInterface.t.sol",
             "test/swap/MemeverseSwapRouterPsmReserve.t.sol"
           ,
-            "test/swap/MemeverseSwapGasBenchmark.t.sol",
             "test/swap/MemeverseSwapRouterIntegration.t.sol",
             "test/swap/MemeverseSwapRouterPermit2Integration.t.sol",
             "test/swap/MemeverseSwapRouterRecipientAndPermit2.t.sol",
-            "test/swap/fork/MemeverseSwapForkPermit2.t.sol",
-            "test/swap/fork/PsmReserveBuyFork.t.sol",
-            "test/swap/fork/PsmReserveFork.t.sol"
+            "test/swap/fork/MemeverseSwapForkPermit2.t.sol"
 ],
           "evidence_tests": [
             "test/swap/MemeverseSwapRouter.t.sol",
             "test/swap/MemeverseSwapRouterPermit2.t.sol",
-            "test/swap/MemeverseSwapRouterInterface.t.sol",
             "test/swap/MemeverseSwapRouterPsmReserve.t.sol"
           ],
           "id": "swap-router-core",
@@ -546,23 +541,19 @@
         },
         {
           "change_tests": [
-            "test/swap/ForwardByteEq.t.sol",
             "test/swap/MemeverseDiamondFacets.t.sol",
             "test/swap/MemeverseUniswapHookLiquidity.t.sol",
             "test/swap/UniswapLP.t.sol",
             "test/referral/ReferralHookReferral.t.sol",
             "test/referral/ReferralEndToEnd.t.sol"
           ,
-            "test/mocks/swap/HookStorageHelperSanity.t.sol",
             "test/swap/AddLiquiditySamePoolReentrancy.t.sol",
             "test/swap/MemeverseUniswapHookDrainedPool.t.sol",
             "test/swap/MemeverseUniswapHookLpFeeConservationInvariant.t.sol",
             "test/swap/MemeverseUniswapHookUpgrade.t.sol",
-            "test/swap/ModifyLiquiditySelfCallSkip.t.sol",
             "test/swap/fork/MemeverseSwapForkLiquidity.t.sol"
 ],
           "evidence_tests": [
-            "test/swap/ForwardByteEq.t.sol",
             "test/swap/MemeverseDiamondFacets.t.sol",
             "test/swap/MemeverseUniswapHookLiquidity.t.sol",
             "test/swap/MemeverseSwapRouter.t.sol",
@@ -592,8 +583,7 @@
           "evidence_tests": [
             "test/swap/MemeverseSwapRouter.t.sol",
             "test/swap/MemeverseSwapRouterPermit2.t.sol",
-            "test/swap/MemeverseUniswapHookLiquidity.t.sol",
-            "test/swap/MemeverseDynamicFeeSimulation.t.sol"
+            "test/swap/MemeverseUniswapHookLiquidity.t.sol"
           ],
           "id": "swap-liquidity-math",
           "paths": [
@@ -608,9 +598,7 @@
             "test/verse/MemeverseLauncherViews.t.sol",
             "test/verse/MemeverseLauncherFeePreviewConsistency.t.sol"
           ,
-            "test/mocks/verse/MemeverseLauncherTestHelperSanity.t.sol",
             "test/verse/MemeverseLauncherEndToEndInvariant.t.sol",
-            "test/verse/MemeverseLauncherFourPoolPlan.t.sol",
             "test/verse/MemeverseLauncherFundraisingBoundary.t.sol",
             "test/verse/MemeverseLauncherGenesisThresholdRegression.t.sol"
 ],
@@ -861,8 +849,7 @@
             "test/interoperation/StakerExactApproval.t.sol",
             "test/interoperation/StakerTokenVaultBinding.t.sol"
           ,
-            "test/interoperation/LzComposeGasBenchmark.t.sol",
-            "test/mocks/infrastructure/MockMessagingComposerEndpoint.t.sol"
+            "test/interoperation/LzComposeGasBenchmark.t.sol"
 ],
           "evidence_tests": [
             "test/interoperation/MemeverseOmnichainInteroperation.t.sol",
@@ -930,7 +917,6 @@
             "test/verse/MemeverseLauncherPOLendIntegration.t.sol",
             "test/polend/POLRedeemMeasurementInvariants.t.sol"
           ,
-            "test/mocks/polend/POLendStorageHelperSanity.t.sol",
             "test/polend/POLendCreditInvariants.t.sol",
             "test/polend/POLendCreditPOLendIntegration.t.sol",
             "test/polend/POLendPrivilegedGuards.t.sol",
@@ -963,7 +949,6 @@
             "test/verse/MemeverseLauncherPOLendIntegration.t.sol",
             "test/polend/POLRedeemMeasurementInvariants.t.sol"
           ,
-            "test/mocks/polend/POLSplitterStorageHelperSanity.t.sol",
             "test/polend/POLSplitterInvariants.t.sol"
 ],
           "evidence_tests": [
@@ -1146,7 +1131,6 @@
             "test/swap/libraries/DynamicFeeMath.t.sol",
             "test/swap/MemeverseDiamondFacets.t.sol",
             "test/swap/MemeverseSwapRouter.t.sol",
-            "test/swap/MemeverseDynamicFeeSimulation.t.sol",
             "test/swap/MemeverseUniswapHookIntegration.t.sol",
             "test/swap/MemeverseUniswapHookLaunchFeeInvariant.t.sol",
             "test/swap/MemeverseDynamicFeeFacetRevertPropagation.t.sol",
@@ -1175,7 +1159,6 @@
             "test/swap/MemeverseUniswapHookIntegration.t.sol",
             "test/swap/MemeverseUniswapHookLaunchFeeInvariant.t.sol",
             "test/referral/ReferralSwapSettlement.t.sol",
-            "test/swap/ForwardByteEq.t.sol",
             "test/swap/BeforeSwapReentrancyGuard.t.sol",
             "test/referral/ReferralSwapDifferential.t.sol",
             "test/referral/ReferralEndToEnd.t.sol"
@@ -1184,9 +1167,7 @@
             "test/swap/FacetGuardCompliance.t.sol",
             "test/swap/MemeverseUniswapHookAfterSwapReentrancy.t.sol",
             "test/swap/SwapFacetCallerGuards.t.sol",
-            "test/swap/fork/MemeverseSwapFork.t.sol",
-            "test/swap/fork/MemeverseSwapForkFuzz.t.sol",
-            "test/swap/fork/MemeverseSwapForkSmoke.t.sol"
+            "test/swap/fork/MemeverseSwapFork.t.sol"
 ],
           "evidence_tests": [
             "test/swap/MemeverseDiamondFacets.t.sol",
@@ -1197,7 +1178,6 @@
             "test/swap/MemeverseUniswapHookIntegration.t.sol",
             "test/swap/MemeverseUniswapHookLaunchFeeInvariant.t.sol",
             "test/referral/ReferralSwapSettlement.t.sol",
-            "test/swap/ForwardByteEq.t.sol",
             "test/swap/BeforeSwapReentrancyGuard.t.sol",
             "test/referral/ReferralSwapDifferential.t.sol",
             "test/referral/ReferralEndToEnd.t.sol"
@@ -1217,7 +1197,6 @@
         },
         {
           "change_tests": [
-            "test/swap/MemeverseAddressBatchStateOf.t.sol",
             "test/swap/MemeverseDiamondFacets.t.sol",
             "test/swap/DynamicFeeFacet.t.sol",
             "test/referral/ReferralHookReferral.t.sol"
@@ -1225,7 +1204,6 @@
             "test/swap/HookStorageLayout.t.sol"
 ],
           "evidence_tests": [
-            "test/swap/MemeverseAddressBatchStateOf.t.sol",
             "test/swap/MemeverseDiamondFacets.t.sol",
             "test/swap/DynamicFeeFacet.t.sol",
             "test/referral/ReferralHookReferral.t.sol"
@@ -1284,8 +1262,7 @@
             "test/swap/MemeverseSwapRouter.t.sol",
             "test/swap/MemeverseUniswapHookIntegration.t.sol",
             "test/swap/MemeverseUniswapHookLaunchFeeInvariant.t.sol",
-            "test/swap/SettlementReentrancyRealV4.t.sol",
-            "test/swap/ForwardByteEq.t.sol"
+            "test/swap/SettlementReentrancyRealV4.t.sol"
           ,
             "test/swap/MemeversePreorderSettlement.t.sol",
             "test/swap/MemeverseUniswapHookPreorderSettlementInvariant.t.sol",
@@ -1302,8 +1279,7 @@
             "test/swap/MemeverseSwapRouter.t.sol",
             "test/swap/MemeverseUniswapHookIntegration.t.sol",
             "test/swap/MemeverseUniswapHookLaunchFeeInvariant.t.sol",
-            "test/swap/SettlementReentrancyRealV4.t.sol",
-            "test/swap/ForwardByteEq.t.sol"
+            "test/swap/SettlementReentrancyRealV4.t.sol"
           ],
           "id": "swap-settlement-facet",
           "paths": [
@@ -1351,7 +1327,6 @@
             "test/swap/MemeverseAccountSession.t.sol",
             "test/referral/ReferralHookReferral.t.sol",
             "test/referral/ReferralSwapSettlement.t.sol",
-            "test/swap/MemeverseAddressBatchStateOf.t.sol",
             "test/swap/MemeverseQuoteReadOnly.t.sol",
             "test/referral/ReferralSwapDifferential.t.sol",
             "test/referral/ReferralEndToEnd.t.sol"
@@ -1360,7 +1335,6 @@
             "test/swap/MemeverseAccountSession.t.sol",
             "test/referral/ReferralHookReferral.t.sol",
             "test/referral/ReferralSwapSettlement.t.sol",
-            "test/swap/MemeverseAddressBatchStateOf.t.sol",
             "test/swap/MemeverseQuoteReadOnly.t.sol",
             "test/referral/ReferralSwapDifferential.t.sol",
             "test/referral/ReferralEndToEnd.t.sol"

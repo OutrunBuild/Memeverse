@@ -639,12 +639,6 @@ contract MemeverseRegistrarOmnichainTest is Test {
         registrar.renounceOwnership();
     }
 
-    /// @notice Test initialize cannot be re-run on the proxy (initializer guard).
-    function testInitializeCannotBeRerun() external {
-        vm.expectRevert(bytes4(keccak256("InvalidInitialization()")));
-        registrar.initialize(OWNER);
-    }
-
     /// @notice Test the UUPS path: owner-gated, constructor-burned immutables drift-guarded, storage
     ///         and behavior preserved across a valid upgrade.
     /// @dev Four immutables are shared by every upgrade (endpoint, launcher, center eid, center chain

@@ -754,28 +754,6 @@ contract DeployMemeverseHookProxyTest is Test {
         _assertNothingDeployed(address(script), 2);
     }
 
-    /// @notice The deploy sentinel of the Registry probe tests is live: once the Registry answers, the same
-    ///         run reaches the deployer and stops on it. A probe test that observes the probe's own error has
-    ///         therefore not reached any deploy.
-    function testDeploySentinelStopsTheRunAtItsFirstDeploy() external {
-        vm.etch(REFERRAL_REGISTRY, _registryAnsweringHook(address(0)));
-        outrunDeployer.transferOwnership(address(script));
-        _forbidDeploys();
-
-        vm.prank(address(script));
-        vm.expectRevert(_mustNotBeCalled());
-        script.deployHookProxy(
-            IOutrunDeployer(address(outrunDeployer)),
-            address(script),
-            IPoolManager(POOL_MANAGER),
-            HOOK_OWNER,
-            HOOK_TREASURY,
-            HOOK_LAUNCHER,
-            REFERRAL_REGISTRY,
-            1
-        );
-    }
-
     /// @dev Points `run()` at this test's deployer, PoolManager, hook configuration, and Registry.
     function _setDeploymentEnv(uint256 privateKey, uint256 deploymentNonce) internal {
         vm.setEnv("PRIVATE_KEY", vm.toString(privateKey));

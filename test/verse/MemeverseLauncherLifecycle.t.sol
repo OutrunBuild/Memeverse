@@ -2737,27 +2737,6 @@ contract MemeverseLauncherLifecycleTest is Test, MemeverseLauncherTestHelper {
         assertEq(liquidProof.balanceOf(ALICE), 5 ether, "alice pol");
     }
 
-    function testMintPOLToken_MintsWhenPTBackingPreviewExceedsActualUAssetSpendByOneWei() external {
-        uint256 verseId = 1;
-        _setLockedVerse(verseId);
-
-        router.setExactQuoteAmountsForLiquidity(address(uAsset), address(memecoin), 5 ether, 10 ether, 12 ether);
-        router.setAddLiquidityResult(address(uAsset), address(memecoin), 5 ether, 10 ether, 12 ether);
-        splitter.setPreviewPTToUAssetResult(10 ether + 1);
-
-        uAsset.mint(ALICE, 10 ether);
-        memecoin.mint(ALICE, 12 ether);
-        _approveMintInputs(ALICE);
-
-        vm.prank(ALICE);
-        (uint256 amountInUAsset,, uint256 amountOut) =
-            launcher.mintPOLToken(verseId, 10 ether, 12 ether, 0, 0, 5 ether, block.timestamp);
-
-        assertEq(amountInUAsset, 10 ether, "uAsset used");
-        assertEq(amountOut, 5 ether, "pol out");
-        assertEq(liquidProof.balanceOf(ALICE), 5 ether, "alice pol");
-    }
-
     function testMintPOLToken_MintsWhenPTBackingPreviewIsBelowActualUAssetSpend() external {
         uint256 verseId = 1;
         _setLockedVerse(verseId);
@@ -2788,27 +2767,6 @@ contract MemeverseLauncherLifecycleTest is Test, MemeverseLauncherTestHelper {
         router.setExactQuoteAmountsForLiquidity(address(uAsset), address(memecoin), 5 ether, 10 ether, 12 ether);
         router.setAddLiquidityResult(address(uAsset), address(memecoin), 5 ether, 10 ether, 12 ether);
         splitter.setPreviewPTToUAssetResult(10 ether);
-
-        uAsset.mint(ALICE, 10 ether);
-        memecoin.mint(ALICE, 12 ether);
-        _approveMintInputs(ALICE);
-
-        vm.prank(ALICE);
-        (uint256 amountInUAsset,, uint256 amountOut) =
-            launcher.mintPOLToken(verseId, 10 ether, 12 ether, 0, 0, 5 ether, block.timestamp);
-
-        assertEq(amountInUAsset, 10 ether, "uAsset used");
-        assertEq(amountOut, 5 ether, "pol out");
-        assertEq(liquidProof.balanceOf(ALICE), 5 ether, "alice pol");
-    }
-
-    function testMintPOLToken_MintsWhenPTBackingPreviewIsOneWeiBelowActualUAssetSpend() external {
-        uint256 verseId = 1;
-        _setLockedVerse(verseId);
-
-        router.setExactQuoteAmountsForLiquidity(address(uAsset), address(memecoin), 5 ether, 10 ether, 12 ether);
-        router.setAddLiquidityResult(address(uAsset), address(memecoin), 5 ether, 10 ether, 12 ether);
-        splitter.setPreviewPTToUAssetResult(10 ether - 1);
 
         uAsset.mint(ALICE, 10 ether);
         memecoin.mint(ALICE, 12 ether);

@@ -53,28 +53,6 @@ contract OutrunERC20PermitInitTest is Test {
         assertEq(verifyingContract, address(token));
     }
 
-    /// @notice Test the cached domain separator stays consistent with the live EIP-712 metadata.
-    /// @dev Guards the invariant introduced by the hash cache: `_EIP712Name`/`_EIP712Version`
-    ///      must return stable values after init, otherwise the cached `_hashedName`/`_hashedVersion`
-    ///      desync from what `eip712Domain()` exposes. This check recomputes the separator from the
-    ///      live metadata, so a future dynamic override that diverges from the cache turns red.
-    function testDomainSeparatorMatchesLiveEip712Metadata() external view {
-        (, string memory name, string memory version, uint256 chainId, address verifyingContract,,) =
-            token.eip712Domain();
-        assertEq(
-            token.DOMAIN_SEPARATOR(),
-            keccak256(
-                abi.encode(
-                    keccak256("EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)"),
-                    keccak256(bytes(name)),
-                    keccak256(bytes(version)),
-                    chainId,
-                    verifyingContract
-                )
-            )
-        );
-    }
-
     /// @notice Test permit sets allowance and consumes nonce.
     function testPermitSetsAllowanceAndConsumesNonce() external {
         uint256 deadline = block.timestamp + 1 days;

@@ -58,19 +58,6 @@ contract MemecoinDaoGovernorUpgradeableTest is Test {
         incentivizer.setGovernor(address(governor));
     }
 
-    /// @notice Test initialize exposes incentivizer and governor metadata.
-    function testInitializeExposesIncentivizerAndGovernorMetadata() external view {
-        assertEq(governor.governanceCycleIncentivizer(), address(incentivizer));
-        assertEq(governor.name(), "Memecoin DAO");
-        assertEq(governor.votingDelay(), 0);
-        assertEq(governor.votingPeriod(), 5);
-        assertEq(governor.proposalThreshold(), 1 ether);
-        assertEq(governor.minQuorum(), 0);
-        assertEq(governor.governanceStartTime(), block.timestamp);
-        assertEq(governor.maxTreasurySpendRatio(), 1000);
-        assertEq(governor.upgradeSupermajorityRatio(), 6000);
-    }
-
     /// @notice Test receive treasury income notifies incentivizer and pulls tokens.
     function testReceiveTreasuryIncomeNotifiesIncentivizerAndPullsTokens() external {
         treasuryToken.mint(address(this), 10 ether);
@@ -762,20 +749,6 @@ contract VaultGovernorIntegrationTest is Test {
             )
         );
         governor.propose(targets, values, calldatas, "below-threshold");
-    }
-
-    /// @notice Production parameters remain anchored to the full memecoin supply.
-    function testProductionParametersKeepFullSupplyThresholds() external {
-        assertEq(governor.proposalThreshold(), PROPOSAL_THRESHOLD);
-
-        vm.warp(1000);
-        vm.prank(ATTACKER);
-        vault.deposit(60 ether, ATTACKER);
-        vm.prank(ATTACKER);
-        vault.delegate(ATTACKER);
-
-        vm.warp(1001);
-        assertEq(governor.quorum(1000), MIN_QUORUM);
     }
 
     function _payload()

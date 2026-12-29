@@ -22,10 +22,9 @@ jobs:
     # per-minute billing at spending limit $0). Pinned to ubuntu-24.04 for a
     # stable image while the ubuntu-latest label rolls to 26.04.
     runs-on: ubuntu-24.04
-    # The gate:ci step below runs CPU-capped to bound its memory peak, which
-    # roughly doubles the parallel compile/test phases vs 4 cores: a gate:ci
-    # run needs ~65-75 min. The bound only guards against a hang burning
-    # included minutes for hours.
+    # The ubuntu-24.04 runner provides 15 GiB RAM + 8 GiB swap and 4 vCPUs;
+    # the gate:ci step runs uncapped on all 4 cores. The timeout only guards
+    # against a hang burning included minutes for hours.
     timeout-minutes: 150
     permissions:
       contents: read
@@ -65,29 +64,19 @@ jobs:
           lib_refs="$(git submodule status | sha256sum | cut -d' ' -f1)"
           echo "lib_refs=$lib_refs" >> "$GITHUB_OUTPUT"
 
-      - name: Cache Forge build cache
-        # Persist forge's incremental-build state (cache/ holds compiled
-        # via-IR artifacts keyed by source hash) across runs. Without this,
-        # every push/PR recompiles the full via_ir build from cold
-        # (AGENTS.md: 12-15 minutes). The versioned restore-keys fallback is
-        # safe here: forge re-validates every source on build, so a partially
-        # stale cache only means some files recompile.
+      - name: Cache Forge build artifacts
+        # Persist cache/ and out/ together keyed by toolchain, config, submodules,
+        # and Solidity sources so exact hits skip compilation and new commits
+        # restore the most recent consistent (cache, out) pair for incremental rebuilds.
         uses: actions/cache@v4
         with:
-          path: cache
-          key: forge-${{ runner.os }}-${{ env.FORGE_VERSION }}-${{ hashFiles('foundry.toml') }}-${{ steps.lib-hash.outputs.lib_refs }}
+          path: |
+            cache
+            out
+          key: forge-v2-${{ runner.os }}-${{ env.FORGE_VERSION }}-${{ hashFiles('foundry.toml') }}-${{ steps.lib-hash.outputs.lib_refs }}-${{ hashFiles('src/**/*.sol', 'script/**/*.sol', 'test/**/*.sol') }}
           restore-keys: |
-            forge-${{ runner.os }}-${{ env.FORGE_VERSION }}-
-
-      - name: Cache Forge build outputs
-        # out/ is restored on an exact key match only (no restore-keys
-        # fallback), so a stale output tree can never be mixed with a
-        # different build state. On a key miss forge rebuilds out/ from the
-        # restored cache/ incrementally, so this costs no full recompiles.
-        uses: actions/cache@v4
-        with:
-          path: out
-          key: forge-${{ runner.os }}-${{ env.FORGE_VERSION }}-${{ hashFiles('foundry.toml') }}-${{ steps.lib-hash.outputs.lib_refs }}
+            forge-v2-${{ runner.os }}-${{ env.FORGE_VERSION }}-${{ hashFiles('foundry.toml') }}-${{ steps.lib-hash.outputs.lib_refs }}-
+            forge-v2-${{ runner.os }}-${{ env.FORGE_VERSION }}-
 
       - name: Cache Solc binaries
         # solc (pinned in foundry.toml) is downloaded into ~/.svm on first
@@ -153,14 +142,11 @@ jobs:
         env:
           HARNESS_EVENT_NAME: ${{ github.event_name }}
           RUN_RECORD_PATH: ${{ runner.temp }}/memeverse-gate-ci.json
-        # This runner class has ~7.9 GiB RAM (measured). forge sizes its
-        # parallel solc / test-executor pool from the visible CPU count, and
-        # at 3+ way parallelism the via-ir compile phase exhausts memory and
-        # the runner is killed by its watchdog. taskset caps the visible CPUs
-        # to 2, keeping the peak (~6 GiB) clear of the ceiling; the swap step
-        # above absorbs residual overshoot. CI-only — local development is
-        # unaffected.
-        run: taskset -c 0-1 bash script/harness/ci-gate-entrypoint.sh
+          FOUNDRY_INVARIANT_RUNS: ${{ github.event_name == 'schedule' && '256' || '64' }}
+        # The ubuntu-24.04 runner now provides 15 GiB RAM + 8 GiB swap and
+        # 4 vCPUs, so the gate runs uncapped on all 4 cores; the swap step
+        # above remains as headroom for residual memory overshoot.
+        run: bash script/harness/ci-gate-entrypoint.sh
 
       - name: Run dual Initializable inheritance check
         # AST inheritance-closure assertion over forge build-info: a src/ contract
@@ -186,7 +172,11 @@ jobs:
       - name: Run Halmos formal verification
         # Route Halmos's internal forge build through the repo serializer so the
         # build cache/lint baseline stay under the same serialized path as every
-        # other compile-capable forge invocation.
+        # other compile-capable forge invocation. The isolated formal profile
+        # compiles only test/formal/ without via_ir and writes to out_formal/,
+        # leaving default CI out/cache artifacts untouched.
+        env:
+          FOUNDRY_PROFILE: formal
         run: |
           shim="$(mktemp -d)"
           trap 'rm -rf "$shim"' EXIT
@@ -198,8 +188,9 @@ jobs:
           chmod +x "$shim/forge"
           export HALMOS_REAL_PATH="$PATH"
           export HALMOS_SERIALIZER="$GITHUB_WORKSPACE/script/harness/forge-serialize.sh"
-          PATH="$shim:$PATH" taskset -c 0-1 "$RUNNER_TEMP/halmos-venv/bin/halmos" \
+          PATH="$shim:$PATH" "$RUNNER_TEMP/halmos-venv/bin/halmos" \
             --root "$GITHUB_WORKSPACE" \
+            --forge-build-out out_formal \
             --match-contract '^(FeeMathFormal|ReferralMathFormal|DynamicFeeMathFormal|LiquidityAmountsFormal|OrdinarySwapMathFormal)$' \
             --solver-timeout-assertion 8000 \
             --no-status

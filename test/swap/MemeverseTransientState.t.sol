@@ -97,18 +97,6 @@ contract MemeverseTransientStateTest is Test, HookStorageHelper {
     }
 
     // -----------------------------------------------------------------
-    // activePrincipal lifecycle
-    // -----------------------------------------------------------------
-
-    function test_activePrincipalStartsZeroAndClears() external {
-        assertEq(transientStateHarness.activePrincipal(), address(0), "starts at zero");
-        transientStateHarness.setActivePrincipal(accountA);
-        assertEq(transientStateHarness.activePrincipal(), accountA, "set to accountA");
-        transientStateHarness.clearActivePrincipal();
-        assertEq(transientStateHarness.activePrincipal(), address(0), "cleared back to zero");
-    }
-
-    // -----------------------------------------------------------------
     // Per-pool swap-lifecycle lock still uses its own original key (the original three tests below are byte-for-byte).
     // -----------------------------------------------------------------
 

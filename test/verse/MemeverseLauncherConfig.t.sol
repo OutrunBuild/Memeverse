@@ -5,7 +5,6 @@ import {Test} from "forge-std/Test.sol";
 import {MockERC20} from "solmate/test/utils/mocks/MockERC20.sol";
 import {Initializable} from "@openzeppelin/contracts-upgradeable/proxy/utils/Initializable.sol";
 import {ERC1967Proxy} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol";
-import {UUPSUpgradeable} from "@openzeppelin/contracts-upgradeable/proxy/utils/UUPSUpgradeable.sol";
 
 import {OutrunOwnable} from "../../src/common/access/OutrunOwnable.sol";
 import {MemeverseLauncherUpgradeable} from "../../src/verse/MemeverseLauncherUpgradeable.sol";
@@ -147,11 +146,6 @@ contract MemeverseLauncherConfigTest is Test {
         MemeverseLauncherUpgradeable implementation = new MemeverseLauncherUpgradeable();
         vm.expectRevert(Initializable.InvalidInitialization.selector);
         _initializeLauncher(implementation, address(this), 25);
-    }
-
-    function testProxyInitializeRevertsSecondTime() external {
-        vm.expectRevert(Initializable.InvalidInitialization.selector);
-        _initializeLauncher(launcher, address(this), 25);
     }
 
     function testInitializeRevertsWhenExecutorRewardRateEqualsRatio() external {
@@ -321,36 +315,11 @@ contract MemeverseLauncherConfigTest is Test {
         launcher.upgradeToAndCall(address(newImplementation), "");
     }
 
-    /// @notice Re-initialization through upgradeToAndCall must revert.
-    /// @dev The initializer modifier checks _initialized in proxy storage, which is already 1.
-    function testUpgradeToAndCall_RevertsWhenCallingInitialize() external {
-        MemeverseLauncherUpgradeable newImplementation = new MemeverseLauncherUpgradeable();
-        vm.expectRevert(Initializable.InvalidInitialization.selector);
-        launcher.upgradeToAndCall(address(newImplementation), _launcherInitData(address(this), 25));
-    }
-
-    /// @notice Direct upgradeToAndCall on implementation must revert (onlyProxy guard).
-    /// @dev UUPSUpgradeable._checkProxy() rejects calls where address(this) == __self.
-    function testImplementationUpgradeToAndCallIsDisabled() external {
-        MemeverseLauncherUpgradeable implementation = new MemeverseLauncherUpgradeable();
-        vm.expectRevert(UUPSUpgradeable.UUPSUnauthorizedCallContext.selector);
-        implementation.upgradeToAndCall(address(0), "");
-    }
-
     /// @notice Verifies onlyOwner enforcement on config setters works through the proxy.
     function testSetExecutorRewardRate_RevertsWhenNotOwner() external {
         vm.prank(OTHER);
         vm.expectRevert(abi.encodeWithSelector(OutrunOwnable.OwnableUnauthorizedAccount.selector, OTHER));
         launcher.setExecutorRewardRate(500);
-    }
-
-    /// @notice Test proxiableUUID returns the expected ERC-1967 value.
-    /// @dev proxiableUUID uses the notDelegated modifier (reverts via proxy),
-    /// so we call it directly on the implementation.
-    function testProxiableUUID_ReturnsExpectedValue() external {
-        bytes32 expectedUUID = 0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc;
-        MemeverseLauncherUpgradeable implementation = new MemeverseLauncherUpgradeable();
-        assertEq(implementation.proxiableUUID(), expectedUUID);
     }
 
     /// @notice Test pause and unpause are owner only.

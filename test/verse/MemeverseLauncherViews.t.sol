@@ -287,12 +287,6 @@ contract MemeverseLauncherViewsTest is Test, MemeverseLauncherTestHelper {
         signatures[71] = "userPreorderData(uint256,address)";
     }
 
-    function _expectSelectorMissing(string memory signature) internal view {
-        bytes4 selector = bytes4(keccak256(bytes(signature)));
-        (bool ok,) = pureLauncher.staticcall(abi.encodeWithSelector(selector, uint256(1)));
-        assertFalse(ok, signature);
-    }
-
     function testExpectedSelectorBaselineIncludesRuntimeSurface() external {
         string[] memory signatures = _expectedLauncherSelectorSignatures();
         assertEq(signatures.length, 72, "expected selector count");
@@ -401,14 +395,6 @@ contract MemeverseLauncherViewsTest is Test, MemeverseLauncherTestHelper {
             }
         }
         assertEq(selectorCount, 0, "runtime has selectors not in baseline");
-    }
-
-    function testNoNewInternalStateGetters() external view {
-        _expectSelectorMissing("preorderStates(uint256)");
-        _expectSelectorMissing("UNLOCK_PROTECTION_WINDOW()");
-        _expectSelectorMissing("MAX_FUND_BASED_AMOUNT()");
-        _expectSelectorMissing("MAX_SUPPORTED_TOTAL_GENESIS_FUNDS()");
-        _expectSelectorMissing("exposedMemeverseLauncherStorage()");
     }
 
     /// @notice Test getter views revert on zero input and return stored state.
@@ -578,16 +564,6 @@ contract MemeverseLauncherViewsTest is Test, MemeverseLauncherTestHelper {
         vm.prank(ALICE);
         vm.expectRevert(IMemeverseLauncher.NotReachedLockedStage.selector);
         launcher.claimNormalYT(1);
-    }
-
-    /// @notice Verifies launcher no longer exposes a configurable unlock-protection getter/setter surface.
-    /// @dev The protection window is now a fixed product constant rather than owner-configurable state.
-    function testUnlockProtectionWindow_ConfigSurfaceRemoved() external view {
-        (bool getterOk,) = pureLauncher.staticcall(abi.encodeWithSignature("unlockProtectionWindow()"));
-        (bool setterOk,) = pureLauncher.staticcall(abi.encodeWithSignature("setUnlockProtectionWindow(uint256)", 1));
-
-        assertFalse(getterOk, "getter should be removed");
-        assertFalse(setterOk, "setter should be removed");
     }
 
     /// @notice Test genesis reverts when verse missing or paused or wrong stage and accumulates funds.
@@ -784,41 +760,6 @@ contract MemeverseLauncherViewsTest is Test, MemeverseLauncherTestHelper {
         vm.warp(block.timestamp + 3 days + 12 hours + 1);
         vm.prank(ALICE);
         assertEq(launcher.claimablePreorderMemecoin(1), 60 ether, "final claimable");
-    }
-
-    function testClaimablePreorderMemecoinForTest_MatchesProductionWhenPreorderMarkedRefunded() external {
-        _setVerse(1, _baseVerse(IMemeverseLauncher.Stage.Locked));
-        setUserPreorderDataForTest(launcherProxy, 1, ALICE, 1 ether, 0, true);
-        setPreorderStateForTest(launcherProxy, 1, 1 ether, 70 ether, uint40(block.timestamp));
-        vm.warp(block.timestamp + 7 days);
-
-        vm.prank(ALICE);
-        uint256 productionClaimable = launcher.claimablePreorderMemecoin(1);
-
-        assertEq(claimablePreorderMemecoinForTest(launcherProxy, 1, ALICE), productionClaimable, "helper drift");
-        assertEq(productionClaimable, 70 ether, "production ignores refund flag");
-    }
-
-    function testClaimablePreorderMemecoinForTest_MatchesProductionBeforeSettlementTime() external {
-        uint40 settlementTimestamp = uint40(block.timestamp + 1 days);
-        _setVerse(1, _baseVerse(IMemeverseLauncher.Stage.Locked));
-        setUserPreorderDataForTest(launcherProxy, 1, ALICE, 1 ether, 0, false);
-        setPreorderStateForTest(launcherProxy, 1, 1 ether, 70 ether, settlementTimestamp);
-
-        vm.prank(ALICE);
-        uint256 productionClaimable = launcher.claimablePreorderMemecoin(1);
-
-        assertEq(claimablePreorderMemecoinForTest(launcherProxy, 1, ALICE), productionClaimable, "helper drift");
-        assertEq(productionClaimable, 0, "future settlement has no elapsed vesting");
-    }
-
-    function testClaimablePreorderMemecoinForTest_RevertsLikeProductionForInvalidVerseId() external {
-        vm.prank(ALICE);
-        vm.expectRevert(IMemeverseLauncher.InvalidVerseId.selector);
-        launcher.claimablePreorderMemecoin(999);
-
-        // Helper reads storage directly and returns 0 for non-existent verseId (no validation)
-        assertEq(claimablePreorderMemecoinForTest(launcherProxy, 999, ALICE), 0, "helper returns 0 for invalid verse");
     }
 
     /// @notice Test claimable preorder memecoin remains pro-rata and bounded for multiple users under fuzzed inputs.

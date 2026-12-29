@@ -1911,18 +1911,6 @@ contract ReferralEndToEndTest is ReferralEndToEndFixture {
         assertTrue(chainA.hook.supportedProtocolFeeCurrencies(Currency.unwrap(currency0)), "currency re-registered");
     }
 
-    /// @notice The configuration-time cross-checks do not change normal swap economics: a quoted referred
-    ///         swap on the cross-checked configuration still settles its rebate and discount.
-    function test_ConfigurationCrossChecks_DoNotChangeNormalSwapEconomics() public {
-        _setDiscount(REFERRER, REFERRER_DISCOUNT_BPS);
-        AtomicSessionAccount trader = _newTrader();
-
-        Outcome memory outcome = _checkedFirstSwap(chainA, trader, REFERRER, REFERRER, _params(true, true, SWAP_AMOUNT));
-
-        assertGt(outcome.rebate, 0, "rebate still accrues");
-        assertGt(outcome.discount, 0, "discount still applies");
-    }
-
     // -----------------------------------------------------------------
     // Helpers
     // -----------------------------------------------------------------

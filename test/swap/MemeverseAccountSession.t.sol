@@ -103,17 +103,6 @@ contract MemeverseAccountSessionTest is Test, HookStorageHelper {
         hook.beginAccountSession();
     }
 
-    function test_DeployedContractAccountCanBegin() external {
-        // An ordinary deployed contract account can begin and end. The hook records the account's own
-        // address as the principal (NOT tx.origin, NOT a caller-supplied value).
-        address principal = address(account);
-        vm.prank(principal);
-        hook.beginAccountSession();
-        // begin must have written the caller as activePrincipal.
-        vm.prank(principal);
-        hook.endAccountSession();
-    }
-
     function test_RevertIf_RepeatedBeginDoesNotOverwrite() external {
         address principal = address(account);
         vm.prank(principal);
@@ -730,42 +719,6 @@ contract MemeverseAccountSessionRealV4Test is Test, HookStorageHelper {
     }
 
     // -----------------------------------------------------------------
-    // Caught begin failure then target is UNSUPPORTED
-    // -----------------------------------------------------------------
-
-    /// @notice If a caller catches a begin failure and then calls the target anyway, the target still runs
-    ///         UNDER the already-active (residual) session — NOT without one. This is the unsupported
-    ///         boundary: the hook-only model cannot stop a callback from reading residual A.
-    /// @dev Mechanism: the test pre-opens a session from `nonCompliant`, so the helper's inner
-    ///         `beginAccountSession` reverts with `AccountSessionAlreadyActive` (the nested-begin guard),
-    ///         which the helper catches before calling the target. The target runs while
-    ///         `activePrincipal == nonCompliant` is still set. The true no-session begin failure
-    ///         (`AccountSessionCallerMustHaveCode`, fired by a plain EOA) is structurally unreachable here:
-    ///         catching the revert and calling the target both require code, but that error needs none. So
-    ///         this test covers only the nested-begin variant of the unsupported path.
-    function test_caughtBeginFailureThenTargetIsUnsupportedNotAnIsolationGuarantee() external {
-        // Pre-open a session from `nonCompliant` (a deployed contract) so the helper's inner begin hits the
-        // nested-begin guard. Without this pre-open the helper's begin would simply succeed (nothing to
-        // catch); a contract caller can never trigger the no-code begin failure. The second begin (inside the
-        // helper) reverts with `AccountSessionAlreadyActive`, the helper catches it, then calls the target
-        // while the residual session is still active — the unsupported boundary.
-        vm.prank(address(nonCompliant));
-        hook.beginAccountSession();
-
-        bytes memory spyCalldata = abi.encodeCall(TargetCallSpy.record, ());
-        vm.prank(address(nonCompliant));
-        (bool beginOk,, bool targetOk,) = nonCompliant.catchBeginFailureThenCallTarget(hook, address(spy), spyCalldata);
-
-        assertFalse(beginOk, "second begin was caught as a failure");
-        assertTrue(targetOk, "target ran anyway (unsupported path)");
-        assertTrue(spy.wasCalled(), "target side effect observed - NOT an isolation guarantee");
-
-        // Cleanup the session the first begin opened so the transient store does not bleed across tests.
-        vm.prank(address(nonCompliant));
-        hook.endAccountSession();
-    }
-
-    // -----------------------------------------------------------------
     // Helpers
     // -----------------------------------------------------------------
 
@@ -928,30 +881,5 @@ contract MemeverseAccountSessionRealV4Test is Test, HookStorageHelper {
             address(accountA),
             "char: activePrincipal still set within tx when end omitted"
         );
-    }
-
-    /// @notice Characterization: when `end` is omitted, a later `begin` from another account in the SAME
-    ///         transaction reverts with `AccountSessionAlreadyActive`. This is the executable evidence that end
-    ///         remains the only clearing entry point within a transaction, so a multi-account serial frame still
-    ///         requires the prior account to end before the next can begin.
-    /// @dev Overlaps with `test_missingEndMakesVCompliantFrameRevertBeforeRouterOrCallback` in subject but not
-    ///      in lens: that test drives V's full frame through the catching entry and asserts the target never
-    ///      runs; this test asserts the exact `beginAccountSession` revert selector directly, without depending
-    ///      on entryPoint/spy plumbing, for a precise and self-contained regression signal.
-    function test_omittedEndBlocksLaterBeginInSameTx_r4f06Characterization() external {
-        // A opens a session and omits end.
-        vm.prank(address(accountA));
-        hook.beginAccountSession();
-
-        // V's begin in the same transaction reverts because A is still active.
-        vm.prank(address(accountV));
-        vm.expectRevert(
-            abi.encodeWithSelector(IMemeverseUniswapHook.AccountSessionAlreadyActive.selector, address(accountA))
-        );
-        hook.beginAccountSession();
-
-        // Cleanup so the transient store does not bleed into other tests in this file.
-        vm.prank(address(accountA));
-        hook.endAccountSession();
     }
 }

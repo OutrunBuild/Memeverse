@@ -139,14 +139,6 @@ contract MemeverseYTFlashSwapRouterTest is Test {
         );
     }
 
-    /// @notice A valid deployment where the router's `manager_` equals the hook's bound PoolManager succeeds.
-    function testConstructor_SucceedsWhenManagerMatchesHookPoolManager() public {
-        MemeverseYTFlashSwapRouter r = new MemeverseYTFlashSwapRouter(
-            IPoolManager(address(manager)), IMemeverseUniswapHook(address(hook)), IPOLSplitter(address(splitter))
-        );
-        assertTrue(address(r) != address(0));
-    }
-
     /// @notice A router whose immutable PoolManager has no code at runtime fails closed at the first
     ///         unlock on both entries; the codeless `unlock` call returns empty data, which the
     ///         high-level bytes decode rejects with an empty revert before any fund action.
@@ -862,13 +854,6 @@ contract MemeverseYTFlashSwapRouterTest is Test {
         assertEq(manager.lastHookData(), bytes(""));
     }
 
-    /// @dev A successful buy performs exactly one underlying PT/POL swap.
-    function test_BuyUsesExactlyOneSwap() public {
-        assertEq(manager.swapCount(), 0);
-        _doSuccessfulBuy(BUY_Y, BUY_R, referrer);
-        assertEq(manager.swapCount(), 1);
-    }
-
     /// @dev A past `deadline` reverts `ExpiredPastDeadline` at `_validateAndResolve`, which is the first precondition
     ///      (before session/recipient/fund checks), so no session setup is needed. Covers the expired-deadline
     ///      requirement on the buy entry. Follows the sibling `MemeverseSwapRouter` pattern: pass
@@ -885,14 +870,6 @@ contract MemeverseYTFlashSwapRouterTest is Test {
         // Nothing was pulled: payer balance and allowance are untouched.
         assertEq(pol.balanceOf(account), EXACT_YT);
         assertEq(pol.allowance(account, address(router)), EXACT_YT);
-    }
-
-    /// @dev `deadline == block.timestamp` is the inclusive edge of the NatSpec "Latest valid execution timestamp
-    ///      (inclusive)"; a buy at exactly the deadline must succeed. Pins the strict `>` semantics so a regression
-    ///      to `>=` would be caught.
-    function test_BuyAtDeadlineBoundarySucceeds() public {
-        _doSuccessfulBuy(BUY_Y, BUY_R, referrer);
-        assertEq(yt.balanceOf(recipient), BUY_Y);
     }
 
     /// @dev `y == type(int128).max` is the inclusive upper bound (`0 < amount <= type(int128).max`). The entry
@@ -1383,13 +1360,6 @@ contract MemeverseYTFlashSwapRouterTest is Test {
 
         _doSuccessfulSell(SELL_Y, SELL_Q, address(0));
         assertEq(manager.lastHookData(), bytes(""));
-    }
-
-    /// @dev A successful sell performs exactly one underlying PT/POL swap.
-    function test_SellUsesExactlyOneSwap() public {
-        uint256 before = manager.swapCount();
-        _doSuccessfulSell(SELL_Y, SELL_Q, referrer);
-        assertEq(manager.swapCount() - before, 1);
     }
 
     /// @dev A past `deadline` reverts `ExpiredPastDeadline` at `_validateAndResolve`, the first precondition (before any

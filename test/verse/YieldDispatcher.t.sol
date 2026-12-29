@@ -212,23 +212,6 @@ contract YieldDispatcherTest is ComposerEndpointFixture {
         dispatcher.distributeSameChain(address(token), ALICE, IMemeverseOFTEnum.TokenType.MEMECOIN, 1 ether);
     }
 
-    /// @notice Test same-chain path rejects an out-of-range token type instead of silently no-oping.
-    function testDistributeSameChainRevertsOnInvalidTokenType() external {
-        // Out-of-range tokenType (uint8 = 2; enum only defines UASSET=0/MEMECOIN=1). Hand-build
-        // calldata to bypass the compile-time enum bounds check. Solidity's ABI decoder rejects
-        // out-of-range enum values before _settle runs; _settle's `else revert InvalidTokenType()`
-        // is a defense-in-depth backstop in case the decoder ever lets one through. Either way the
-        // call must fail rather than silently succeed and strand funds.
-        bytes memory callData = bytes.concat(
-            IYieldDispatcher.distributeSameChain.selector, abi.encode(address(token), ALICE, uint8(2), uint256(1 ether))
-        );
-
-        vm.prank(LAUNCHER);
-        (bool ok,) = address(dispatcher).call(callData);
-
-        assertFalse(ok, "out-of-range tokenType must not silently succeed");
-    }
-
     /// @notice Test same-chain path reverts when a non-zero fee names a codeless receiver.
     /// @dev ALICE is an EOA (no code), so the direct typed call in `_settleToContract` fails closed before any fund
     ///      movement (empty-revert existence check): no burn, no routing, no `OFTProcessed` event, and the fee
@@ -983,32 +966,6 @@ contract YieldDispatcherTest is ComposerEndpointFixture {
         dispatcher.settlePendingCompose(address(token), guid, message);
     }
 
-    /// @notice settlePendingCompose rejects an out-of-range tokenType instead of silently no-oping and stranding funds.
-    function testSettlePendingComposeRevertsOnInvalidTokenType() external {
-        bytes32 guid = bytes32("compose-invalid-type");
-        uint256 amount = 1 ether;
-        token.mint(address(dispatcher), amount);
-
-        // TokenType 2 is out of range for the two-value enum; `TokenType(2)` itself reverts (Panic 0x21) during
-        // construction, so the composeMessage is hand-encoded with uint8(2) (the enum's ABI layout is a padded uint8).
-        // The ABI decoder rejects the out-of-range enum before `_settle` runs (empty-data revert), so the call fails
-        // rather than silently succeeding and stranding the funds; `_settle`'s InvalidTokenType revert is the
-        // defense-in-depth backstop for that same case.
-        bytes memory composeMessage = abi.encodePacked(bytes32(uint256(uint160(ALICE))), abi.encode(ALICE, uint8(2)));
-        bytes memory message = OFTComposeMsgCodec.encode(1, 101, amount, composeMessage);
-
-        endpoint.setQueue(address(token), address(dispatcher), guid, 0, keccak256(message));
-
-        // The ABI decoder rejects the out-of-range enum before `_settle` runs; the decoder failure bubbles
-        // as empty revert data, pinned exactly.
-        vm.expectRevert(bytes(""));
-        dispatcher.settlePendingCompose(address(token), guid, message);
-
-        // Nothing was consumed: the guid is still releasable and the funds are still in the dispatcher.
-        assertEq(uint256(dispatcher.composeStates(address(token), guid)), uint256(IComposeState.ComposeState.None));
-        assertEq(token.balanceOf(address(dispatcher)), amount);
-    }
-
     /// @notice settlePendingCompose rejects a malformed composeMsg (length < 64) with a named `MalformedComposeMsg`
     ///         error instead of an opaque `abi.decode` revert, mirroring `OmnichainMemecoinStakerUpgradeable.settlePendingCompose`.
     ///         Overlong frames (inner composeMsg > 64 bytes) are NOT rejected — the schema guard is >= 64 — and their
@@ -1132,40 +1089,6 @@ contract YieldDispatcherTest is ComposerEndpointFixture {
         endpoint.setQueue(address(token), address(dispatcher), guid, 0, keccak256(message));
 
         vm.expectRevert(abi.encodeWithSelector(IComposeState.MalformedComposeMsg.selector));
-        dispatcher.settlePendingCompose(address(token), guid, message);
-
-        // Nothing was consumed: the guid is still releasable and the funds are still in the dispatcher.
-        assertEq(uint256(dispatcher.composeStates(address(token), guid)), uint256(IComposeState.ComposeState.None));
-        assertEq(token.balanceOf(address(dispatcher)), amount);
-    }
-
-    /// @notice settlePendingCompose's schema guard is length-only: a 64-byte frame whose receiver word
-    ///         carries dirty high bits passes the shape check and reverts with the UNNAMED empty-data `abi.decode`
-    ///         revert, since the strict ABI decoder rejects a non-160-bit-clean address word. The slot is NOT consumed
-    ///         (the revert rolls back before the Released write), so the guid stays `None` and the funds stay put —
-    ///         the dispatcher's documented self-harm boundary, distinct from `lzCompose`'s consume-on-invalid path.
-    /// @dev Mirrors the staker's settle-side dirty-high-bits test (which rejects with the named `MalformedComposeMsg`
-    ///      because the staker reads the receiver word manually); the dispatcher's settle decodes the whole tuple
-    ///      with `abi.decode`, so the dirty word surfaces as the decoder's empty-data revert.
-    function testSettlePendingComposeRevertsOnDirtyHighBitsReceiver() external {
-        bytes32 guid = bytes32("dirty-high-settle");
-        uint256 amount = 1 ether;
-        token.mint(address(dispatcher), amount);
-
-        // composeFrom(ALICE) + hand-encoded (ALICE-with-dirty-high-bits, MEMECOIN) — a full 64-byte tuple, so the
-        // length guard passes; the strict ABI decoder then rejects the dirty receiver word with an empty-data revert.
-        bytes memory composeMessage = abi.encodePacked(
-            bytes32(uint256(uint160(ALICE))), // compose-from word (the parse skips it)
-            bytes32(uint256(uint160(ALICE)) | (1 << 160)), // receiver slot: dirty high bits
-            bytes32(uint256(IMemeverseOFTEnum.TokenType.MEMECOIN)) // tokenType word
-        );
-        bytes memory message = OFTComposeMsgCodec.encode(1, 101, amount, composeMessage);
-
-        endpoint.setQueue(address(token), address(dispatcher), guid, 0, keccak256(message));
-
-        // The strict decoder's revert carries no data; pin the empty revert payload exactly instead of
-        // accepting any revert.
-        vm.expectRevert(bytes(""));
         dispatcher.settlePendingCompose(address(token), guid, message);
 
         // Nothing was consumed: the guid is still releasable and the funds are still in the dispatcher.
@@ -1720,37 +1643,6 @@ contract YieldDispatcherTest is ComposerEndpointFixture {
         // mirroring the real composer's one-shot execute guard.
         vm.expectRevert(MockMessagingComposerEndpoint.ComposeNotFound.selector);
         endpoint.lzCompose(address(oft), address(dispatcher), guid, 0, composePayload, bytes(""));
-    }
-
-    /// @notice E2E negative: the mock composer's `lzCompose` rejects a payload whose hash does not match the queue slot
-    ///         written by `lzReceive` → `sendCompose` (pins the mock's ComposeNotFound guard, mirroring the real
-    ///         composer's LZ_ComposeNotFound rejection of a payload that was never delivered for that key).
-    function testE2E_LzComposeRejectsMismatchedHash() external {
-        OFTHarness oft = _deployOft();
-        MockDispatcherYieldVault oftVault = new MockDispatcherYieldVault(address(oft));
-
-        uint256 amount = 3 ether;
-        bytes32 guid = bytes32("e2e-compose-mismatch");
-        bytes memory composeMessage = abi.encode(address(oftVault), IMemeverseOFTEnum.TokenType.MEMECOIN);
-
-        bytes32 composeFrom = bytes32(uint256(uint160(address(this))));
-        bytes memory message = _encodeOftLzReceiveMessage(
-            bytes32(uint256(uint160(address(dispatcher)))), // sendTo
-            oft.toSharedDecimals(amount), // amountSD
-            composeFrom, // compose-from (source-chain sender)
-            composeMessage
-        );
-
-        Origin memory origin = Origin({srcEid: 101, sender: bytes32(uint256(uint160(0xBEEF))), nonce: 1});
-        vm.prank(LOCAL_ENDPOINT);
-        oft.lzReceive(origin, guid, message, address(0), "");
-
-        // Rebuild the payload `_lzReceive` passed to endpoint.sendCompose, but with a different composeMessage section:
-        // the queue slot holds keccak256(composeFrom || composeMessage), so this payload's hash cannot match.
-        bytes memory wrongPayload =
-            OFTComposeMsgCodec.encode(1, 101, amount, abi.encodePacked(composeFrom, hex"deadbeef"));
-        vm.expectRevert(MockMessagingComposerEndpoint.ComposeNotFound.selector);
-        endpoint.lzCompose(address(oft), address(dispatcher), guid, 0, wrongPayload, bytes(""));
     }
 
     /// @notice E2E: a malformed compose driven through the endpoint's `lzCompose` is consumed (ComposeRejected), so

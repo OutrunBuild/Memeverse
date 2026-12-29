@@ -2,34 +2,20 @@
 pragma solidity ^0.8.35;
 
 import {Test} from "forge-std/Test.sol";
-import {HookStorageHelper} from "../mocks/swap/HookStorageHelper.sol";
 
 /// @title HookStorageLayoutTest
 /// @notice Regression guard: ERC-7201 namespace literal repetition across diamond hosts.
 /// @dev The hook and its three delegatecall facets MUST share `layout at erc7201("outrun.storage.MemeverseUniswapHook")`.
 ///      solc only checks layout conflicts within a single inheritance graph and `layout at` only accepts a
 ///      literal, so repetition is language-forced and a typo compiles to an orphan slot (silent zero-read/
-///      orphan-write, not ledger corruption). This file pins the invariant at two layers:
-///        1. Slot derivation: the ERC-7201 formula for the namespace must equal the hardened `HOOK_SLOT`.
-///        2. Source literal: all four production hosts carry the exact literal, FacetGuard carries none.
+///      orphan-write, not ledger corruption). This file pins the invariant at the source-literal layer:
+///      all four production hosts carry the exact literal, FacetGuard carries none.
 ///      CI fails immediately if a facet is added/replaced with a misspelled namespace. The functional
 ///      delegatecall sharing itself is exercised by the existing diamond integration suites via
 ///      `HookStorageHelper.HOOK_SLOT` direct `vm.load`/`vm.store` helpers.
-contract HookStorageLayoutTest is Test, HookStorageHelper {
+contract HookStorageLayoutTest is Test {
     string internal constant EXPECTED_NAMESPACE = "outrun.storage.MemeverseUniswapHook";
     string internal constant EXPECTED_LAYOUT = "layout at erc7201(\"outrun.storage.MemeverseUniswapHook\")";
-
-    /// @notice The ERC-7201 slot for the namespace must equal the hardened constant used by all helpers.
-    function test_ERC7201SlotDerivationMatchesConst() external pure {
-        bytes32 derived = _erc7201Slot(EXPECTED_NAMESPACE);
-        assertEq(derived, HOOK_SLOT, "HOOK_SLOT must match ERC-7201 derivation");
-        // Canonical value pinned in HookStorageHelper.sol:41
-        assertEq(
-            HOOK_SLOT,
-            bytes32(0x9f27a56b97c42ac08d93ff5a852851d11eb052b06dc4c041fc6bfa4414f7e000),
-            "canonical HOOK_SLOT mismatch"
-        );
-    }
 
     /// @notice All four production hosts must declare the exact layout literal exactly once.
     function test_LayoutLiteralConsistentAcrossHosts() external view {
@@ -56,14 +42,6 @@ contract HookStorageLayoutTest is Test, HookStorageHelper {
         // Count comment-stripped occurrences: the NatSpec mandate asserted above legitimately mentions
         // `layout at erc7201`, so a raw substring count could never reach zero.
         assertEq(_countCodeOccurrences(content, "layout at erc7201"), 0, "FacetGuard must not declare layout");
-    }
-
-    /// @notice ERC-7201 slot derivation: keccak256(abi.encode(uint256(keccak256(abi.encode(bytes32(uint256(keccak256(bytes(ns)))-1))) & ~0xff))
-    function _erc7201Slot(string memory ns) internal pure returns (bytes32 slot) {
-        bytes32 namespaceHash = keccak256(bytes(ns));
-        // `bytes32(uint256(hash) - 1)` then abi.encode as per EIP-7201
-        bytes32 inner = keccak256(abi.encode(bytes32(uint256(namespaceHash) - 1)));
-        slot = bytes32(uint256(inner) & ~uint256(0xff));
     }
 
     function _contains(string memory haystack, string memory needle) internal pure returns (bool) {

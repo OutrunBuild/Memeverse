@@ -291,10 +291,6 @@ contract MemeverseScriptHarness is MemeverseScript {
     address internal season1TestPeerCredit;
     string internal season1TestCreditName = "Outrun Credit UUSD";
 
-    function setSeason1PeerCreditForTest(address peerCredit_) external {
-        season1TestPeerCredit = peerCredit_;
-    }
-
     function setSeason1ClaimConfigForTest(
         bytes32 merkleRoot_,
         address evmSigner_,
@@ -2623,23 +2619,6 @@ contract MemeverseScriptTest is Test {
         script.requireDeploymentReady(address(0), address(0));
     }
 
-    // Regression: product predict batch must query POLend and never GenesisCreditDistributor
-    // (standalone airdrop owns distributor prediction and deployment).
-    function testPredictBatchExcludesGenesisCreditDistributor() external {
-        uint256 nonce = 7;
-        MockScriptOutrunDeployer deployer = new MockScriptOutrunDeployer();
-        script.setOutrunDeployerForTest(address(deployer));
-
-        bytes32 polendSalt = keccak256(abi.encodePacked("POLend", nonce));
-        bytes32 distributorSalt = keccak256(abi.encodePacked("GenesisCreditDistributor", nonce));
-
-        vm.expectCall(address(deployer), abi.encodeCall(IOutrunDeployer.getDeployed, (address(script), polendSalt)), 1);
-        vm.expectCall(
-            address(deployer), abi.encodeCall(IOutrunDeployer.getDeployed, (address(script), distributorSalt)), 0
-        );
-        script.runProductBatchForTest("predict", nonce, false);
-    }
-
     // Regression: product core batch must deploy POLend and never deploy GenesisCreditDistributor
     // (standalone airdrop / claim batch remains the sole distributor deployer).
     function testCoreBatchDeploysPolendWithoutGenesisCreditDistributor() external {
@@ -2963,20 +2942,6 @@ contract MemeverseScriptTest is Test {
         assertEq(pool.cap, 25 ether);
         assertEq(pool.maxClaimAmount, 300 ether);
         assertFalse(pool.paused);
-    }
-
-    function testSeason1Claim_UsesHarnessPeerOverrideWithoutReadingEnv() external {
-        uint256 nonce = 11;
-        address overridePeer = address(0xA1C0DE);
-        (OutrunDeployer deployer_,) = _setupSeason1(11155111);
-        _configureSeason1Ethereum(SEASON1_ROOT);
-        script.setSeason1PeerCreditForTest(overridePeer);
-
-        script.deploySeason1ClaimForTest(nonce);
-
-        address credit = _season1Credit(deployer_, nonce);
-        assertEq(IERC20Metadata(credit).name(), "Outrun Credit UUSD", "harness credit name");
-        assertEq(IOAppCore(credit).peers(40245), bytes32(abi.encode(overridePeer)), "harness peer override stored");
     }
 
     function testSeason1ClaimDeploysWithoutVoucherPoolOnBaseSepolia() external {

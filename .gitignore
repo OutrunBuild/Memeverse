@@ -1,8 +1,10 @@
 # Compiler files
 cache/
 cache_lite/
+cache_formal/
 out/
 out_lite/
+out_formal/
 
 
 node_modules

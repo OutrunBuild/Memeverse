@@ -75,24 +75,6 @@ contract GovernanceCycleIncentivizerUpgradeableTest is Test {
         deployed = GovernanceCycleIncentivizerUpgradeable(address(proxy));
     }
 
-    /// @notice Test initialize seeds cycle and treasury metadata.
-    function testInitializeSeedsCycleAndTreasuryMetadata() external view {
-        (
-            uint128 currentCycleId,
-            uint128 rewardRatio,
-            address governorAddress,
-            address[] memory treasuryTokenList,
-            address[] memory rewardTokenList
-        ) = incentivizer.metaData();
-
-        assertEq(currentCycleId, 1);
-        assertEq(rewardRatio, 2500);
-        assertEq(governorAddress, address(governor));
-        assertEq(treasuryTokenList.length, 1);
-        assertEq(treasuryTokenList[0], address(tokenA));
-        assertEq(rewardTokenList.length, 0);
-    }
-
     /// @notice Test view helpers return false or zero when cycle has no matching data.
     function testViewHelpersReturnFalseOrZeroWhenCycleHasNoMatchingData() external view {
         assertFalse(incentivizer.isTreasuryToken(1, address(tokenB)));

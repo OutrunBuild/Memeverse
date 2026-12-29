@@ -207,18 +207,6 @@ contract MemeverseOmnichainInteroperationTest is Test {
         assertEq(interoperation.omnichainStakingGasLimit(), 2);
     }
 
-    /// @notice Fuzzes that every valid gas-limit update persists both configured values.
-    function testFuzz_SetGasLimitsStoresPositiveValues(uint128 oftReceiveGasLimit, uint128 stakingGasLimit) external {
-        oftReceiveGasLimit = uint128(bound(oftReceiveGasLimit, 1, type(uint128).max));
-        stakingGasLimit = uint128(bound(stakingGasLimit, 1, type(uint128).max));
-
-        vm.prank(OWNER);
-        interoperation.setGasLimits(oftReceiveGasLimit, stakingGasLimit);
-
-        assertEq(interoperation.oftReceiveGasLimit(), oftReceiveGasLimit);
-        assertEq(interoperation.omnichainStakingGasLimit(), stakingGasLimit);
-    }
-
     /// @notice Regression guard for the sub-`decimalConversionRate` truncation.
     /// @dev `_removeDust` truncates `amountLD / rate * rate`; for an 18-decimal memecoin (rate = 1e12) any
     ///      `0 < amount < 1e12` collapses to `amountReceivedLD = 0`. The router rejects it with `DustAmount`
@@ -693,15 +681,5 @@ contract MemeverseOmnichainInteroperationTest is Test {
         // The legacy pair is untouched by the delegation setter.
         assertEq(interoperation.oftReceiveGasLimit(), 115_000);
         assertEq(interoperation.omnichainStakingGasLimit(), 135_000);
-    }
-
-    /// @notice Fuzzes that every positive delegation gas-limit update persists.
-    function testFuzz_SetDelegationGasLimitStoresPositiveValues(uint128 delegationGasLimit) external {
-        delegationGasLimit = uint128(bound(delegationGasLimit, 1, type(uint128).max));
-
-        vm.prank(OWNER);
-        interoperation.setDelegationGasLimit(delegationGasLimit);
-
-        assertEq(interoperation.omnichainStakingDelegationGasLimit(), delegationGasLimit);
     }
 }

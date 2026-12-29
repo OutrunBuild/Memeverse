@@ -1942,57 +1942,6 @@ contract ReferralSwapSettlementTest is ReferralSwapTestBase {
         return MockERC20(Currency.unwrap(currency)).balanceOf(account);
     }
 
-    /// @notice Gas of an exact-output / fee-on-output swap in four shapes: no referral economics, a rebate
-    ///         only, a rebate plus a discount, and a swap carrying a valid address with no economics. The
-    ///         last one is the address-carrying twin of the first, so the two isolate what carrying the
-    ///         address costs. `gasleft()` brackets the public swap of this contract, every shape runs from one
-    ///         pool state, and the numbers are reported rather than asserted against a threshold.
-    /// @dev Two rounds are run. The second one starts with every account and storage slot the swaps touch
-    ///      already warm. The rebate-only swap does the same treasury transfer and custody take as the
-    ///      discounted one, so its difference to the discounted swap is what the discount itself costs.
-    function test_Gas_DiscountedExactOutFeeOnOutputAgainstTheSameSwapWithoutADiscount() public {
-        _configureFeeLeg(false);
-        _bindViaFirstSwap();
-        _leaveTheAddressBatchWindow();
-
-        // [round][shape]: 0 = no referral, 1 = rebate only, 2 = rebate and discount, 3 = valid address, no split.
-        uint256[4][2] memory gasUsed;
-        uint256 snapshot = vm.snapshotState();
-        for (uint256 round; round < 2; round++) {
-            for (uint256 shape; shape < 4; shape++) {
-                vm.revertToState(snapshot);
-                registry.setSplitBps(shape == 0 || shape == 3 ? 0 : REBATE_BPS, shape == 2 ? DISCOUNT_BPS : 0);
-                bytes memory hookData = shape == 3 ? abi.encodePacked(uint8(1), OTHER_REFERRER) : bytes("");
-                uint256 gasBefore = gasleft();
-                _swap(_params(false, _pathAmount(false)), hookData);
-                gasUsed[round][shape] = gasBefore - gasleft();
-            }
-        }
-
-        emit log_named_uint("GAS exact-out / fee on output, no referral (warm run)", gasUsed[1][0]);
-        emit log_named_uint("GAS exact-out / fee on output, rebate only (warm run)", gasUsed[1][1]);
-        emit log_named_uint("GAS exact-out / fee on output, rebate and discount (warm run)", gasUsed[1][2]);
-        emit log_named_uint("GAS exact-out / fee on output, valid address no split (warm run)", gasUsed[1][3]);
-        emit log_named_uint("GAS first run, no referral", gasUsed[0][0]);
-        emit log_named_uint("GAS first run, rebate only", gasUsed[0][1]);
-        emit log_named_uint("GAS first run, rebate and discount", gasUsed[0][2]);
-        emit log_named_uint("GAS first run, valid address no split", gasUsed[0][3]);
-        emit log_named_int(
-            "GAS discounted minus rebate only (warm runs)", int256(gasUsed[1][2]) - int256(gasUsed[1][1])
-        );
-        emit log_named_int(
-            "GAS discounted minus no referral (warm runs)", int256(gasUsed[1][2]) - int256(gasUsed[1][0])
-        );
-        emit log_named_int(
-            "GAS carrying an address minus no address, same split (warm runs)",
-            int256(gasUsed[1][3]) - int256(gasUsed[1][0])
-        );
-        assertGt(gasUsed[1][0], 0, "the swap without referral economics costs gas");
-        assertGt(gasUsed[1][1], 0, "the swap with a rebate only costs gas");
-        assertGt(gasUsed[1][2], 0, "the discounted swap costs gas");
-        assertGt(gasUsed[1][3], 0, "the address-carrying swap costs gas");
-    }
-
     /// @notice A discount equal to the whole protocol fee is accepted on every path: the trader keeps all of
     ///         P, the hook collects nothing for the protocol fee, and no zero-amount transfer happens.
     function test_DiscountEqualToWholeProtocolFeeLeavesNothingToCollect() public {

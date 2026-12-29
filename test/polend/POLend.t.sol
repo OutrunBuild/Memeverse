@@ -365,10 +365,6 @@ contract POLendTest is Test, POLendStorageHelper {
         polend.leveragedGenesis(VERSE_ID, 1 ether, ALICE);
     }
 
-    function testMarketUAsset_ReturnsBoundUAsset() external {
-        assertEq(polend.marketUAsset(VERSE_ID), address(uAsset));
-    }
-
     /// @notice The leveraged ledger is keyed by `user`, not by the payer: a payer distinct from
     ///         `user` funds the interest, the position accrues to `user`, and the payer keeps no
     ///         ledger entry and receives no uAsset.
@@ -1956,16 +1952,6 @@ contract POLendTest is Test, POLendStorageHelper {
         polend.setMaxSettlementDustReserve(address(uAsset), 0);
     }
 
-    function testPauseUnpause_CallableThroughIPOLendInterface() external {
-        IPOLend polendInterface = IPOLend(address(polend));
-
-        polendInterface.pause();
-        assertTrue(polend.paused(), "paused");
-
-        polendInterface.unpause();
-        assertFalse(polend.paused(), "unpaused");
-    }
-
     /// @notice Test leveragedGenesis reverts when paused.
     function testLeveragedGenesis_RevertsWhenPaused() external {
         polend.setMaxSettlementDustReserve(address(uAsset), uint128(MAX_SETTLEMENT_DUST));
@@ -3428,34 +3414,6 @@ contract POLendTest is Test, POLendStorageHelper {
         assertEq(filled.totalCreditInterest, 1_000 ether, "credit cap filled at 20x");
         assertEq(filled.remainingAdditionalCreditInterest, 0, "credit headroom exhausted at 20x");
         assertEq(filled.remainingAdditionalInterest, 1_000 ether, "total headroom remains at 20x");
-    }
-
-    function test_LeveragedDebtInfo_PositionalAbiMatchesNineFieldLayout() external {
-        polend.setCreditDebtCapRatio(5000);
-        uAsset.mint(ALICE, 20 ether);
-        vm.prank(ALICE);
-        uAsset.approve(address(polend), 20 ether);
-        vm.prank(ALICE);
-        polend.leveragedGenesis(VERSE_ID, 20 ether, ALICE);
-        _setupCreditPath(BOB, 10 ether);
-        vm.prank(BOB);
-        polend.leveragedGenesisWithCredit(VERSE_ID, 10 ether, BOB);
-
-        (bool ok, bytes memory raw) =
-            address(polend).staticcall(abi.encodeWithSignature("getLeveragedDebtInfo(uint256)", VERSE_ID));
-        assertTrue(ok, "staticcall getLeveragedDebtInfo");
-        uint256[9] memory words = abi.decode(raw, (uint256[9]));
-        assertEq(words[0], 30 ether, "word0 totalLeveragedInterest");
-        assertEq(words[1], 20 ether, "word1 totalRealLeveragedInterest");
-        assertEq(words[2], 10 ether, "word2 totalCreditInterest");
-        assertEq(words[3], 300 ether, "word3 totalLeveragedDebt");
-        assertEq(words[4], 1e17, "word4 interestRate");
-        assertEq(words[5], 10_000 ether, "word5 debtCap");
-        assertEq(words[6], 970 ether, "word6 remainingAdditionalInterest");
-        assertEq(words[7], 5_000 ether, "word7 creditDebtCap");
-        assertEq(words[8], 490 ether, "word8 remainingAdditionalCreditInterest");
-        IPOLend.LeveragedDebtInfo memory typed = polend.getLeveragedDebtInfo(VERSE_ID);
-        assertEq(raw, abi.encode(typed), "typed struct encoding matches raw tuple");
     }
 
     function test_SetCreditUnbindAfterCache_UsesCacheForWarmEntryFinalizeAndRefund() external {

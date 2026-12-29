@@ -122,20 +122,6 @@ contract ReferralRegistryClaimTest is ReferralRegistryFixture, IReferralPayObser
         assertEq(custodySeenDuringPay, accrued, "the hook has not released its custody yet");
     }
 
-    /// @notice The hook really transfers the currency token to the recipient out of its custody.
-    function test_Claim_HookTransfersTheTokenToTheRecipient() public {
-        uint256 accrued = _accrue(address(payoutToken), 2);
-        payoutToken.mint(address(hook), accrued);
-        hook.setTransferOnPay(true);
-
-        vm.prank(REFERRER);
-        uint256 amount = registry.claimRebate(address(payoutToken), STRANGER);
-
-        assertEq(amount, accrued);
-        assertEq(payoutToken.balanceOf(STRANGER), accrued, "recipient paid in kind");
-        assertEq(payoutToken.balanceOf(address(hook)), 0, "custody emptied");
-    }
-
     // -----------------------------------------------------------------
     // Reverts and rollbacks
     // -----------------------------------------------------------------

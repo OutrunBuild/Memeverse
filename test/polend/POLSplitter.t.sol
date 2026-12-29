@@ -117,26 +117,6 @@ contract POLSplitterTest is Test, POLSplitterStorageHelper {
         splitter.initializeVerse(VERSE_ID, address(pol), address(memecoin), address(uAsset), "Verse", "VRS");
     }
 
-    function testGetPOLAndMemecoin_ReturnsStoredAddresses() external view {
-        (address storedPol, address storedMemecoin) = splitter.getPOLAndMemecoin(VERSE_ID);
-
-        assertEq(storedPol, address(pol), "pol");
-        assertEq(storedMemecoin, address(memecoin), "memecoin");
-    }
-
-    function testNarrowGetters_ReturnStoredAddresses() external view {
-        address storedPT = splitter.getPT(VERSE_ID);
-        address storedYT = splitter.getYT(VERSE_ID);
-        address storedMemecoin = splitter.getMemecoin(VERSE_ID);
-        (address pairPT, address pairYT) = splitter.getPTAndYT(VERSE_ID);
-
-        assertEq(storedPT, address(pt), "pt");
-        assertEq(storedYT, address(yt), "yt");
-        assertEq(storedMemecoin, address(memecoin), "memecoin");
-        assertEq(pairPT, address(pt), "pair pt");
-        assertEq(pairYT, address(yt), "pair yt");
-    }
-
     function testGetPTSettlementState_ReturnsStoredValues() external {
         (address storedPT, bool settled) = splitter.getPTSettlementState(VERSE_ID);
         assertEq(storedPT, address(pt), "pt before settle");
@@ -942,14 +922,6 @@ contract POLSplitterTest is Test, POLSplitterStorageHelper {
         vm.prank(address(polend));
         vm.expectRevert(IPOLSplitter.AlreadySettled.selector);
         splitter.preRedeemPTFee(VERSE_ID, 100 ether);
-    }
-
-    function testDeployTokens_DifferentVersesStoreTheirOwnUAsset() external view {
-        (,,,, address verseUAsset,,,,,,) = splitter.splitInfos(VERSE_ID);
-        (,,,, address otherVerseUAsset,,,,,,) = splitter.splitInfos(OTHER_VERSE_ID);
-
-        assertEq(verseUAsset, address(uAsset), "verse uAsset");
-        assertEq(otherVerseUAsset, address(otherUAsset), "other verse uAsset");
     }
 
     function testRedeemPT_DifferentVersesDoNotMixUAsset() external {

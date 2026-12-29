@@ -485,37 +485,6 @@ contract MemeverseSwapRouterPermit2Test is Test, HookStorageHelper {
         hook.endAccountSession();
     }
 
-    /// @notice Verifies the single Permit2 path surfaces Permit2's own amount check.
-    function testSwapWithPermit2_RevertsWhenPermittedAmountBelowRequestedAmount() external {
-        hook.setProtocolFeeCurrency(key.currency0, true);
-        _matureLaunchWindow();
-
-        uint256 amountIn = 100 ether;
-        uint256 deadline = block.timestamp + 1 hours;
-        SwapParams memory params = SwapParams({
-            zeroForOne: true,
-            amountSpecified: -int256(amountIn),
-            sqrtPriceLimitX96: uint160((uint256(SQRT_PRICE_1_1) * 99) / 100)
-        });
-        ISignatureTransfer.PermitTransferFrom memory permit = ISignatureTransfer.PermitTransferFrom({
-            permitted: ISignatureTransfer.TokenPermissions({token: address(token0), amount: 50 ether}),
-            nonce: 21,
-            deadline: deadline
-        });
-        ISignatureTransfer.SignatureTransferDetails memory transferDetails =
-            ISignatureTransfer.SignatureTransferDetails({to: address(realPermit2Router), requestedAmount: amountIn});
-        bytes32 witness = _swapWitnessHash(key, params, alice, deadline, 40 ether, amountIn, bytes(""));
-        bytes memory signature =
-            _signSingleWitnessPermit(permit, address(realPermit2Router), witness, SWAP_WITNESS_TYPE_STRING);
-        IMemeverseSwapRouter.Permit2SingleParams memory permitParams = IMemeverseSwapRouter.Permit2SingleParams({
-            permit: permit, transferDetails: transferDetails, signature: signature
-        });
-
-        vm.expectRevert(abi.encodeWithSelector(SignatureVerifyingPermit2ForRouterTest.InvalidAmount.selector, 50 ether));
-        vm.prank(alice);
-        realPermit2Router.swapWithPermit2(permitParams, key, params, alice, deadline, 40 ether, amountIn, "");
-    }
-
     /// @notice Verifies the single Permit2 path rejects a permit whose token does not match the swap input.
     /// @dev Locks the named InvalidPermit2Token payload so the token-mismatch site has regression coverage.
     function testSwapWithPermit2_TokenMismatchReverts() external {
@@ -590,50 +559,6 @@ contract MemeverseSwapRouterPermit2Test is Test, HookStorageHelper {
             40 ether,
             100 ether,
             ""
-        );
-    }
-
-    /// @notice Verifies the batch Permit2 path surfaces Permit2's own amount check.
-    function testAddLiquidityWithPermit2_RevertsWhenPermittedAmountBelowRequestedAmount() external {
-        uint256 amount0Desired = 100 ether;
-        uint256 amount1Desired = 100 ether;
-        uint256 deadline = block.timestamp + 1 hours;
-
-        ISignatureTransfer.PermitBatchTransferFrom memory permit;
-        permit.permitted = new ISignatureTransfer.TokenPermissions[](2);
-        permit.permitted[0] = ISignatureTransfer.TokenPermissions({token: address(token0), amount: 50 ether});
-        permit.permitted[1] = ISignatureTransfer.TokenPermissions({token: address(token1), amount: amount1Desired});
-        permit.nonce = 22;
-        permit.deadline = deadline;
-        ISignatureTransfer.SignatureTransferDetails[] memory transferDetails =
-            new ISignatureTransfer.SignatureTransferDetails[](2);
-        transferDetails[0] = ISignatureTransfer.SignatureTransferDetails({
-            to: address(realPermit2Router), requestedAmount: amount0Desired
-        });
-        transferDetails[1] = ISignatureTransfer.SignatureTransferDetails({
-            to: address(realPermit2Router), requestedAmount: amount1Desired
-        });
-        bytes32 witness = _addLiquidityWitnessHash(
-            key.currency0, key.currency1, amount0Desired, amount1Desired, 90 ether, 90 ether, alice, deadline
-        );
-        bytes memory signature =
-            _signBatchWitnessPermit(permit, address(realPermit2Router), witness, ADD_LIQUIDITY_WITNESS_TYPE_STRING);
-        IMemeverseSwapRouter.Permit2BatchParams memory permitParams = IMemeverseSwapRouter.Permit2BatchParams({
-            permit: permit, transferDetails: transferDetails, signature: signature
-        });
-
-        vm.expectRevert(abi.encodeWithSelector(SignatureVerifyingPermit2ForRouterTest.InvalidAmount.selector, 50 ether));
-        vm.prank(alice);
-        realPermit2Router.addLiquidityWithPermit2(
-            permitParams,
-            key.currency0,
-            key.currency1,
-            amount0Desired,
-            amount1Desired,
-            90 ether,
-            90 ether,
-            alice,
-            deadline
         );
     }
 

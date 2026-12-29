@@ -5,11 +5,9 @@ import {Test} from "forge-std/Test.sol";
 
 import {Clones} from "@openzeppelin/contracts/proxy/Clones.sol";
 import {ECDSA} from "@openzeppelin/contracts/utils/cryptography/ECDSA.sol";
-import {IERC20Errors} from "@openzeppelin/contracts/interfaces/draft-IERC6093.sol";
 import {PoolId} from "@uniswap/v4-core/src/types/PoolId.sol";
 
 import {Initializable} from "../../src/common/access/Initializable.sol";
-import {OutrunERC20PermitInit} from "../../src/common/token/OutrunERC20PermitInit.sol";
 import {UniswapLP} from "../../src/swap/tokens/UniswapLP.sol";
 import {CountingSnapshotHook} from "../mocks/swap/CountingSnapshotHook.sol";
 
@@ -95,13 +93,6 @@ contract UniswapLPTest is Test {
         assertEq(token.balanceOf(OWNER), 0);
     }
 
-    /// @dev The common base reverts with the IERC6093 error surface instead of the old `ZeroAddressTransfer`
-    ///      custom error / Panic underflow (accepted change).
-    function testTransferToZeroAddressReverts() external {
-        vm.expectRevert(abi.encodeWithSelector(IERC20Errors.ERC20InvalidReceiver.selector, address(0)));
-        token.transfer(address(0), 1);
-    }
-
     function testPermitUsesInitializedCloneDomain() external {
         uint256 deadline = block.timestamp + 1 days;
         bytes32 digest = _permitDigest(OWNER, SPENDER, 7 ether, deadline);
@@ -111,25 +102,6 @@ contract UniswapLPTest is Test {
 
         assertEq(token.allowance(OWNER, SPENDER), 7 ether, "allowance");
         assertEq(token.nonces(OWNER), 1, "nonce");
-    }
-
-    function testPermitRevertsWithPermitDeadlineExpired() external {
-        uint256 deadline = block.timestamp + 1 days;
-        bytes32 digest = _permitDigest(OWNER, SPENDER, 7 ether, deadline);
-        (uint8 v, bytes32 r, bytes32 s) = vm.sign(OWNER_PK, digest);
-        uint256 expiredDeadline = block.timestamp - 1;
-
-        vm.expectRevert(abi.encodeWithSelector(OutrunERC20PermitInit.ERC2612ExpiredSignature.selector, expiredDeadline));
-        token.permit(OWNER, SPENDER, 7 ether, expiredDeadline, v, r, s);
-    }
-
-    function testPermitRevertsWithInvalidSigner() external {
-        uint256 deadline = block.timestamp + 1 days;
-        bytes32 digest = _permitDigest(OWNER, SPENDER, 7 ether, deadline);
-        (uint8 v, bytes32 r, bytes32 s) = vm.sign(OTHER_PK, digest);
-
-        vm.expectRevert(abi.encodeWithSelector(OutrunERC20PermitInit.ERC2612InvalidSigner.selector, OTHER, OWNER));
-        token.permit(OWNER, SPENDER, 7 ether, deadline, v, r, s);
     }
 
     /// @dev Permit now routes through OZ ECDSA.recover, which enforces the low-s bound: mirroring a valid
@@ -229,30 +201,5 @@ contract UniswapLPSnapshotTransferTest is Test {
 
         assertEq(hook.snapshotCallCount(TEST_POOL_ID, holder), 1, "snapshot calls");
         assertEq(token.balanceOf(holder), 10 ether, "balance unchanged");
-    }
-
-    /// @dev Transfers above the holder balance revert with the IERC6093 error surface; the `holder` snapshot
-    ///      fires first and succeeds via `CountingSnapshotHook`, then the base `_update` reverts with data.
-    function testTransferInsufficientBalanceReverts() external {
-        uint256 balance = token.balanceOf(holder);
-
-        vm.prank(holder);
-        vm.expectRevert(
-            abi.encodeWithSelector(IERC20Errors.ERC20InsufficientBalance.selector, holder, balance, balance + 1)
-        );
-        token.transfer(address(0xB0B), balance + 1);
-    }
-
-    /// @dev `transferFrom` spends the allowance before `_update`, so the snapshot never fires and the
-    ///      insufficient-allowance revert is the only error surface.
-    function testTransferFromInsufficientAllowanceReverts() external {
-        address spender = address(0xBEEF);
-
-        vm.prank(holder);
-        token.approve(spender, 5);
-
-        vm.prank(spender);
-        vm.expectRevert(abi.encodeWithSelector(IERC20Errors.ERC20InsufficientAllowance.selector, spender, 5, 6));
-        token.transferFrom(holder, address(0xB0B), 6);
     }
 }

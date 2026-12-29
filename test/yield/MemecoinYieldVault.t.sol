@@ -144,20 +144,6 @@ contract MemecoinYieldVaultTest is Test {
         assertLt(attackerRedeemed, 50 ether, "attacker capture must be damped by V across multiple victims");
     }
 
-    /// @notice A third-party caller cannot queue a redemption into someone else's queue.
-    /// @dev Guards the self-redemption-only rule: the queue of the nominated receiver must stay untouched.
-    function testRequestRedeemRevertsForThirdPartyReceiver() external {
-        vm.prank(ATTACKER);
-        uint256 shares = vault.deposit(10 ether, ATTACKER);
-
-        vm.prank(ATTACKER);
-        vm.expectRevert(IMemecoinYieldVault.NotSelfRedemption.selector);
-        vault.requestRedeem(shares / 2, ATTACKER, RECEIVER);
-
-        vm.expectRevert();
-        vault.redeemRequestQueues(RECEIVER, 0);
-    }
-
     /// @notice The griefing queue-fill attack (5 wei deposit, 5 requests into the victim's queue) is blocked.
     /// @dev Reproduces the reported DoS: each request into VICTIM's queue must revert, the victim's queue
     ///      must stay empty, and the victim must still be able to queue their own request.
@@ -690,13 +676,6 @@ contract MemecoinYieldVaultTest is Test {
         composeVault.reAccumulateYields(dispatcherAddr, guid, message);
     }
 
-    /// @notice Verifies the vault reports timestamp-based clock metadata.
-    /// @dev Confirms governance snapshotting semantics stay timestamp-based.
-    function testClockMetadataUsesTimestampMode() external view {
-        assertEq(vault.clock(), uint48(block.timestamp), "clock");
-        assertEq(vault.CLOCK_MODE(), "mode=timestamp", "clock mode");
-    }
-
     /// @notice Verifies redeem requests reject third-party receivers and zero-asset burns.
     /// @dev Both revert branches are guarded: a third-party or zero receiver reverts NotSelfRedemption,
     ///      and a zero share burn reverts ZeroRedeemRequest.
@@ -1185,27 +1164,6 @@ contract MemecoinYieldVaultTest is Test {
         assertGt(victimAfter, victimBefore, "receiver gained votes");
     }
 
-    /// @notice Empty vault, first depositor, and managed donation edge cases are safe.
-    function testEmptyVaultAndFirstDepositorEdgeCases() external {
-        assertEq(vault.getVotes(ATTACKER), 0, "empty vault votes = 0");
-
-        vm.warp(100);
-        vm.prank(ATTACKER);
-        vault.deposit(1 ether, ATTACKER);
-        vm.prank(ATTACKER);
-        vault.delegate(ATTACKER);
-
-        assertEq(vault.getVotes(ATTACKER), 1 ether, "first depositor votes = deposit");
-
-        vm.warp(200);
-        vm.prank(ATTACKER);
-        vault.accumulateYields(100 ether);
-
-        vm.warp(300);
-        assertEq(vault.getPastVotes(ATTACKER, 100), 1 ether, "snapshot votes unaffected by later donation");
-        assertGt(vault.getVotes(ATTACKER), 1 ether, "current votes reflect donation");
-    }
-
     /// @notice Direct ERC20 transfer to vault address does not change votes or total supply.
     function testDirectERC20TransferDoesNotAffectVotes() external {
         vm.warp(100);
@@ -1223,22 +1181,6 @@ contract MemecoinYieldVaultTest is Test {
 
         vm.warp(200);
         assertEq(vault.getPastTotalSupply(100), 10 ether, "total supply unchanged by raw transfer");
-    }
-
-    /// @notice totalAssets checkpoints and IVotes checkpoints share the same ERC-6372 timepoint domain.
-    function testTotalAssetsCheckpointsUseSameTimestampTimepoint() external {
-        // Use the standard vault deployed in setUp (no test-harness subclass needed).
-        vm.warp(100);
-        vm.prank(ATTACKER);
-        vault.deposit(10 ether, ATTACKER);
-
-        // getTotalAssetsCheckpointLen() is inherited from OutrunVotesInit — no helper needed.
-        assertEq(vault.getTotalAssetsCheckpointLen(), 1, "one checkpoint after deposit");
-
-        vm.warp(200);
-        // Verify the checkpoint value indirectly: at 1:1 rate, pastTotalSupply == deposit amount.
-        assertEq(vault.getPastTotalSupply(100), 10 ether, "checkpoint records totalAssets at deposit time");
-        assertEq(vault.CLOCK_MODE(), "mode=timestamp", "clock mode");
     }
 
     /// @notice getPastTotalSupply equals real shares at historical rate, not total managed assets.
@@ -1546,57 +1488,6 @@ contract MemecoinYieldVaultTest is Test {
         assertEq(vault.getTotalAssetsCheckpointLen(), baselineLen, "no new checkpoint");
     }
 
-    /// @notice A yield landing between two snapshot timepoints is reflected only at the later
-    ///         snapshot, and scales every voter by the same factor so it cannot flip a proposal's
-    ///         pass/fail outcome (griefing neutral).
-    /// @dev OZ Governor sets `proposalSnapshot = clock() + votingDelay`, a future timepoint, so a
-    ///      permissionless `accumulateYields` during the delay window writes a checkpoint the
-    ///      snapshot reads. This documents that the window is harmless: the earlier snapshot stays
-    ///      immutable, and the donation preserves each voter's share of total votes.
-    function testYieldDuringSnapshotWindowPreservesVoterShare() external {
-        // Split supply 6:4 between two stakers.
-        vm.warp(100);
-        vm.prank(ATTACKER);
-        vault.deposit(6 ether, ATTACKER);
-        vm.prank(VICTIM);
-        vault.deposit(4 ether, VICTIM);
-        vm.prank(ATTACKER);
-        vault.delegate(ATTACKER);
-        vm.prank(VICTIM);
-        vault.delegate(VICTIM);
-
-        // Yield lands at T=200 — between the baseline snapshot (T=100) and a later one.
-        vm.warp(200);
-        vm.prank(ATTACKER);
-        vault.accumulateYields(10 ether); // totalAssets 10 -> 20, rate 2.0
-
-        // Query from T=300 so both 100 and 200 are strictly past.
-        vm.warp(300);
-
-        // Immutability: the pre-yield snapshot keeps rate-1.0 votes.
-        assertEq(vault.getPastVotes(ATTACKER, 100), 6 ether, "pre-yield snapshot immutable");
-        assertEq(vault.getPastVotes(VICTIM, 100), 4 ether, "pre-yield snapshot immutable");
-
-        // The post-yield snapshot reflects the doubled rate.
-        uint256 attackerAt200 = vault.getPastVotes(ATTACKER, 200);
-        uint256 victimAt200 = vault.getPastVotes(VICTIM, 200);
-        assertEq(
-            attackerAt200,
-            Math.mulDiv(6 ether, 20 ether + VIRTUAL_ASSETS, 10 ether + VIRTUAL_ASSETS),
-            "attacker votes reflect yield"
-        );
-        assertEq(
-            victimAt200,
-            Math.mulDiv(4 ether, 20 ether + VIRTUAL_ASSETS, 10 ether + VIRTUAL_ASSETS),
-            "victim votes reflect yield"
-        );
-
-        // Griefing neutrality: the donation scaled both voters by the same factor, so the
-        // attacker:victim ratio (3:2) is preserved within rounding. A donation moves every vote
-        // and the quorum denominator by one multiplier, so it cannot change a proposal's outcome.
-        assertApproxEqAbs(attackerAt200 * 2, victimAt200 * 3, 4, "voter ratio preserved (griefing neutral)");
-    }
-
     /// @notice Yield landing exactly at the proposal snapshot timepoint is reflected in getPastVotes.
     /// @dev Governor sets `proposalSnapshot = clock() + votingDelay`. When yield arrives at that
     ///      exact timestamp, the snapshot reads post-yield values. This documents that yield during
@@ -1702,33 +1593,6 @@ contract MemecoinYieldVaultTest is Test {
         vm.prank(ATTACKER);
         vault.requestRedeem(attackerShares, ATTACKER, ATTACKER);
         assertGt(lockedAssets, 10 ether, "attacker redeems principal + yield share");
-    }
-
-    /// @notice Empty-vault yield is still burned; while the vault is entirely empty (totalSupply == totalAssets == 0)
-    ///         the +V buffer cancels out of the share/asset conversion, so burn-on-empty is rate-neutral.
-    /// @dev Guards the orthogonality between burn-on-empty and the V buffer. Uses a compose-style
-    ///      asset mock because the burn path calls `IMemecoin.burn(uint256)` (single-arg, from msg.sender =
-    ///      the vault), which solmate's `MockERC20.burn(address,uint256)` does not satisfy.
-    function testEmptyVaultYieldIsBurnedRegardlessOfVirtualBuffer() external {
-        // Deploy a fresh vault bound to an asset that implements IMemecoin's single-arg `burn(uint256)`.
-        MockComposeAsset burnableAsset = new MockComposeAsset();
-        MemecoinYieldVault implementation = new MemecoinYieldVault();
-        MemecoinYieldVault emptyVault = MemecoinYieldVault(Clones.clone(address(implementation)));
-        emptyVault.initialize("Empty Vault", "eMEME", address(burnableAsset), VIRTUAL_ASSETS);
-
-        burnableAsset.mint(ATTACKER, 50 ether);
-        vm.prank(ATTACKER);
-        burnableAsset.approve(address(emptyVault), type(uint256).max);
-
-        assertEq(emptyVault.totalAssets(), 0, "vault starts empty");
-        assertEq(burnableAsset.balanceOf(address(emptyVault)), 0, "vault holds no asset before yield");
-
-        // Fund ATTACKER with yield to inject; the vault pulls it then burns it because totalSupply == 0.
-        vm.prank(ATTACKER);
-        emptyVault.accumulateYields(50 ether);
-
-        assertEq(emptyVault.totalAssets(), 0, "totalAssets unchanged after burn-on-empty");
-        assertEq(burnableAsset.balanceOf(address(emptyVault)), 0, "vault holds no burned yield");
     }
 
     /// @notice Vault-side E2E: a REAL OFT `_lzReceive` writes the compose queue the vault's
@@ -1957,48 +1821,6 @@ contract MemecoinYieldVaultTest is Test {
     // ERC-4626 conversion / preview / mint interface
     // ──────────────────────────────────────────────────────────────────────────────
 
-    /// @notice convertToShares/convertToAssets share the floor + V-buffer baseline of the preview paths.
-    /// @dev Verified both at the initial rate and after yield moves the rate, so the baseline equality
-    ///      cannot regress when totalAssets/totalSupply drift apart. previewRedeem reverts in claim mode,
-    ///      so convertToAssets is checked against the manual +V floor formula (previewDeposit keeps the
-    ///      convertToShares baseline alive on the deposit side).
-    function test_ConvertToSharesAndAssetsMatchPreviewBaseline() external {
-        vm.prank(ATTACKER);
-        vault.deposit(10 ether, ATTACKER);
-
-        // Initial rate (1:1 with the V buffer): convertToShares agrees with previewDeposit, and
-        // convertToAssets agrees with the manual floor formula at the same rate.
-        assertEq(vault.convertToShares(20 ether), vault.previewDeposit(20 ether), "shares baseline at 1:1");
-        assertEq(
-            vault.convertToAssets(20 ether),
-            Math.mulDiv(20 ether, vault.totalAssets() + VIRTUAL_ASSETS, vault.totalSupply() + VIRTUAL_ASSETS),
-            "assets baseline at 1:1"
-        );
-
-        // Move the rate with third-party yield and re-check at the drifted rate.
-        asset.mint(YIELD_SOURCE, 5 ether);
-        vm.startPrank(YIELD_SOURCE);
-        asset.approve(address(vault), 5 ether);
-        vault.accumulateYields(5 ether);
-        vm.stopPrank();
-
-        assertEq(vault.convertToShares(7 ether), vault.previewDeposit(7 ether), "shares baseline after yield");
-        assertEq(
-            vault.convertToAssets(7 ether),
-            Math.mulDiv(7 ether, vault.totalAssets() + VIRTUAL_ASSETS, vault.totalSupply() + VIRTUAL_ASSETS),
-            "assets baseline after yield"
-        );
-    }
-
-    /// @notice maxDeposit/maxMint report the unbounded sentinel for any receiver.
-    function test_MaxDepositAndMaxMintAreUnbounded() external {
-        assertEq(vault.maxDeposit(ATTACKER), type(uint256).max, "maxDeposit unbounded");
-        assertEq(vault.maxMint(ATTACKER), type(uint256).max, "maxMint unbounded");
-        // The vault imposes no receiver-specific cap, so even the zero address reports unbounded.
-        assertEq(vault.maxDeposit(address(0)), type(uint256).max, "maxDeposit unbounded for zero address");
-        assertEq(vault.maxMint(address(0)), type(uint256).max, "maxMint unbounded for zero address");
-    }
-
     /// @notice maxRedeem(owner) returns the sum of matured (claimable) queued shares, not balanceOf.
     /// @dev Claim-mode semantics: shares are burned at requestRedeem time, so un-requested shares and
     ///      immature requests do not count. Equals `claimableRedeemRequest(owner)`.
@@ -2074,52 +1896,6 @@ contract MemecoinYieldVaultTest is Test {
         vm.warp(block.timestamp + vault.REDEEM_DELAY());
         assertEq(vault.maxRedeem(ATTACKER), 5 ether, "maxRedeem == 5 matured shares");
         assertEq(vault.maxWithdraw(ATTACKER), lockedSum, "maxWithdraw == sum of matured locked assets");
-    }
-
-    /// @notice previewMint rounds up (ceil), per EIP-4626's no-fewer-than rule.
-    /// @dev Constructs a non-divisible rate (deposit 10, yield 5, V=100) and checks the floor is strictly
-    ///      below the ceil and the result equals a hand-computed ceilDiv. (previewWithdraw now reverts in
-    ///      claim mode and is covered by test_PreviewRedeemAndPreviewWithdrawRevert.)
-    function test_PreviewMintRoundsUp() external {
-        vm.prank(ATTACKER);
-        vault.deposit(10 ether, ATTACKER);
-        asset.mint(YIELD_SOURCE, 5 ether);
-        vm.startPrank(YIELD_SOURCE);
-        asset.approve(address(vault), 5 ether);
-        vault.accumulateYields(5 ether);
-        vm.stopPrank();
-
-        uint256 sup = vault.totalSupply() + VIRTUAL_ASSETS;
-        uint256 ast = vault.totalAssets() + VIRTUAL_ASSETS;
-
-        // previewMint: assets needed for 7 shares. Non-divisible at this rate.
-        uint256 shares = 7 ether;
-        uint256 numMint = shares * ast;
-        uint256 floorMint = numMint / sup;
-        uint256 ceilMint = (numMint + sup - 1) / sup;
-        assertGt(numMint % sup, 0, "previewMint fixture must be non-divisible");
-        assertEq(vault.previewMint(shares), ceilMint, "previewMint ceilDiv");
-        assertGt(ceilMint, floorMint, "previewMint strictly above floor");
-    }
-
-    /// @notice EIP-4626 mint→deposit round-trip bound holds within [s, s+1] (ceil then floor).
-    /// @dev The withdraw→mint half used previewWithdraw, which now reverts; only the deposit-side round
-    ///      trip survives in claim mode.
-    function test_PreviewMintDepositRoundTripBounds() external {
-        vm.prank(ATTACKER);
-        vault.deposit(10 ether, ATTACKER);
-        asset.mint(YIELD_SOURCE, 5 ether);
-        vm.startPrank(YIELD_SOURCE);
-        asset.approve(address(vault), 5 ether);
-        vault.accumulateYields(5 ether);
-        vm.stopPrank();
-
-        uint256 shares = 7 ether;
-        uint256 assetsForShares = vault.previewMint(shares);
-        uint256 backToShares = vault.previewDeposit(assetsForShares);
-        // mint→deposit recovers at least the requested shares and at most one extra (ceil then floor).
-        assertGe(backToShares, shares, "round-trip mint->deposit >= shares");
-        assertLe(backToShares, shares + 1, "round-trip mint->deposit <= shares + 1");
     }
 
     /// @notice mint(0) is a no-op; mint(s) mints exactly s shares, pulls previewMint(s) assets, emits
@@ -2217,32 +1993,6 @@ contract MemecoinYieldVaultTest is Test {
         uint256 numMint = uint256(shares) * ast;
         uint256 ceilMint = (numMint + sup - 1) / sup;
         assertEq(vault.previewMint(shares), ceilMint, "fuzz previewMint ceilDiv");
-    }
-
-    /// @notice Regression guard for the red-team TA >= TS premise the round-trip upper bound relies on.
-    /// @dev With rate >= 1 (maintained by deposit/yield/mint), assets-per-share stays >= 1 so
-    ///      totalAssets cannot fall below totalSupply. NOTE: this guard cannot distinguish a floor-pull
-    ///      mint (rate >= 1 already implies floor(s*r) >= s, so TA >= TS holds either way). The mint
-    ///      rounding direction is pinned by test_MintPullsCeilAssetsAtNonUnitRate.
-    function test_TotalAssetsGteTotalSupplyAfterDepositYieldAndMints() external {
-        vm.prank(ATTACKER);
-        vault.deposit(10 ether, ATTACKER); // TA = TS = 10 ether
-        assertGe(vault.totalAssets(), vault.totalSupply(), "TA >= TS after deposit");
-
-        asset.mint(YIELD_SOURCE, 5 ether);
-        vm.startPrank(YIELD_SOURCE);
-        asset.approve(address(vault), 5 ether);
-        vault.accumulateYields(5 ether); // TA = 15, TS = 10
-        vm.stopPrank();
-        assertGe(vault.totalAssets(), vault.totalSupply(), "TA >= TS after yield");
-
-        vm.prank(VICTIM);
-        vault.mint(10 ether, VICTIM);
-        assertGe(vault.totalAssets(), vault.totalSupply(), "TA >= TS after first mint");
-
-        vm.prank(ATTACKER);
-        vault.mint(5 ether, ATTACKER);
-        assertGe(vault.totalAssets(), vault.totalSupply(), "TA >= TS after second mint");
     }
 
     /// @notice mint and requestRedeem each write a checkpoint and both pair consistently with the

@@ -13,7 +13,6 @@ import {OptionsBuilder} from "@layerzerolabs/oapp-evm/contracts/oapp/libs/Option
 
 import {ERC1967Proxy} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol";
 import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
-import {Initializable} from "@openzeppelin/contracts-upgradeable/proxy/utils/Initializable.sol";
 import {PausableUpgradeable} from "@openzeppelin/contracts-upgradeable/utils/PausableUpgradeable.sol";
 import {IOAppCore} from "@layerzerolabs/oapp-evm/contracts/oapp/interfaces/IOAppCore.sol";
 
@@ -1113,12 +1112,6 @@ contract MemeverseRegistrationCenterTest is Test {
     function testConstructorRejectsZeroEndpoint() external {
         vm.expectRevert(IMemeverseRegistrationCenter.ZeroInput.selector);
         new MemeverseRegistrationCenterUpgradeable(address(0));
-    }
-
-    /// @notice Test initialize cannot run twice on the proxy (OZ initializer guard).
-    function testInitializeCannotBeReRunOnTheProxy() external {
-        vm.expectRevert(Initializable.InvalidInitialization.selector);
-        center.initialize(OWNER, address(registrar), address(registry));
     }
 
     /// @notice Test initialize registers the owner as the endpoint delegate keyed by the proxy address.

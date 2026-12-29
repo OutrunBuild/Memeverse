@@ -27,7 +27,6 @@ import {MemeverseFeePreviewReader} from "../src/verse/MemeverseFeePreviewReader.
 import {MemeverseLiquidityImpl} from "../src/verse/MemeverseLiquidityImpl.sol";
 import {POLendUpgradeable} from "../src/polend/POLendUpgradeable.sol";
 import {POLSplitterUpgradeable} from "../src/polend/POLSplitterUpgradeable.sol";
-import {GenesisCreditDistributor} from "../src/credit/GenesisCreditDistributor.sol";
 import {IGenesisCredit} from "../src/credit/interfaces/IGenesisCredit.sol";
 import {OmnichainMemecoinStakerUpgradeable} from "../src/interoperation/OmnichainMemecoinStakerUpgradeable.sol";
 import {LzEndpointRegistry} from "../src/common/omnichain/LzEndpointRegistry.sol";
@@ -77,8 +76,6 @@ contract MemeverseScript is GenesisCreditAirdropBase {
     string internal constant SALT_POLEND_IMPLEMENTATION = "POLendImplementation";
     string internal constant SALT_POLSPLITTER = "POLSplitter";
     string internal constant SALT_POLSPLITTER_IMPLEMENTATION = "POLSplitterImplementation";
-    // SALT_GENESIS_CREDIT_DISTRIBUTOR is inherited from GenesisCreditAirdropBase so the
-    // core and standalone airdrop scripts share one CREATE3 salt namespace.
     string internal constant SALT_MEMEVERSE_UNISWAP_HOOK_LENS = "MemeverseUniswapHookLens";
     string internal constant SALT_MEMEVERSE_SWAP_ROUTER = "MemeverseSwapRouter";
     string internal constant SALT_MEMEVERSE_YT_FLASH_SWAP_ROUTER = "MemeverseYTFlashSwapRouter";
@@ -171,7 +168,7 @@ contract MemeverseScript is GenesisCreditAirdropBase {
         // Batches in dependency order (optimizer tier per forge invocation, see script/deploy.sh):
         //   predict   — log every CREATE3 predicted address (run once per generation, any tier,
         //               no broadcast needed); operator or deploy-all.sh writes them into .env
-        //   core      — tier 100000: GenesisCreditDistributor + POLend (impl+proxy) on every chain
+        //   core      — tier 100000: POLend (impl+proxy) on every chain
         //   claim     — standalone Season 1 crUUSD airdrop deployment (zero product dependency;
         //               handled before product env loading)
         //   wire-credit — one-way product integration: POLend.setCredit(uAsset, credit) and
@@ -190,7 +187,8 @@ contract MemeverseScript is GenesisCreditAirdropBase {
         //               unaffected by DEPLOYMENT_NONCE generations)
         //   open      — readiness-gated setSupportedUAsset(UETH/UUSD, true) as the final step;
         //               requires MEMEVERSE_SWAP_ROUTER + MEMEVERSE_UNISWAP_HOOK wired on Launcher
-        bytes32 batch = keccak256(bytes(vm.envOr("BATCH", string(""))));
+        string memory batchName = vm.envOr("BATCH", string(""));
+        bytes32 batch = keccak256(bytes(batchName));
         if (batch == keccak256(bytes("claim"))) {
             // Standalone airdrop deployment: zero product env (no UUSD/POLend) is loaded or read.
             uint256 claimNonce = _claimDeploymentNonce();
@@ -215,6 +213,11 @@ contract MemeverseScript is GenesisCreditAirdropBase {
         // single-chain runs without the key keep the previous behavior.
         bool centerChain = block.chainid == _centerChainId();
 
+        _dispatchProductBatch(batchName, nonce, centerChain);
+    }
+
+    function _dispatchProductBatch(string memory batchName, uint256 nonce, bool centerChain) internal {
+        bytes32 batch = keccak256(bytes(batchName));
         if (batch == keccak256(bytes("predict"))) {
             _getDeployedImplementation(nonce);
             _getDeployedRegistrationCenter(nonce);
@@ -225,14 +228,12 @@ contract MemeverseScript is GenesisCreditAirdropBase {
             _getDeployedMemeverseOmnichainInteroperation(nonce);
             _getDeployedOmnichainMemecoinStaker(nonce);
             _getDeployedMemeverseLauncher(nonce);
-            _getDeployedGenesisCreditDistributor(nonce);
             _getDeployedPOLend(nonce);
             _getDeployedPOLSplitter(nonce);
             _getDeployedSwapStack(nonce);
         } else if (batch == keccak256(bytes("core"))) {
-            // Every chain, not center-only: each chain hosts its own multi-credit distributor,
-            // then POLend is deployed; uAsset -> credit bindings are owner-configured via setCredit.
-            _deployGenesisCreditDistributor(nonce);
+            // Every chain, not center-only: deploys POLend; uAsset -> credit bindings are
+            // owner-configured separately via setCredit (wire-credit batch).
             _deployPOLend(nonce);
         } else if (batch == keccak256(bytes("launcher"))) {
             _deployMemeverseLauncher(nonce);
@@ -275,7 +276,7 @@ contract MemeverseScript is GenesisCreditAirdropBase {
             revert(
                 string.concat(
                     "UnknownBatch: '",
-                    vm.envOr("BATCH", string("<unset>")),
+                    bytes(batchName).length == 0 ? "<unset>" : batchName,
                     "' (expected one of: predict core claim wire-credit launcher splitter governor impls infra center open)"
                 )
             );
@@ -510,10 +511,6 @@ contract MemeverseScript is GenesisCreditAirdropBase {
 
     function _getDeployedOmnichainMemecoinStaker(uint256 nonce) internal view {
         _getDeployed(SALT_OMNICHAIN_MEMECOIN_STAKER, _memeverseLauncherDeployCaller(), nonce);
-    }
-
-    function _getDeployedGenesisCreditDistributor(uint256 nonce) internal view {
-        _getDeployed(SALT_GENESIS_CREDIT_DISTRIBUTOR, _memeverseLauncherDeployCaller(), nonce);
     }
 
     function _getDeployedPOLend(uint256 nonce) internal view {
@@ -924,22 +921,6 @@ contract MemeverseScript is GenesisCreditAirdropBase {
 
         POLSPLITTER = polSplitterAddr;
         console.log("POLSplitterUpgradeable deployed on %s", polSplitterAddr);
-    }
-
-    /// @notice Deploys the per-chain multi-credit GenesisCreditDistributor via OutrunDeployer CREATE3.
-    /// @dev Plain constructor-deployed contract with no deploy-time wiring to POLend or any credit
-    ///      token; campaigns/pools and `GenesisCredit.setMintCap` are configured post-deploy.
-    function _deployGenesisCreditDistributor(uint256 nonce) internal {
-        require(OUTRUN_DEPLOYER != address(0), "ZERO_OUTRUN_DEPLOYER");
-        require(owner != address(0), "ZERO_OWNER");
-
-        bytes32 salt = _saltFrom(SALT_GENESIS_CREDIT_DISTRIBUTOR, nonce);
-        bytes memory code = abi.encodePacked(type(GenesisCreditDistributor).creationCode, abi.encode(owner));
-        address deployed = _deployOnce(salt, code);
-
-        require(_readAddress(deployed, "owner()") == owner, "CREDIT_DISTRIBUTOR_OWNER_MISMATCH");
-
-        console.log("GenesisCreditDistributor deployed on %s", deployed);
     }
 
     /// @dev Per-chain PoolManager resolution: the chain-specific key (POOL_MANAGER_BSC_TESTNET /

@@ -506,14 +506,6 @@ contract MemeverseScriptHarness is MemeverseScript {
         PROTOCOL_TREASURY = treasury;
     }
 
-    function setOwnerForTest(address owner_) external {
-        owner = owner_;
-    }
-
-    function deployGenesisCreditDistributorForTest(uint256 nonce) external {
-        _deployGenesisCreditDistributor(nonce);
-    }
-
     function deploySeason1ClaimForTest(uint256 nonce) external {
         _deployStandaloneSeason1Airdrop(nonce);
     }
@@ -522,8 +514,8 @@ contract MemeverseScriptHarness is MemeverseScript {
         return _claimDeploymentNonce();
     }
 
-    function getDeployedGenesisCreditDistributorForTest(uint256 nonce) external view {
-        _getDeployedGenesisCreditDistributor(nonce);
+    function runProductBatchForTest(string calldata batchName, uint256 nonce, bool centerChain) external {
+        _dispatchProductBatch(batchName, nonce, centerChain);
     }
 
     function wireCreditToPolendForTest(address polend_, address uAsset_, address credit_) external {
@@ -2631,49 +2623,64 @@ contract MemeverseScriptTest is Test {
         script.requireDeploymentReady(address(0), address(0));
     }
 
-    function testDeployGenesisCreditDistributorDeploysAtPredictedAddress() external {
+    // Regression: product predict batch must query POLend and never GenesisCreditDistributor
+    // (standalone airdrop owns distributor prediction and deployment).
+    function testPredictBatchExcludesGenesisCreditDistributor() external {
+        uint256 nonce = 7;
+        MockScriptOutrunDeployer deployer = new MockScriptOutrunDeployer();
+        script.setOutrunDeployerForTest(address(deployer));
+
+        bytes32 polendSalt = keccak256(abi.encodePacked("POLend", nonce));
+        bytes32 distributorSalt = keccak256(abi.encodePacked("GenesisCreditDistributor", nonce));
+
+        vm.expectCall(address(deployer), abi.encodeCall(IOutrunDeployer.getDeployed, (address(script), polendSalt)), 1);
+        vm.expectCall(
+            address(deployer), abi.encodeCall(IOutrunDeployer.getDeployed, (address(script), distributorSalt)), 0
+        );
+        script.runProductBatchForTest("predict", nonce, false);
+    }
+
+    // Regression: product core batch must deploy POLend and never deploy GenesisCreditDistributor
+    // (standalone airdrop / claim batch remains the sole distributor deployer).
+    function testCoreBatchDeploysPolendWithoutGenesisCreditDistributor() external {
+        uint256 nonce = 7;
+        address polendTreasury = address(0x7EA5);
         OutrunDeployer realDeployer = new OutrunDeployer(address(script));
         script.setOutrunDeployerForTest(address(realDeployer));
+        script.setPolendConfigForTest(1e17, 10e18, 5000, polendTreasury);
 
-        bytes32 salt = keccak256(abi.encodePacked("GenesisCreditDistributor", uint256(7)));
-        address predicted = IOutrunDeployer(address(realDeployer)).getDeployed(address(script), salt);
+        bytes32 polendSalt = keccak256(abi.encodePacked("POLend", nonce));
+        bytes32 distributorSalt = keccak256(abi.encodePacked("GenesisCreditDistributor", nonce));
+        address predictedPolend = IOutrunDeployer(address(realDeployer)).getDeployed(address(script), polendSalt);
+        address predictedDistributor =
+            IOutrunDeployer(address(realDeployer)).getDeployed(address(script), distributorSalt);
 
-        script.deployGenesisCreditDistributorForTest(7);
-
-        assertGt(predicted.code.length, 0, "distributor not deployed at predicted address");
-        GenesisCreditDistributor distributor = GenesisCreditDistributor(predicted);
-        assertEq(distributor.owner(), address(script));
-        assertFalse(distributor.paused());
-    }
-
-    function testDeployGenesisCreditDistributorRevertsOnZeroOutrunDeployer() external {
-        script.setOutrunDeployerForTest(address(0));
-
-        vm.expectRevert("ZERO_OUTRUN_DEPLOYER");
-        script.deployGenesisCreditDistributorForTest(7);
-    }
-
-    function testDeployGenesisCreditDistributorRevertsOnZeroOwner() external {
-        MockScriptOutrunDeployer deployer = new MockScriptOutrunDeployer();
-        script.setOutrunDeployerForTest(address(deployer));
-        script.setOwnerForTest(address(0));
-
-        vm.expectRevert("ZERO_OWNER");
-        script.deployGenesisCreditDistributorForTest(7);
-
-        assertEq(deployer.lastSalt(), bytes32(0));
-        assertEq(deployer.lastCreationCode(), bytes(""));
-    }
-
-    function testPredictGenesisCreditWiringUsesCanonicalSalts() external {
-        MockScriptOutrunDeployer deployer = new MockScriptOutrunDeployer();
-        script.setOutrunDeployerForTest(address(deployer));
-
-        bytes32 distributorSalt = keccak256(abi.encodePacked("GenesisCreditDistributor", uint256(7)));
         vm.expectCall(
-            address(deployer), abi.encodeCall(IOutrunDeployer.getDeployed, (address(script), distributorSalt)), 1
+            address(realDeployer), abi.encodeCall(IOutrunDeployer.getDeployed, (address(script), distributorSalt)), 0
         );
-        script.getDeployedGenesisCreditDistributorForTest(7);
+        script.runProductBatchForTest("core", nonce, false);
+
+        assertGt(predictedPolend.code.length, 0, "POLend not deployed at predicted address");
+        assertEq(POLendUpgradeable(predictedPolend).owner(), address(script), "POLend owner mismatch");
+        assertEq(POLendUpgradeable(predictedPolend).treasury(), polendTreasury, "POLend treasury mismatch");
+        assertEq(POLendUpgradeable(predictedPolend).creditDebtCapRatio(), 5000, "POLend ratio mismatch");
+        assertEq(predictedDistributor.code.length, 0, "core batch must not deploy GenesisCreditDistributor");
+    }
+
+    function testDispatchProductBatchRevertsWithPassedBatchNameAndUnsetWhenEmpty() external {
+        vm.expectRevert(
+            bytes(
+                "UnknownBatch: 'unknown-batch' (expected one of: predict core claim wire-credit launcher splitter governor impls infra center open)"
+            )
+        );
+        script.runProductBatchForTest("unknown-batch", 7, false);
+
+        vm.expectRevert(
+            bytes(
+                "UnknownBatch: '<unset>' (expected one of: predict core claim wire-credit launcher splitter governor impls infra center open)"
+            )
+        );
+        script.runProductBatchForTest("", 7, false);
     }
 
     function testBuildPOLendCreationCode_EncodesCreditDebtCapRatio() external {

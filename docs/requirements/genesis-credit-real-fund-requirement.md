@@ -1,6 +1,8 @@
 # 需求规格：GenesisCredit 成盘真实资金约束与单 Verse 信用额度子上限
 
-> 状态：Locked for Implementation（已完成多视角独立 Review 与 Red-Team 复核定稿，待按 `Memeverse` harness 流程落地合约与 `docs/spec/**` 更新；在代码与规范合入前不替代当前 `docs/spec/**` 生效规范）
+> 状态：已实现（需求定稿记录；当前行为以 `docs/spec/**` 与合约实现为准）
+>
+> 迁移说明（2026-12-29）：`OutrunBackend` 开发阶段已合并为单基线 `migrations/001_init.sql`，下文 `019_credit_interest.sql` 仅作为当时的实现记录保留。
 
 ## 1. 背景与问题
 

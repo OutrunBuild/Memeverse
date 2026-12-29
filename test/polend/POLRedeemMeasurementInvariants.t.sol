@@ -588,25 +588,36 @@ contract ResidualSolvencyHandler is Test {
         try polend.fundSettlementDustReserve(address(uAsset), amount) {} catch {}
     }
 
-    /// @dev Settle a fuzzed verse (Locked -> Settled). A coin flip chooses a surplus settlement
-    ///      (recovered = debt + residual, residual left for claims) or a deficit settlement
-    ///      (recovered = debt - deficit, deficit consumed from the funded reserve; reverts when
-    ///      the reserve cannot cover it and the try/catch swallows the revert). The recovered
-    ///      uAsset is minted to POLendUpgradeable before the call so the debt repay has tokens
-    ///      to burn.
+    /// @dev Settle a fuzzed verse (Locked -> Settled). Starting from `verseSeed % 3`, selects the
+    ///      first verse currently in Locked state with non-zero debt so calls are not wasted on
+    ///      unfinalized slots while VERSE_C (or another finalized verse) is ready. A coin flip
+    ///      chooses a surplus settlement (recovered = debt + residual, residual left for claims) or
+    ///      a deficit settlement (recovered = debt - deficit, deficit consumed from the funded
+    ///      reserve; falls back to surplus when reserve is empty). The recovered uAsset is minted to
+    ///      POLendUpgradeable before the call so the debt repay has tokens to burn.
     function settleVerse(uint256 verseSeed, uint256 residualSeed, uint256 deficitSeed) external {
-        uint256 verseId = verseSeed % 3 == 0 ? VERSE_A : verseSeed % 3 == 1 ? VERSE_B : VERSE_C;
-        if (polend.getLendMarket(verseId).state != IPOLend.MarketState.Locked) return;
-        uint256 debt = polend.getTotalLeveragedDebt(verseId);
+        uint256 verseId;
+        uint256 debt;
+        for (uint256 i = 0; i < 3; i++) {
+            uint256 idx = (verseSeed % 3 + i) % 3;
+            uint256 candidate = idx == 0 ? VERSE_A : idx == 1 ? VERSE_B : VERSE_C;
+            if (polend.getLendMarket(candidate).state == IPOLend.MarketState.Locked) {
+                uint256 candidateDebt = polend.getTotalLeveragedDebt(candidate);
+                if (candidateDebt > 0) {
+                    verseId = candidate;
+                    debt = candidateDebt;
+                    break;
+                }
+            }
+        }
         if (debt == 0) return;
         (uint128 reserve,) = polend.settlementDustStates(address(uAsset));
 
         uint256 recovered;
-        if (deficitSeed % 2 == 0) {
+        uint256 maxDeficit = uint256(reserve) < debt ? uint256(reserve) : debt;
+        if (deficitSeed % 2 == 0 || maxDeficit == 0) {
             recovered = debt + bound(residualSeed, 0, 50 ether);
         } else {
-            uint256 maxDeficit = uint256(reserve) < debt ? uint256(reserve) : debt;
-            if (maxDeficit == 0) return;
             uint256 deficit = bound(residualSeed, 1, maxDeficit);
             recovered = debt - deficit;
         }
@@ -701,6 +712,7 @@ contract POLendResidualSolvencyInvariants is StdInvariant, Test {
     ///      donations) either backs a recorded liability (residual, reserve) or is swept out at
     ///      exactly the amount it contributed (finalize sweep, deficit repay). A break means
     ///      settlement recorded residual or consumed reserve without the assets behind it.
+    /// forge-config: default.invariant.depth = 128
     function invariant_OutstandingResidualClaimsPlusDustReserveNeverExceedHeldUAsset() external view {
         (uint256 required, uint256 held) = handler.residualSolvency();
         assertLe(required, held, "unclaimed residual + dust reserve exceed held uAsset");

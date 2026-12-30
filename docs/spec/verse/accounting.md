@@ -19,7 +19,7 @@
 
 - 杠杆创世由 `POLendUpgradeable` 记录用户支付的利息，并按 market 固定利率推导债务：
 `totalLeveragedDebt = totalLeveragedInterest * 1e18 / market.interestRate`
-- 杠杆资金计入 `totalLeveragedDebt`；`debtCap` 与累计聚合上限预检见 [polend/genesis.md §3](../polend/genesis.md)。
+- 杠杆资金计入 `totalLeveragedDebt`；`debtCap` 与累计聚合上限预检见 [polend/genesis.md §3](../polend/genesis.md#3-成功门槛与杠杆上限)。
 - `Genesis` 阶段不 mint 杠杆 `uAsset`；只有成功进入 `Locked` 时才由 `POLendUpgradeable.finalizeLeveragedGenesis` mint 推导债务并计入按 `uAsset` 维度的系统债务。
 - `setLeveragedDebtFactor` 只改未来 `None / Genesis` market 的 `debtCap` / `remainingAdditionalInterest` 口径（并因 `creditDebtCap = Math.mulDiv(effectiveDebtCap, creditDebtCapRatio, BPS_BASE)` 同步缩放 `creditDebtCap` 与 `remainingAdditionalCreditInterest`），不追溯改变已注册 market 利率、已 mint 债务、退款、结算或 claim 账本。
 - 杠杆退款、初始 `YT`、残值、PT fee 预兑付与全局结算规则以 [docs/spec/polend/settlement-and-fees.md](../polend/settlement-and-fees.md) 为准。
@@ -44,7 +44,7 @@
   - `cap = base * 70% * preorderCapRatio / BPS_BASE`
   - `remaining = max(cap - preorderState.totalFunds, 0)`
 - `totalLeveragedDebt` 来自 `POLendUpgradeable`。
-- `previewGenesisMakerFees(uint256 verseId) returns (uint256 uAssetFee,uint256 memecoinFee)` 预览可分发 genesis maker fee。该函数与 `quoteDistributionLzFee`（见 §5.4）由独立 view 合约 `MemeverseFeePreviewReader` 暴露，调用地址取 `getLauncherContracts().feePreviewReader`（见 [operations.md §3.3](../../operations.md)）；`previewPreorderCapacity` 由 Launcher 暴露。
+- `previewGenesisMakerFees(uint256 verseId) returns (uint256 uAssetFee,uint256 memecoinFee)` 预览可分发 genesis maker fee。该函数与 `quoteDistributionLzFee`（见 §5.4）由独立 view 合约 `MemeverseFeePreviewReader` 暴露，调用地址取 `getLauncherContracts().feePreviewReader`（见 [operations.md §3.3](../../operations.md#33-费用分发keeper)）；`previewPreorderCapacity` 由 Launcher 暴露。
   - ABI 前置条件：校验 `verseId` 有效，且 verse stage 必须 `>= Locked`；无效 verse 或阶段不满足时按当前实现错误 revert。
   - 该预览聚合主池 `memecoin/uAsset` claimable fees 与辅助池 gov-fee pools：`uAsset` 侧走 DAO/governor 路径，`memecoin` 侧走 yield vault 路径。
 - `getGenesisLaunchProgress(uint256 verseId) returns (GenesisLaunchProgress memory progress)` 由 `IMemeverseLauncher` / `MemeverseLauncherUpgradeable` 暴露，返回结构体：
@@ -60,7 +60,7 @@
   - ABI 前置条件：未注册 `verseId` 经 `_versIdValidate` revert `InvalidVerseId()`。
   - 计算口径：所有已注册阶段（`Genesis` / `Locked` / `Refund` / `Unlocked`）均为阶段无关的实时累计计算——读取累计 `totalNormalFunds`、单次调用 `POLendUpgradeable.sol::getTotalRealLeveragedInterest` 与活读当前 `fundMetaDatas[uAsset].minTotalFund`，经 `MemeverseLauncherLib` 共享 pure helper（Solidity 0.8 checked `+`，不做 `MAX_SUPPORTED_TOTAL_GENESIS_FUNDS` 上限 revert）计算 `totalRealFunds = totalNormalFunds + totalRealLeveragedInterest` 与 `meetMinTotalFund = (totalRealFunds >= minTotalFund)`。
   - 非 `Genesis` 阶段语义：`minTotalFund` 与 `meetMinTotalFund` 反映**当前全局配置下的实时比较值**，不是冻结的历史成盘结果；历史终态须以 `getStageByVerseId(verseId)` 为准。
-  - `Stage.Genesis` 一致性：`meetMinTotalFund` 与 `MemeverseLaunchImpl.sol::_handleGenesisStage` 复用同一 helper，判定完全一致（实际 `changeStage` 进入 `Locked` 另受 `flashGenesis || block.timestamp > endTime` 以及 `totalCreditInterest > 0` 时的 [INV-27](../invariants.md) `GenesisCredit` 暂停态约束）。
+  - `Stage.Genesis` 一致性：`meetMinTotalFund` 与 `MemeverseLaunchImpl.sol::_handleGenesisStage` 复用同一 helper，判定完全一致（实际 `changeStage` 进入 `Locked` 另受 `flashGenesis || block.timestamp > endTime` 以及 `totalCreditInterest > 0` 时的 [INV-27](../invariants.md#inv-27-genesiscredit-暂停开关不变量) `GenesisCredit` 暂停态约束）。
 
 ## 3. Locked 时的初始资金部署
 
@@ -90,7 +90,7 @@
   - `PT/uAsset`
   - `PT/POL`
 - 主池 PT backing ratio 记录口径是“主池实际执行 spend / 主池实际产出的 POL raw amount”，不是 desired budget，也不是 Router 内部临时报价预算。
-- 辅助池 bootstrap 的 auxiliary underspend 处置（actual spend 记账、不施加独立 bootstrap backing / equality guard、不依赖独立 rounding-envelope 规则、unused `uAsset` / `memecoin` 处置）见 [docs/spec/invariants.md](../invariants.md) INV-04。
+- 辅助池 bootstrap 的 auxiliary underspend 处置（actual spend 记账、不施加独立 bootstrap backing / equality guard、不依赖独立 rounding-envelope 规则、unused `uAsset` / `memecoin` 处置）见 [docs/spec/invariants.md](../invariants.md#inv-04-启动结算必须走显式-launcher---hook-结算路径) INV-04。
 - bootstrap 后若还有未进入辅助池 LP 的 `POL/PT`，它们属于单独的 bootstrap residual 类别，不是普通用户 LP floor dust。该 residual 先按 funding share 切成 leveraged share 和 normal share，再分别走后续 claim 路径。
 - POL、PT、YT 的拆分比例、辅助池资产配比和 LP 记录以 [docs/spec/polend/pt-yt-splitter.md](../polend/pt-yt-splitter.md) 为准。
 
@@ -180,7 +180,7 @@
   - 辅助池 gov `PT` fee 按当前阶段转换成的 `uAsset`
     - `Locked`：经 `POLendUpgradeable.preRedeemPTFee(...)`
     - `Unlocked/settled`：经 `POLSplitterUpgradeable.redeemPT(...)`
-- 若治理链为本链或异链，token 的最终 receiver 映射（合约 receiver：`UASSET` → `Governor.receiveTreasuryIncome`、`MEMECOIN` → `YieldVault.accumulateYields`；非合约 receiver 非零金额在 `_settleToContract` 直接调用处 fail closed revert（无具名错误，整笔回滚、净资金零移动）、帧可重试）以 [docs/spec/interoperation/interoperation-details.md](../interoperation/interoperation-details.md) §3.3 为跨链终点 canonical；本链/异链路径见 §3.1/§3.2。
+- 若治理链为本链或异链，token 的最终 receiver 映射（合约 receiver：`UASSET` → `Governor.receiveTreasuryIncome`、`MEMECOIN` → `YieldVault.accumulateYields`；非合约 receiver 非零金额在 `_settleToContract` 直接调用处 fail closed revert（无具名错误，整笔回滚、净资金零移动）、帧可重试）以 [docs/spec/interoperation/interoperation-details.md](../interoperation/interoperation-details.md#33-两类-token-的终点) §3.3 为跨链终点 canonical；本链/异链路径见 §3.1/§3.2。
 - 目标：`redeemAndDistributeFees` 的 native payment 必须精确等于 required fee；underpay 与 overpay 都会 revert（实现要求“等于”，不是“大于等于”）。
 - 目标：若本次没有任何 fee 被分发，required fee 为 `0`，因此非零 `msg.value` 应 revert。
 
@@ -192,7 +192,7 @@ Governor / Incentivizer 的 custody 与 ledger 分层、token 准入、周期结
 - YieldVault `totalSupply == 0` 时 yield burn（V20）：见 `governance-yield-details.md` §5。
 - 周期结算 `rewardRatio` 划拨、reward payout 调用链与账本回卷语义：见 `governance-yield-details.md` §6–§8。
 
-accounting.md 只保留对 Launcher 侧记账入口的引用：launcher 把 fee/yield 经 `YieldDispatcherUpgradeable` 推到 `Governor.receiveTreasuryIncome` / `YieldVault.accumulateYields`，跨链终点的 token-to-receiver 映射见 [docs/spec/interoperation/interoperation-details.md](../interoperation/interoperation-details.md) §3.3。
+accounting.md 只保留对 Launcher 侧记账入口的引用：launcher 把 fee/yield 经 `YieldDispatcherUpgradeable` 推到 `Governor.receiveTreasuryIncome` / `YieldVault.accumulateYields`，跨链终点的 token-to-receiver 映射见 [docs/spec/interoperation/interoperation-details.md](../interoperation/interoperation-details.md#33-两类-token-的终点) §3.3。
 
 ## 7. Launch Fee 记账
 
@@ -246,13 +246,13 @@ accounting.md 只保留对 Launcher 侧记账入口的引用：launcher 把 fee/
 
 ### 7.3.1 普通动态 Swap 的记账导览
 
-> **非规范会计导览。** 普通动态 Swap 的一次选费、四路径、raw `sqrtPriceLimitX96`、全范围容量、核心/最终用户 delta 与拒绝规则均以 [uniswap-v4.md §3.1–§3.2](../swap/uniswap-v4.md) 为唯一 canonical；本节与其发生任何不一致时，以该 canonical 为准。
+> **非规范会计导览。** 普通动态 Swap 的一次选费、四路径、raw `sqrtPriceLimitX96`、全范围容量、核心/最终用户 delta 与拒绝规则均以 [uniswap-v4.md §3.1–§3.2](../swap/uniswap-v4.md#31-普通动态-swap-的一次选费与四路径) 为唯一 canonical；本节与其发生任何不一致时，以该 canonical 为准。
 
 会计读者只需将普通动态 Swap 视为本节 LP 分配、protocol 收入与（如适用）返佣账本的费用来源；具体费用归属、核心执行结果和用户最终结果均须按 canonical 解释，不得从本节导出独立的执行或拒绝规则。
 
 ### 7.4 Preorder Settlement 的固定费率
 
-- Preorder settlement swap 经独立入口 `executePreorderSettlement` 发起；SettlementFacet 使用显式 typed unlock payload，由 hook proxy 自己调用 PoolManager。真实 v4 对 hook self-call 同时跳过 `beforeSwap` / `afterSwap`，因此固定费率与全部 settlement fee 记账由 settlement 入口和 typed callback 自处理（见 [INV-04A](../invariants.md)）。typed payload/self-call 接线已实现。
+- Preorder settlement swap 经独立入口 `executePreorderSettlement` 发起；SettlementFacet 使用显式 typed unlock payload，由 hook proxy 自己调用 PoolManager。真实 v4 对 hook self-call 同时跳过 `beforeSwap` / `afterSwap`，因此固定费率与全部 settlement fee 记账由 settlement 入口和 typed callback 自处理（见 [INV-04A](../invariants.md#inv-04a-预购结算-swap-路径完整性保障)）。typed payload/self-call 接线已实现。
 - 固定费率 `PREORDER_SETTLEMENT_FEE_BPS = 100`（1%），不使用动态费也不使用衰减曲线。
 - 分配同样遵循 65/35 拆分（与普通 swap 一致，LP/protocol = `FeeMath.PROTOCOL_FEE_SHARE_BPS` 对应比例）：
   - `lpFeeBps = 65`（0.65%）

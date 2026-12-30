@@ -11,7 +11,7 @@
 - [docs/spec/verse/accounting.md](accounting.md)
 - [docs/spec/invariants.md](../invariants.md)
 
-本文不替代上述规范；若与实现冲突，按 [docs/ARCHITECTURE.md §2](../ARCHITECTURE.md) 冲突状态机处理（conformance failure；无自动 src 优先）。
+本文不替代上述规范；若与实现冲突，按 [docs/ARCHITECTURE.md §2](../../ARCHITECTURE.md#2-文档分层与真源规则) 冲突状态机处理（conformance failure；无自动 src 优先）。
 
 ## 2. 生命周期总览
 
@@ -69,9 +69,9 @@ Memeverse 的主路径可以概括为：
 
 - `totalGenesisFunds = totalNormalFunds + totalLeveragedDebt`
 - owner 后续调整 `leveragedDebtFactor` 时，只影响仍处于 `None / Genesis` 且 Launcher verse 仍在 `Genesis` 的 market 后续可新增杠杆容量；不会回写已进入 `Locked / Settled / Refund` 的市场利率、已 mint 债务、退款、结算或 claim 结果。
-- `Genesis -> Locked` 成盘门槛采用真实资金 A2 加总口径（排除 `GenesisCredit`），且单 Verse `GenesisCredit` 债务受 `creditDebtCapRatio` 子上限约束（非追溯调整，见 [polend/genesis.md §3 / §4.1](../polend/genesis.md)）；进度预览见 `getGenesisLaunchProgress(verseId)`（[verse/accounting.md §2.4](accounting.md)）。
+- `Genesis -> Locked` 成盘门槛采用真实资金 A2 加总口径（排除 `GenesisCredit`），且单 Verse `GenesisCredit` 债务受 `creditDebtCapRatio` 子上限约束（非追溯调整，见 [polend/genesis.md §3 / §4.1](../polend/genesis.md#3-成功门槛与杠杆上限)）；进度预览见 `getGenesisLaunchProgress(verseId)`（[verse/accounting.md §2.4](accounting.md#24-公开预览接口)）。
 - 成功路径只按 `totalGenesisFunds = totalNormalFunds + totalLeveragedDebt` 计创世部署资金，preorder 不计入该口径，且必须满足 `totalGenesisFunds <= MAX_SUPPORTED_TOTAL_GENESIS_FUNDS`，其中 `MAX_SUPPORTED_TOTAL_GENESIS_FUNDS = type(uint128).max`。
-- Genesis 期新增杠杆受 `debtCap` 与累计聚合上限双重预检约束（见 [polend/genesis.md §3](../polend/genesis.md)）。
+- Genesis 期新增杠杆受 `debtCap` 与累计聚合上限双重预检约束（见 [polend/genesis.md §3](../polend/genesis.md#3-成功门槛与杠杆上限)）。
 
 随后按 POLendUpgradeable 四池模型执行 `70/30` 规则，进入 `memecoin/uAsset` 主池与 `POL/uAsset`、`PT/uAsset`、`PT/POL` 三个辅助池路径。
 
@@ -108,7 +108,7 @@ POL raw、PT raw、YT raw 与主池 LP raw 保持 1:1 raw-unit identity；PT 兑
 - 若存在 preorder，则执行 preorder settlement
 - 上述四池创建采用“Launcher 给出 desired budgets，Router 返回 actual execution”模型。创建是否成功以实际 spend / actual mint 为准，不以 preview/equality 为准。
 - `memecoin/uAsset` 主池只记录实际执行后真正进入主池的资金与实际 mint 出的 `POL`；该结果同时决定 PT backing ratio 的记录口径。
-- 辅助池 bootstrap 的 auxiliary underspend 处置（actual spend 记账、不施加独立 bootstrap backing / equality guard、不依赖独立 rounding-envelope 规则）见 [docs/spec/invariants.md](../invariants.md) INV-04。
+- 辅助池 bootstrap 的 auxiliary underspend 处置（actual spend 记账、不施加独立 bootstrap backing / equality guard、不依赖独立 rounding-envelope 规则）见 [docs/spec/invariants.md](../invariants.md#inv-04-启动结算必须走显式-launcher---hook-结算路径) INV-04。
 
 这一时刻是“资产、池子、治理与收益组件同时就位”的分水岭。
 
@@ -184,7 +184,7 @@ V2 当前已实现的启动保护是：
 - POLendUpgradeable leveraged residual claims
 - 按产品定义允许的兼容性补池行为
 
-当前实现的解锁迁移同交易 settlement 顺序与公开 swap 恢复时间写入约束见 [docs/spec/invariants.md](../invariants.md) INV-07A（窗口存在性论证见 INV-12；数值见 [docs/spec/verse/config-matrix.md §3](config-matrix.md)）。迁移步骤为：`POLSplitterUpgradeable.settle(...)`、可选 `POLendUpgradeable.executeGlobalSettlement(...)`、hook 的 `publicSwapResumeTime` 写入；hook-side public swap protection 在该写入后生效；不声明 settlement callback window 由 launcher-side transient gate 或已生效的公开 swap block 保护。
+当前实现的解锁迁移同交易 settlement 顺序与公开 swap 恢复时间写入约束见 [docs/spec/invariants.md](../invariants.md#inv-07a-locked---unlocked-结算与公开-swap-保护必须同交易落地) INV-07A（窗口存在性论证见 INV-12；数值见 [docs/spec/verse/config-matrix.md §3](config-matrix.md#3-代码常量不可变面常被当作默认配置)）。迁移步骤为：`POLSplitterUpgradeable.settle(...)`、可选 `POLendUpgradeable.executeGlobalSettlement(...)`、hook 的 `publicSwapResumeTime` 写入；hook-side public swap protection 在该写入后生效；不声明 settlement callback window 由 launcher-side transient gate 或已生效的公开 swap block 保护。
 
 - 进入 `Unlocked` 后，普通赎回可用性由阶段与各函数自身条件决定；公开 swap 仍由 hook 的保护时间单独阻断。
 - bootstrap residual 的 normal share 通过 `redeemAuxiliaryLiquidity` 发放；leveraged share 通过 POLendUpgradeable 的 leveraged auxiliary settlement 输出发放。协议不保留一个永久 launcher bucket 来长期托管这类 residual。
@@ -198,7 +198,7 @@ V2 当前已实现的启动保护是：
 ### 7.4 公开 swap 保护状态
 
 - verse 需先到达 `unlockTime`，然后在实际 `changeStage()` 调用里进入 `Unlocked`
-- launcher 在 settlement 调用完成后，按 `block.timestamp + UNLOCK_PROTECTION_WINDOW` 为受保护池写入 `publicSwapResumeTime`（窗口数值与配置面见 [docs/spec/verse/config-matrix.md §3](config-matrix.md)；结算顺序与保护窗口的不变量见 [docs/spec/invariants.md](../invariants.md) INV-07A 与 INV-12）
+- launcher 在 settlement 调用完成后，按 `block.timestamp + UNLOCK_PROTECTION_WINDOW` 为受保护池写入 `publicSwapResumeTime`（窗口数值与配置面见 [docs/spec/verse/config-matrix.md §3](config-matrix.md#3-代码常量不可变面常被当作默认配置)；结算顺序与保护窗口的不变量见 [docs/spec/invariants.md](../invariants.md#inv-07a-locked---unlocked-结算与公开-swap-保护必须同交易落地) INV-07A 与 INV-12）
 - hook 在 `beforeSwap` 中读取该 pool-level 时间；未到期时继续拒绝受保护 pair 的公开 swap
 - 杠杆辅助流动性结算零滑点为活性优先取舍: `MemeverseLiquidityImpl.sol::_removeAuxiliaryLiquidityIfNonZero` 固定 `0,0` 以保证 `Locked→Unlocked` 解锁必达(紧下限可被持续推价 grief 致 DOS, 见 invariants.md INV-07A), 推价缺口由 `settlementDustReserve` 有界兜底【INV-13】, 后腿 24h 阻断消除原子三明治
 - `UNLOCK_PROTECTION_WINDOW` 是正常 `Locked -> Unlocked` 时写入的固定 24 小时窗口；`launcher` 由 hook initialize 固化（initializer write-once），不可 retarget，binding 运行时不可偏离真实 Launcher proxy，无需恢复操作；详见 INV-12 / operations §3.8。

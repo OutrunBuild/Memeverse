@@ -58,13 +58,13 @@ flowchart TD
 
 说明：
 
-- 普通 swap 采用单路径结算，execute-or-revert（V10 定义见 [docs/spec/swap/uniswap-v4.md](uniswap-v4.md) §4）。
-- swap 栈只支持 ERC20/ERC20 pair；native 拒绝规则与收费/币种边界见 [docs/spec/swap/uniswap-v4.md](uniswap-v4.md) §3。
+- 普通 swap 采用单路径结算，execute-or-revert（V10 定义见 [docs/spec/swap/uniswap-v4.md](uniswap-v4.md#4-启动保护语义) §4）。
+- swap 栈只支持 ERC20/ERC20 pair；native 拒绝规则与收费/币种边界见 [docs/spec/swap/uniswap-v4.md](uniswap-v4.md#3-收费币种native-边界) §3。
 - 启动期保护通过 Hook 内的 `launch fee window` 费率逻辑体现。
 
 ### 1.1 普通动态 Swap 的费用与 delta 流
 
-> **非规范流程摘要。** 精确的一次选费、四路径、raw `sqrtPriceLimitX96`、全范围容量、核心/最终用户 delta 与拒绝规则均以 [uniswap-v4.md §3.1–§3.2](uniswap-v4.md) 为唯一 canonical；本节与其发生任何不一致时，以该 canonical 为准。
+> **非规范流程摘要。** 精确的一次选费、四路径、raw `sqrtPriceLimitX96`、全范围容量、核心/最终用户 delta 与拒绝规则均以 [uniswap-v4.md §3.1–§3.2](uniswap-v4.md#31-普通动态-swap-的一次选费与四路径) 为唯一 canonical；本节与其发生任何不一致时，以该 canonical 为准。
 
 对流程读者而言，`beforeSwap` 在普通动态路径开始时准备本笔 swap 的费用与核心执行上下文；PoolManager 完成核心 swap 后将实际核心 delta 交给 `afterSwap` 进行后续结算；Hook 调整后的最终用户 delta 返回 Router，由 Router 完成用户侧预算检查并返回结果。固定 fee 与 preorder settlement 不复用此普通动态流程。
 
@@ -72,7 +72,7 @@ flowchart TD
 
 ### 1.2 推荐返佣资金流（Referral）
 
-`MemeverseReferralRegistryUpgradeable`（下称 Registry）承载绑定、档位、返佣账本与领取，hook 只做结算、返佣 custody、`payRebate` 与本地 cache；每一笔公开 swap 都经 `SwapFacet.sol::_decodeReferrer` 解码版本化 `hookData` 推荐信封（v1 为 `0x01 || bytes20(referrer)`，见 [referral/README.md §5.1](../referral/README.md)）——有效时这一笔的推荐人就是该地址，无效时是调用者在该链绑定里的推荐人——绑定只在该链首次公开 swap 写入一次，返佣与折扣只从协议费出。规则正文（这一笔的推荐人、四路径结算资金流、返佣账本与 custody/claim）唯一 canonical 见 [referral/README.md §5、§9、§10](../referral/README.md)，本节只给调用顺序，与其不一致时以该 canonical 为准。
+`MemeverseReferralRegistryUpgradeable`（下称 Registry）承载绑定、档位、返佣账本与领取，hook 只做结算、返佣 custody、`payRebate` 与本地 cache；每一笔公开 swap 都经 `SwapFacet.sol::_decodeReferrer` 解码版本化 `hookData` 推荐信封（v1 为 `0x01 || bytes20(referrer)`，见 [referral/README.md §5.1](../referral/README.md#51-hookdata-的推荐人地址)）——有效时这一笔的推荐人就是该地址，无效时是调用者在该链绑定里的推荐人——绑定只在该链首次公开 swap 写入一次，返佣与折扣只从协议费出。规则正文（这一笔的推荐人、四路径结算资金流、返佣账本与 custody/claim）唯一 canonical 见 [referral/README.md §5、§9、§10](../referral/README.md#5-swap-的推荐人地址首笔与-hookdata)，本节只给调用顺序，与其不一致时以该 canonical 为准。
 
 调用顺序（只写顺序；参与条件、金额规则与各步前置条件均见上文所链 canonical）：
 
@@ -80,11 +80,11 @@ flowchart TD
 - **后续 swap**（首笔在 `onFirstSwap` 之后走同一条规则）：这一笔有推荐人——cache 的 referrer 非零，或 cache 未绑定而这一笔 `hookData` 的地址有效——时调 `Registry.onReferredSwap(principal, referrerHint, currency, P)` → 结算（按这一笔的推荐人算，不写绑定）；cache 未绑定且地址无效时不调 `onReferredSwap`，协议费全额进国库。
 - **领取**：推荐人调 `Registry.claimRebate` → Registry 清零 pending → `hook.payRebate` 从 custody 转账。
 
-非规范提示：输入侧费用 take 在本笔用户输入 settle 进 PoolManager 之前执行，资金来自 PoolManager 该输入币的全局余额，因此单笔 swap 的费腿合计超过该余额时，交易在该 take 处整笔原子回滚；大额订单可拆单或待费衰减后重试，canonical 边界表述见 [uniswap-v4.md §3.3](uniswap-v4.md)。
+非规范提示：输入侧费用 take 在本笔用户输入 settle 进 PoolManager 之前执行，资金来自 PoolManager 该输入币的全局余额，因此单笔 swap 的费腿合计超过该余额时，交易在该 take 处整笔原子回滚；大额订单可拆单或待费衰减后重试，canonical 边界表述见 [uniswap-v4.md §3.3](uniswap-v4.md#33-当前实现收费币种与回调边界)。
 
 ### 1.3 PSM 储备卖出资金流（swapExactInToReserve）
 
-`MemeverseSwapRouter.sol::swapExactInToReserve` 在一笔交易内完成 memecoin → uAsset 的内部 exact-input swap 与外部 PSM 赎回（uAsset → 储备 token）。入口语义、参数、方向推导与错误规则以 [swap-integration.md §3.4](swap-integration.md) 为准，本节只给资金流。
+`MemeverseSwapRouter.sol::swapExactInToReserve` 在一笔交易内完成 memecoin → uAsset 的内部 exact-input swap 与外部 PSM 赎回（uAsset → 储备 token）。入口语义、参数、方向推导与错误规则以 [swap-integration.md §3.4](swap-integration.md#34-psm-储备卖出入口-swapexactintoreserve) 为准，本节只给资金流。
 
 ```mermaid
 sequenceDiagram
@@ -118,7 +118,7 @@ sequenceDiagram
 - 该入口仅 exact-in，滑点保护只由 `minUAssetOut` 与 `minReserveOut` 两道下限承担。
 - **原子回滚**：swap 腿或赎回腿任一失败——含 PSM 侧 stock cap 耗尽、PSM 储备不足、PSM 暂停、尘埃量级 `uAssetOut` 被 PSM 以 ZeroInput 拒绝——整笔交易原子回滚，caller 的 memecoin 余额不变。
 - **入口级重入锁**：仅该入口带重入保护（Router 在 swap 腿后持有 uAsset，随后调用外部 PSM / 储备 token）；其余既有入口语义保持不变。
-- session 契约与 hookData 语义与普通 swap 完全一致：session 契约见 [swap-integration.md §1.1](swap-integration.md)，hookData（每一笔公开 swap 的推荐人地址）见 [swap-integration.md §3.1](swap-integration.md)，此处不重述。
+- session 契约与 hookData 语义与普通 swap 完全一致：session 契约见 [swap-integration.md §1.1](swap-integration.md#11-smart-eoa-transient-session-集成契约)，hookData（每一笔公开 swap 的推荐人地址）见 [swap-integration.md §3.1](swap-integration.md#31-router-交易入口)，此处不重述。
 
 ---
 
@@ -177,9 +177,9 @@ sequenceDiagram
 - 这条路径不是普通用户路径。
 - 启动结算直接进入 Hook Router，由 typed discriminator 路由到 SettlementFacet；不经过 `MemeverseSwapRouter` 普通 swap 通道。
 - Settlement logic 经 Router entry `delegatecall` SettlementFacet 执行。unlock payload 直接使用 `abi.encode(UnlockCallbackKind.Settlement, SettlementCallbackData)`；Router 只对当前支持的 raw discriminator 分支，未知值回退 `InvalidUnlockCallbackKind(rawKind)`。因 `SettlementCallbackData` 当前全静态，kind 校验后用 `bytes.concat(settlementUnlockCallback.selector, rawData[32:])` 前缀转发到 facet（跳过 memory decode + 二次 encode）。typed facet returndata 由 Router 原样返回，外层 settlement logic 只解码一次。若 `SettlementCallbackData` 未来引入动态字段，须回到 `abi.encodeCall`。
-- settlement swap 是 hook self-call，真实 v4 同时跳过 `beforeSwap` / `afterSwap`；不需要 settlement transient routing flag。回调型 token 发起的**跨池**外部重入 swap 不是 hook self-call，仍执行普通 callbacks 并走 public fee 正常收费；**同池**生命周期重入（公开 swap 路径下由 outer `beforeSwapLogic` 持有该池 per-pool transient lock，回调内再次进入同池 `beforeSwapLogic` 触发 `SwapLifecycleReentrant`）被阻断，防止 callback token 在 outer 报价固定后推进动态费 state 造成费率失真；settlement self-call 因 v4 跳过 `beforeSwap`/`afterSwap` 不进这两个函数的 acquire/release 路径，故 settlement 路径下改由 `SettlementFacet.executeSettlementLogic` 在 Phase 1 `transferFrom` 前 acquire、Phase 3 `_updateAfterSwap` 后的函数末尾 release 同一 per-pool lock，覆盖 callback token 在 transferFrom 窗口（Phase 1/2，pre-unlock）与 settle/take transfer 期间对同池发起的 reentrant swap（见 [docs/spec/invariants.md](../invariants.md) INV-04A）。需注意在 no-session settlement 路径上该重入 swap 进入 `beforeSwapLogic` 后先命中 INV-23 session 门（`activePrincipal() == address(0)` 即回退 `AccountSessionNotActive`，早于 `_revertIfPublicSwapBlocked` 与 `acquireSwapLifecycleLock`），故前述 `SwapLifecycleReentrant` 选择子仅在「重入 swap 发生时 session 已 active」的公开 swap 路径下成立，settlement 无 session 路径由该 session 门更早阻断（只是选择子更早、不同）。
-- 该路径使用固定总费（数值定义见 [docs/spec/verse/accounting.md §7.4](../verse/accounting.md)）；caller 约束见 [docs/spec/invariants.md](../invariants.md) INV-04。不复用普通动态费结果。
-- **资金与 approve 路径**：Preorder 结算路径无常驻授权——结算前对 Hook 授予精确 `totalFunds` 的 uAsset 额度、结算后撤销为零（`MemeverseLiquidityImpl.sol::_settlePreorder`）。Hook 作为 `transferFrom` 的 spender，拉取 protocol fee 到 treasury，并把 netInput 与 LP fee 合并一次 `transferFrom` 拉到 hook proxy custody（同源同收款人，省一次 ERC20 transferFrom）；SettlementFacet 用 hook proxy 余额直接 `transfer` 给 PoolManager，不需要任何 approve。详见 [docs/spec/swap/swap-integration.md §5.1](swap-integration.md)。
+- settlement swap 是 hook self-call，真实 v4 同时跳过 `beforeSwap` / `afterSwap`；不需要 settlement transient routing flag。回调型 token 发起的**跨池**外部重入 swap 不是 hook self-call，仍执行普通 callbacks 并走 public fee 正常收费；**同池**生命周期重入（公开 swap 路径下由 outer `beforeSwapLogic` 持有该池 per-pool transient lock，回调内再次进入同池 `beforeSwapLogic` 触发 `SwapLifecycleReentrant`）被阻断，防止 callback token 在 outer 报价固定后推进动态费 state 造成费率失真；settlement self-call 因 v4 跳过 `beforeSwap`/`afterSwap` 不进这两个函数的 acquire/release 路径，故 settlement 路径下改由 `SettlementFacet.executeSettlementLogic` 在 Phase 1 `transferFrom` 前 acquire、Phase 3 `_updateAfterSwap` 后的函数末尾 release 同一 per-pool lock，覆盖 callback token 在 transferFrom 窗口（Phase 1/2，pre-unlock）与 settle/take transfer 期间对同池发起的 reentrant swap（见 [docs/spec/invariants.md](../invariants.md#inv-04a-预购结算-swap-路径完整性保障) INV-04A）。需注意在 no-session settlement 路径上该重入 swap 进入 `beforeSwapLogic` 后先命中 INV-23 session 门（`activePrincipal() == address(0)` 即回退 `AccountSessionNotActive`，早于 `_revertIfPublicSwapBlocked` 与 `acquireSwapLifecycleLock`），故前述 `SwapLifecycleReentrant` 选择子仅在「重入 swap 发生时 session 已 active」的公开 swap 路径下成立，settlement 无 session 路径由该 session 门更早阻断（只是选择子更早、不同）。
+- 该路径使用固定总费（数值定义见 [docs/spec/verse/accounting.md §7.4](../verse/accounting.md#74-preorder-settlement-的固定费率)）；caller 约束见 [docs/spec/invariants.md](../invariants.md#inv-04-启动结算必须走显式-launcher---hook-结算路径) INV-04。不复用普通动态费结果。
+- **资金与 approve 路径**：Preorder 结算路径无常驻授权——结算前对 Hook 授予精确 `totalFunds` 的 uAsset 额度、结算后撤销为零（`MemeverseLiquidityImpl.sol::_settlePreorder`）。Hook 作为 `transferFrom` 的 spender，拉取 protocol fee 到 treasury，并把 netInput 与 LP fee 合并一次 `transferFrom` 拉到 hook proxy custody（同源同收款人，省一次 ERC20 transferFrom）；SettlementFacet 用 hook proxy 余额直接 `transfer` 给 PoolManager，不需要任何 approve。详见 [docs/spec/swap/swap-integration.md §5.1](swap-integration.md#51-资金流与-approve-路径)。
 
 ---
 
@@ -197,7 +197,7 @@ flowchart TD
 
 - Permit2 只改变 ERC20 资金准备方式；Permit2 入口语义见 [docs/spec/swap/permit2.md](permit2.md)。
 - 一旦资金到达 Router，后续业务语义与普通入口完全一致。
-- native 拒绝见 [docs/spec/swap/uniswap-v4.md](uniswap-v4.md) §3。
+- native 拒绝见 [docs/spec/swap/uniswap-v4.md](uniswap-v4.md#3-收费币种native-边界) §3。
 
 ---
 
@@ -229,7 +229,7 @@ sequenceDiagram
 ### 5.1 Bootstrap Execution
 
 - 集成契约：Router 从 Launcher 提交的 desired budgets 执行 `createPoolAndAddLiquidity(...)`，并把 actual spend / actual liquidity 返回给 Launcher 做后续 accounting（bootstrap 不返回 preview-equality 结果）。
-- 四池 bootstrap 的记账语义、`memecoin/uAsset` 主池 PT backing ratio 口径、auxiliary underspend 处置、unused bootstrap `uAsset` / `memecoin` 处置见 [docs/spec/verse/accounting.md](../verse/accounting.md) §3.2 与 [docs/spec/invariants.md](../invariants.md) INV-04；PT backing ratio 的记录与 split 操作语义 home 在 [docs/spec/polend/pt-yt-splitter.md §1](../polend/pt-yt-splitter.md)，不变量锚点见 [docs/spec/invariants.md](../invariants.md) INV-14 / INV-19；unused bootstrap `uAsset` 进入的 settlement dust reserve 结构与处置 home 在 [docs/spec/polend/core.md §6.7](../polend/core.md)，该 reserve 与杠杆侧 PT fee 预兑付的关联见 [docs/spec/polend/settlement-and-fees.md §5](../polend/settlement-and-fees.md)。
+- 四池 bootstrap 的记账语义、`memecoin/uAsset` 主池 PT backing ratio 口径、auxiliary underspend 处置、unused bootstrap `uAsset` / `memecoin` 处置见 [docs/spec/verse/accounting.md](../verse/accounting.md#32-四池部署) §3.2 与 [docs/spec/invariants.md](../invariants.md#inv-04-启动结算必须走显式-launcher---hook-结算路径) INV-04；PT backing ratio 的记录与 split 操作语义 home 在 [docs/spec/polend/pt-yt-splitter.md §1](../polend/pt-yt-splitter.md#1-pt--yt-生命周期)，不变量锚点见 [docs/spec/invariants.md](../invariants.md#inv-14-polendupgradeable-pt-raw-与-uasset-backing-必须分离) INV-14 / INV-19；unused bootstrap `uAsset` 进入的 settlement dust reserve 结构与处置 home 在 [docs/spec/polend/core.md §6.7](../polend/core.md#67-settlement-dust-reserve)，该 reserve 与杠杆侧 PT fee 预兑付的关联见 [docs/spec/polend/settlement-and-fees.md §5](../polend/settlement-and-fees.md#5-pt-fee-预兑付与分发)。
 
 ---
 
@@ -250,7 +250,7 @@ flowchart TD
 
 说明：
 
-- 上图中两条路径的 `recipient` 非零 fail-close 规则（V7）见 [docs/spec/invariants.md](../invariants.md) INV-07，不在本文档重述。
+- 上图中两条路径的 `recipient` 非零 fail-close 规则（V7）见 [docs/spec/invariants.md](../invariants.md#inv-07-关键业务动作受阶段机约束) INV-07，不在本文档重述。
 
 ---
 
@@ -275,13 +275,13 @@ flowchart TD
 
 - 普通 swap：execute-or-revert，启动期靠费率衰减保护
 - 静态费率模式池（三个辅助池）不经 EWVWAP 判定：fee = max(baseFee, launchFee)。
-- 特殊启动结算：显式 `Launcher -> Hook -> SettlementFacet`（Router entry `delegatecall`），固定费率（数值见 [docs/spec/verse/accounting.md §7.4](../verse/accounting.md)）
+- 特殊启动结算：显式 `Launcher -> Hook -> SettlementFacet`（Router entry `delegatecall`），固定费率（数值见 [docs/spec/verse/accounting.md §7.4](../verse/accounting.md#74-preorder-settlement-的固定费率)）
 
 ---
 
 ## 8. YT Flash Swap 资金流
 
-YT Flash Swap 由独立的 `MemeverseYTFlashSwapRouter` 承载，与 `MemeverseSwapRouter` 相互独立。它复用同一 PT/POL v4 池与 Hook 费率/account-session，但不复用普通 Router 的 Permit2/quote/退款分支。完整 canonical 以 [yt-flash-swap.md](yt-flash-swap.md) 为准；本节给出两条路径的资金流摘要。PT/POL 池不参与返佣/折扣，首笔 PT/POL flash swap 仍照常写 `firstTradeAt`（见 [referral/README.md §5.4](../referral/README.md)）。
+YT Flash Swap 由独立的 `MemeverseYTFlashSwapRouter` 承载，与 `MemeverseSwapRouter` 相互独立。它复用同一 PT/POL v4 池与 Hook 费率/account-session，但不复用普通 Router 的 Permit2/quote/退款分支。完整 canonical 以 [yt-flash-swap.md](yt-flash-swap.md) 为准；本节给出两条路径的资金流摘要。PT/POL 池不参与返佣/折扣，首笔 PT/POL flash swap 仍照常写 `firstTradeAt`（见 [referral/README.md §5.4](../referral/README.md#54-这一笔的推荐人与结算路径)）。
 
 **核心约束**：真实 `BalanceDelta` 是唯一结算依据，不预拉 `maxPOLIn`，无退款分支；`FlashDeltaMismatch` 只校验真实 delta 的币种/符号/完整成交结构，绝不比较历史 quote。
 
@@ -319,7 +319,7 @@ sequenceDiagram
     R-->>U: emit YTFlashSwapPOLForYT + return polInUsed
 ```
 
-要点（只拉 `actualPOLIn`、`R_actual` 边界 fail-closed、split 后 allowance 归零、费率只收一次）唯一权威见 [yt-flash-swap.md §8](yt-flash-swap.md) 与 [INV-24](../invariants.md)。
+要点（只拉 `actualPOLIn`、`R_actual` 边界 fail-closed、split 后 allowance 归零、费率只收一次）唯一权威见 [yt-flash-swap.md §8](yt-flash-swap.md#8-pol--精确-yt一次普通-swap-的资金流) 与 [INV-24](../invariants.md#inv-24-yt-flash-swap-结算不变量)。
 
 ### 8.2 卖出：精确 YT → POL（一次普通 exact-output POL→PT swap + flash merge）
 
@@ -353,4 +353,4 @@ sequenceDiagram
     R-->>U: emit YTFlashSwapYTForPOL + return polOut
 ```
 
-要点（`Q_actual` 边界回滚、`polOut < minPOLOut` 在资金动作前回滚、merge 不经 approval、费率只收一次）唯一权威见 [yt-flash-swap.md §9](yt-flash-swap.md) 与 [INV-24](../invariants.md)。
+要点（`Q_actual` 边界回滚、`polOut < minPOLOut` 在资金动作前回滚、merge 不经 approval、费率只收一次）唯一权威见 [yt-flash-swap.md §9](yt-flash-swap.md#9-精确-yt--pol一次普通-swap-的-flash-merge-资金流) 与 [INV-24](../invariants.md#inv-24-yt-flash-swap-结算不变量)。

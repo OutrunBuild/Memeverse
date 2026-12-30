@@ -1,11 +1,11 @@
 # Implementation Evidence
 
-Implementation Evidence is the reproducible as-built record — not normative truth. Normative rules live in Product Truth (`docs/spec/**` + product root docs in [docs/ARCHITECTURE.md](ARCHITECTURE.md) §2); verification profiles and automated checkers live in [docs/VERIFICATION.md](VERIFICATION.md).
+Implementation Evidence is the reproducible as-built record — not normative truth. Normative rules live in Product Truth (`docs/spec/**` + product root docs in [docs/ARCHITECTURE.md](ARCHITECTURE.md#2-文档分层与真源规则) §2); verification profiles and automated checkers live in [docs/VERIFICATION.md](VERIFICATION.md).
 
 ## Scope & Boundaries
 
 - **Contains**: Solidity source/scripts (`src/**`, `script/**`), Foundry tests (`test/**`), gate/checker/CI evidence, and deployment artifacts.
-- **Conformance**: evidence answers what is implemented and observed, never overrides Product Truth; mismatches fail closed and resolve only via [docs/ARCHITECTURE.md](ARCHITECTURE.md) §2.3.
+- **Conformance**: evidence answers what is implemented and observed, never overrides Product Truth; mismatches fail closed and resolve only via [docs/ARCHITECTURE.md](ARCHITECTURE.md#23-冲突状态机fail-closed) §2.3.
 - **ADRs & containment**: Decision-layer ADRs live in Git-tracked `docs/adr/` (`local_only: false`) and may cite code freely; open-source Solidity code containment is one-way (no `docs/` paths or ADR IDs in Solidity).
 - **Limits**: `File.sol::symbol` anchor checks prove resolution only, not semantic compliance (which requires tests + `spec-reviewer` + code review); gate/CI verdicts are point-in-time and require fresh runs; deployment artifacts record environment facts, never normative rules.
 

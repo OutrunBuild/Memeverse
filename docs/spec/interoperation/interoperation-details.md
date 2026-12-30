@@ -47,7 +47,7 @@
   - receiver 为合约时 -> `Governor.receiveTreasuryIncome`
   - receiver 不是合约时 -> 与 MEMECOIN 同类在 `_settleToContract` 直接调用处 fail closed revert（无具名错误；不再路由 `protocolTreasury`；整笔回滚、帧保持可重试）
 
-> no-code receiver（EOA / 未部署地址）不按 `tokenType` 分流（旧分流已删除：MEMECOIN→`IBurnable.burn`（`isBurned = true`）、UASSET→`_transferOut` 到 `protocolTreasury`）；`_settle` 直接进入 `_settleToContract`，无码 receiver 在直接调用处 fail closed revert（无具名错误，原具名错误及 `IYieldDispatcher.sol` 对应错误声明已删除）：MEMECOIN 分支的 `asset()` 绑定读回因空返回 ABI-decode revert，UASSET 分支的 `_safeApprove` 后 void `receiveTreasuryIncome` 调用经编译期 EXTCODESIZE 检查 revert；整笔交易回滚使 CEI 写入回滚、帧保持可重试、净资金零移动滞留 dispatcher 可对账，receiver 落码后经 `settlePendingCompose` 免许可重试走 `_settleToContract` 正常结算（可愈帧不终态消费，与 `IComposeState` 哲学及 `NonTreasuryToken` 分支同型）；完整机制、重试步骤与协议路径动机（治理链 Locked 前跨链 fee 送无码 CREATE2 预测地址，该时序为活性前提而非损失前提）唯一权威见 [operations.md §3.13](../../operations.md)。不变项：零金额早退（`Settled` + `OFTProcessed(amount=0)`）不变；自引用消费（`ComposeRejected`）不变；`OFTProcessed`/`ComposeSettled` 的 `isBurned`/`burnedAtDispatcher` 字段保留兼容但此后恒为 `false`；`protocolTreasury` 仅保留配置面（`initialize` 参数 + `onlyOwner` 的 `setProtocolTreasury`（非零校验）+ `ProtocolTreasuryChanged` 事件），不再作为任何结算路径的资金去向。
+> no-code receiver（EOA / 未部署地址）不按 `tokenType` 分流（旧分流已删除：MEMECOIN→`IBurnable.burn`（`isBurned = true`）、UASSET→`_transferOut` 到 `protocolTreasury`）；`_settle` 直接进入 `_settleToContract`，无码 receiver 在直接调用处 fail closed revert（无具名错误，原具名错误及 `IYieldDispatcher.sol` 对应错误声明已删除）：MEMECOIN 分支的 `asset()` 绑定读回因空返回 ABI-decode revert，UASSET 分支的 `_safeApprove` 后 void `receiveTreasuryIncome` 调用经编译期 EXTCODESIZE 检查 revert；整笔交易回滚使 CEI 写入回滚、帧保持可重试、净资金零移动滞留 dispatcher 可对账，receiver 落码后经 `settlePendingCompose` 免许可重试走 `_settleToContract` 正常结算（可愈帧不终态消费，与 `IComposeState` 哲学及 `NonTreasuryToken` 分支同型）；完整机制、重试步骤与协议路径动机（治理链 Locked 前跨链 fee 送无码 CREATE2 预测地址，该时序为活性前提而非损失前提）唯一权威见 [operations.md §3.13](../../operations.md#313-跨链-compose-失败的人工重试yielddispatcherupgradeable)。不变项：零金额早退（`Settled` + `OFTProcessed(amount=0)`）不变；自引用消费（`ComposeRejected`）不变；`OFTProcessed`/`ComposeSettled` 的 `isBurned`/`burnedAtDispatcher` 字段保留兼容但此后恒为 `false`；`protocolTreasury` 仅保留配置面（`initialize` 参数 + `onlyOwner` 的 `setProtocolTreasury`（非零校验）+ `ProtocolTreasuryChanged` 事件），不再作为任何结算路径的资金去向。
 
 因此 `YieldDispatcherUpgradeable` 不是只处理 memecoin yield，而是统一处理 yield / treasury 两类协议收入。
 
@@ -55,7 +55,7 @@
 
 这里的 `retry`（重试）是重新执行尚未成功的目标链处理，不是重新发起一次源链 send。源链 OFT send 成功后，目标链 `lzReceive` / `lzCompose` 失败不会回滚源链状态。对未执行的 memecoin yield compose，`MemecoinYieldVault.reAccumulateYields(dispatcher, guid, message)` 是 permissionless 恢复入口：内部委托 `IYieldDispatcher(dispatcher).settlePendingCompose` 完成全部结算（settle 在 approve 前做 token↔vault 的 `asset()` 绑定校验，空 vault 按既有规则 burn；零金额 payload 在 settle 入口以 `ZeroInput` 拒绝）。
 
-关键边界：`dispatcher` 必须取 endpoint `ComposeSent` 事件的 `to` 字段（vault 不存储 dispatcher，launcher 旋转后可能是历史 dispatcher）；`message` 从同一事件原样拷贝；入口按序校验 message 长度（<108 字节 revert `ComposeMessageTooShort`）、内层 receiver 为本 vault（`NotComposeBeneficiary`）与 settle 返回非零（`ComposeSettlementFailed`）。完整恢复步骤、错传 dispatcher/staker 的失败矩阵与畸形帧边界唯一权威见 [operations.md §3.13](../../operations.md)；`verifySettle` 投递证明机制见 [layerzero-oapp-oft.md §4](layerzero-oapp-oft.md)。
+关键边界：`dispatcher` 必须取 endpoint `ComposeSent` 事件的 `to` 字段（vault 不存储 dispatcher，launcher 旋转后可能是历史 dispatcher）；`message` 从同一事件原样拷贝；入口按序校验 message 长度（<108 字节 revert `ComposeMessageTooShort`）、内层 receiver 为本 vault（`NotComposeBeneficiary`）与 settle 返回非零（`ComposeSettlementFailed`）。完整恢复步骤、错传 dispatcher/staker 的失败矩阵与畸形帧边界唯一权威见 [operations.md §3.13](../../operations.md#313-跨链-compose-失败的人工重试yielddispatcherupgradeable)；`verifySettle` 投递证明机制见 [layerzero-oapp-oft.md §4](layerzero-oapp-oft.md#4-安全与执行约束)。
 
 该入口只处理仍未结算（`ComposeState.None`）的 compose transfer；它是 destination accumulation 的 retry path，不会撤销已成功的 source send。
 
@@ -70,7 +70,7 @@
 - 若 `yieldVault` 为零地址或无 deployed code，随后的 vault `deposit(amount, receiver)` 外调 fail closed（ABI-decode / 空返回回滚），整笔源交易回滚、不转给 receiver；本链 staking 不使用缺失 vault 的 fallback transfer
 - vault 存在时，直接调用 vault `deposit(amount, receiver)`，不经过 LayerZero
 - 本链分支对 verse vault 仅授精确额度（`MemeverseOmnichainInteroperation.sol::memecoinStaking` 本地分支 `_safeApprove(memecoin, yieldVault, amount)`）——vault `deposit` 经 `transferFrom` 拉款的授权机制；与目标链 staker 的精确授权纪律一致（staker `lzCompose` 仅授精确 `amount`，见 [layerzero-oapp-oft.md](layerzero-oapp-oft.md)）
-- 委托入口：`MemeverseOmnichainInteroperation.sol::memecoinStakingWithDelegation` 与 `::quoteMemecoinStakingWithDelegation` 同为免许可；源链发送前 fail-fast（签名 65 字节 / `v` ∈ {27,28} / `expiry` 未过），同链路由两入口均 revert `DelegationRequiresRemoteRoute`。帧格式、治理链 fail-soft 处理与独立 compose gas 预算唯一权威见 [layerzero-oapp-oft.md §3.6](layerzero-oapp-oft.md)。
+- 委托入口：`MemeverseOmnichainInteroperation.sol::memecoinStakingWithDelegation` 与 `::quoteMemecoinStakingWithDelegation` 同为免许可；源链发送前 fail-fast（签名 65 字节 / `v` ∈ {27,28} / `expiry` 未过），同链路由两入口均 revert `DelegationRequiresRemoteRoute`。帧格式、治理链 fail-soft 处理与独立 compose gas 预算唯一权威见 [layerzero-oapp-oft.md §3.6](layerzero-oapp-oft.md#36-跨链-staking-委托-compose-帧staking-delegation)。
 
 ### 4.2 异链治理
 
@@ -119,7 +119,7 @@
 
 ## 5. 为什么要求 exact fee
 
-规则本体（`msg.value` 严格等于 quote，远端分发与远端 staking 都不是”至少足额”）见 [docs/spec/invariants.md INV-06](../invariants.md)。
+规则本体（`msg.value` 严格等于 quote，远端分发与远端 staking 都不是”至少足额”）见 [docs/spec/invariants.md INV-06](../invariants.md#inv-06-远端分发与远端-staking-要求-msgvalue-精确匹配报价)。
 
 这条规则的作用是：
 
@@ -131,7 +131,7 @@
 
 `YieldDispatcherUpgradeable` 和 `OmnichainMemecoinStakerUpgradeable` 都依赖 compose 回调处理跨链到账。
 
-replay 防护规则本体（endpoint 路径检查 `guid` 未执行、置 Settled（CEI）后结算，`Released` 态幂等放行）见 [docs/spec/invariants.md INV-10](../invariants.md) 与 [docs/spec/interoperation/layerzero-oapp-oft.md §4](layerzero-oapp-oft.md)。
+replay 防护规则本体（endpoint 路径检查 `guid` 未执行、置 Settled（CEI）后结算，`Released` 态幂等放行）见 [docs/spec/invariants.md INV-10](../invariants.md#inv-10-oft-compose-回调具备-replay-防护) 与 [docs/spec/interoperation/layerzero-oapp-oft.md §4](layerzero-oapp-oft.md#4-安全与执行约束)。
 
 这样做的目的，是避免重复到账、重复记账或重复 staking。
 
@@ -139,7 +139,7 @@ replay 防护规则本体（endpoint 路径检查 `guid` 未执行、置 Settled
 
 在治理收益或异链 staking 到达治理链时，如果目标 receiver / yieldVault 不存在：
 
-- 不会既不可恢复又不可对账地滞留资金（默认可愈：receiver 落码后重试；部署错配的不可愈残余见 [deployment.md §6](../verse/deployment.md)）：非合约 receiver 帧在 `_settleToContract` 直接调用处 fail closed revert 并保持可重试，无静默终态消费
+- 不会既不可恢复又不可对账地滞留资金（默认可愈：receiver 落码后重试；部署错配的不可愈残余见 [deployment.md §6](../verse/deployment.md#6-create3-uups-proxy-部署顺序)）：非合约 receiver 帧在 `_settleToContract` 直接调用处 fail closed revert 并保持可重试，无静默终态消费
 - 治理收益的非合约 receiver 不终态分流（旧：MEMECOIN → burn；UASSET → `_transferOut` 到 `protocolTreasury`），现非零金额在 `_settleToContract` 直接调用处 fail closed revert（无具名错误；整笔交易回滚、净资金零移动）——CEI 写入回滚、`composeStates` 保持 `None`、资金滞留 dispatcher 可对账，receiver 落码后经 `settlePendingCompose` 免许可重试（统一 fail-closed 语义与协议路径动机见 §3.3）
 - 异链 staking 的缺失 yieldVault 直接 fallback transfer 给 receiver
 

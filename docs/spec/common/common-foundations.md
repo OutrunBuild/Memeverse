@@ -27,7 +27,7 @@
 swap 栈是显式例外：
 
 - swap / router / hook 只支持 ERC20/ERC20 pair
-- native 拒绝规则（`NativeCurrencyUnsupported`）与收费/币种边界的完整定义见 [docs/spec/swap/uniswap-v4.md](../swap/uniswap-v4.md) §3；Permit2 入口语义见 [docs/spec/swap/permit2.md](../swap/permit2.md)
+- native 拒绝规则（`NativeCurrencyUnsupported`）与收费/币种边界的完整定义见 [docs/spec/swap/uniswap-v4.md](../swap/uniswap-v4.md#3-收费币种native-边界) §3；Permit2 入口语义见 [docs/spec/swap/permit2.md](../swap/permit2.md)
 - protocol fee settlement currency 在 swap 栈内仅允许 ERC20
 
 因此阅读 swap 相关文档或实现时，不能把 common 层的 native 能力外推成 swap 也支持 native。
@@ -74,7 +74,7 @@ common 层为 clone token 提供统一的 EIP-712 签名扩展基类，本节是
 
 - typehash：`Delegation(address delegatee,uint256 nonce,uint256 expiry)`
 - expiry 含端点：仅 `block.timestamp > expiry` 时 revert `VotesExpiredSignature`；nonce 经 `_useCheckedNonce` 对签名人以单次消费校验
-- 委托生效语义与链上 `delegate` 完全一致；票权激活前提与计票语义见 [docs/spec/governance/governance-yield-details.md](../governance/governance-yield-details.md) §2.2
+- 委托生效语义与链上 `delegate` 完全一致；票权激活前提与计票语义见 [docs/spec/governance/governance-yield-details.md](../governance/governance-yield-details.md#22-票权激活前提与归属) §2.2
 
 ### 4.4 暴露矩阵
 
@@ -93,7 +93,7 @@ swap 栈 Router 的 Permit2 拉资入口是另一套独立机制，canonical 见
 - 某些统一出口，如 `_transferOut`，带有基础重入保护
 - 上层模块在做外部转账时默认共享这个边界
 - 该重入保护仅在单次 `_transferOut` 调用内部持有——`_transferOut` 返回即释放锁（`_nonReentrantAfter` 复位），因此两次 `_transferOut` 之间的窗口不受此锁覆盖；跨出口的重入安全依赖调用方自身的 CEI 排序，而非这个 modifier
-- 入站 pull（`_transferIn`）不带 `nonReentrant`：`safeTransferFrom` 是外部 call，若资产带转账回调（ERC-777 / ERC-1363 类 transfer hook）即在调用方层面构成 interaction-before-effects 重入窗口——经由 `_transferIn` 拉入的资产必须满足无 transfer hook 的信任前提，该前提按资产分别成立（uAsset 的权威信任边界定义见 [docs/spec/polend/settlement-and-fees.md §9.1](../polend/settlement-and-fees.md)）
+- 入站 pull（`_transferIn`）不带 `nonReentrant`：`safeTransferFrom` 是外部 call，若资产带转账回调（ERC-777 / ERC-1363 类 transfer hook）即在调用方层面构成 interaction-before-effects 重入窗口——经由 `_transferIn` 拉入的资产必须满足无 transfer hook 的信任前提，该前提按资产分别成立（uAsset 的权威信任边界定义见 [docs/spec/polend/settlement-and-fees.md §9.1](../polend/settlement-and-fees.md#91-uasset-信任边界无回调要求)）
 
 因此读业务逻辑时，不能只看合约本身，还要意识到资金出口带着底层 guard。
 

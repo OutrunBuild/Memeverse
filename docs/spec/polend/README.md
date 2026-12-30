@@ -15,16 +15,16 @@ POLendUpgradeable 是杠杆 lending + settlement 编排子系统：管理市场�
 
 ## 关键交叉引用
 
-- PT backing ratio 链：`recordPTBackingRatio`（[pt-yt-splitter.md](pt-yt-splitter.md)）→ [INV-19](../invariants.md)
-- settlement dust reserve 链：[core.md §6.7](core.md)（全局池定义）→ [genesis.md §5.1](genesis.md)（credit 引用）
-- §4 Locked→Unlocked 编排唯一权威：[core.md §4.1](core.md)（模块边界自引用）指向 [settlement-and-fees.md §4](settlement-and-fees.md)
-- preRedeemPTFee 三路径：[settlement-and-fees.md §5.1-5.3](settlement-and-fees.md)
+- PT backing ratio 链：`recordPTBackingRatio`（[pt-yt-splitter.md](pt-yt-splitter.md)）→ [INV-19](../invariants.md#inv-19-pt-backing-ratio-实际额约束)
+- settlement dust reserve 链：[core.md §6.7](core.md#67-settlement-dust-reserve)（全局池定义）→ [genesis.md §5.1](genesis.md#51-finalizeleveragedgenesis)（credit 引用）
+- §4 Locked→Unlocked 编排唯一权威：[core.md §4.1](core.md#41-launcher)（模块边界自引用）指向 [settlement-and-fees.md §4](settlement-and-fees.md#4-locked---unlocked-编排)
+- preRedeemPTFee 三路径：[settlement-and-fees.md §5.1-5.3](settlement-and-fees.md#51-settle-前preredeemptfee)
 
 ## 外部依赖清单
 
 POLendUpgradeable 在以下 canonical home 文件中定义其依赖的语义（以下均为本目录之外）：
 
-- invariants：[INV-04 / INV-13 / INV-14 / INV-15 / INV-18 / INV-19](../invariants.md)
+- invariants：[INV-04 / INV-13 / INV-14 / INV-15 / INV-18 / INV-19](../invariants.md#inv-04-启动结算必须走显式-launcher---hook-结算路径)
 - access control：[access-control.md](../access-control.md)
-- accounting §7.4 preorder settlement fee：[verse/accounting.md](../verse/accounting.md)
-- governance-yield §5 / §7：[governance/governance-yield-details.md](../governance/governance-yield-details.md)
+- accounting §7.4 preorder settlement fee：[verse/accounting.md](../verse/accounting.md#74-preorder-settlement-的固定费率)
+- governance-yield §5 / §7：[governance/governance-yield-details.md](../governance/governance-yield-details.md#5-为什么-totalsupply--0-时要-burn-yield)

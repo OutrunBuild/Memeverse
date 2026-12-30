@@ -4,7 +4,7 @@
 
 本文档描述 Memeverse “产品真相层”规则，不做逐行代码注释。
 
-本文不重定义文档分层：文档分层与冲突状态机（fail-closed）见 [docs/ARCHITECTURE.md §2](../ARCHITECTURE.md)；规范唯一 home 见 §2，模块域 canonical-home 见 [docs/spec/README.md §2](README.md)；证据为 `src/**`、`test/**`、gate 与部署产物。
+本文不重定义文档分层：文档分层与冲突状态机（fail-closed）见 [docs/ARCHITECTURE.md §2](../ARCHITECTURE.md#2-文档分层与真源规则)；规范唯一 home 见 §2，模块域 canonical-home 见 [docs/spec/README.md §2](README.md#2-oclpar-canonical-home-表)；证据为 `src/**`、`test/**`、gate 与部署产物。
 
 ## 2. 系统目标
 
@@ -22,7 +22,7 @@
 | `MemeverseLauncherUpgradeable` | verse 状态机与资金主编排 | Genesis/Refund/Locked/Unlocked 行为、领取/退款/赎回/分发 | 当前规则 |
 | `MemeverseProxyDeployer` | memecoin/POL/vault/governor/incentivizer 部署或地址预测 | Locked 时治理与收益组件是否就绪 | 当前规则 |
 | `MemeverseSwapRouter` + `MemeverseUniswapHookUpgradeable` | swap/liquidity 统一入口与费用引擎 | 交易费率、LP 记账、启动期费用曲线、preorder settlement 特权路径 | 当前规则 |
-| `MemeverseYTFlashSwapRouter` | 无独立 YT AMM 的 POL↔YT flash swap，复用 PT/POL v4 池 + Hook fee/referral/account-session + POLSplitterUpgradeable split/merge；PT/POL 池不参与推荐返佣/折扣（详见 [referral/README.md §5.4](referral/README.md)） | 是否能直接用 POL 买精确 YT 或卖精确 YT 换 POL；两入口、真实 BalanceDelta 结算、无 Permit2/quote 入参 | 当前规则（详见 [swap/yt-flash-swap.md](swap/yt-flash-swap.md)） |
+| `MemeverseYTFlashSwapRouter` | 无独立 YT AMM 的 POL↔YT flash swap，复用 PT/POL v4 池 + Hook fee/referral/account-session + POLSplitterUpgradeable split/merge；PT/POL 池不参与推荐返佣/折扣（详见 [referral/README.md §5.4](referral/README.md#54-这一笔的推荐人与结算路径)） | 是否能直接用 POL 买精确 YT 或卖精确 YT 换 POL；两入口、真实 BalanceDelta 结算、无 Permit2/quote 入参 | 当前规则（详见 [swap/yt-flash-swap.md](swap/yt-flash-swap.md)） |
 | `MemeverseReferralRegistryUpgradeable` | 推荐返佣 Registry（UUPS，继承 `OutrunOwnableUpgradeable`：按笔归因与绑定 / 档位 / 返佣账本 / 领取；无跨链同步）；规则以 [referral/README.md](referral/README.md) 为准 | 是否能绑定被推荐人、是否按档位切分协议费、被推荐人是否获得手续费折扣、推荐人能否领取返佣 | 当前规则（详见 [referral/README.md](referral/README.md)） |
 | `Memecoin` / `MemePol` | 发行与销毁权限边界 | 谁可 mint、如何 burn、POL 与 LP 的关系 | 当前规则 |
 | `MemecoinYieldVault` | memecoin 收益累积、份额化与延迟赎回 | 质押收益、请求赎回与延迟执行 | 当前规则 |
@@ -37,7 +37,7 @@
 
 **token 层 mint/burn 零值拒绝边界**（当前规则）：
 - 五条外部入口 `Memecoin.sol::mint`、`Memecoin.sol::burn`、`MemePol.sol::mint`、`MemePol.sol::burn(address,uint256)`、`MemePol.sol::burn(uint256)` 在 `amount == 0` 时一律 revert `ZeroInput`；该边界与权限边界正交——mint 仅 launcher 可调（外部调用不可达），burn 侧对外部调用者直接可达。
-- 对照：ERC20 `transfer` 0 值仍允许（零额跳过惯例见 [common/common-foundations.md §2](common/common-foundations.md)）；OFT send 的跨链 burn/mint 走内部供给通道，不经这五条外部入口的 `ZeroInput` 检查，亚尘 send 的源链 burn 0 / 目的链 mint 0 为合法行为（见 [interoperation/layerzero-oapp-oft.md §3.4](interoperation/layerzero-oapp-oft.md)）。
+- 对照：ERC20 `transfer` 0 值仍允许（零额跳过惯例见 [common/common-foundations.md §2](common/common-foundations.md#2-native--erc20-统一资金语义)）；OFT send 的跨链 burn/mint 走内部供给通道，不经这五条外部入口的 `ZeroInput` 检查，亚尘 send 的源链 burn 0 / 目的链 mint 0 为合法行为（见 [interoperation/layerzero-oapp-oft.md §3.4](interoperation/layerzero-oapp-oft.md#34-oft-精度与-dust-边界通用含第三方直接-ioftsend符号锚定仓内-outrunoft-栈credit-路径基于官方-oft-栈直连见-35)）。
 
 **POL token 命名约定**（当前规则）：
 - POL token 的 name/symbol 固定使用 `POL-` + verse name/symbol 前缀（`MemeverseLaunchImpl.sol::_deployAndInitializeVerseTokens`）。
@@ -74,8 +74,8 @@
   - POL 持有人通过主池 POL burn 退出 `memecoin/uAsset` 主池权益
   - 普通创世参与者按 POLendUpgradeable 规则领取辅助池 LP 权益
   - 依赖 POL 全局结算窗口的上层模块（如 POL Lend）按一致基准结算
-- 当前接受的产品规则是：有效的公开 swap 恢复时刻锚定在实际 `changeStage()` 完成 `Locked -> Unlocked` 的交易时间，再加上固定保护窗口（数值与配置面见 [docs/spec/verse/config-matrix.md §3](verse/config-matrix.md) `UNLOCK_PROTECTION_WINDOW`；结算顺序与保护窗口的不变量见 [docs/spec/invariants.md](invariants.md) INV-07A 与 INV-12）。
-- 当前实现把这套语义落在 `Locked -> Unlocked` 同交易 settlement 顺序 + pool-level `publicSwapResumeTime` 写入 + `hook.beforeSwap` 阻断公开 swap；机械口径见 [docs/spec/invariants.md](invariants.md) INV-07A / INV-12。
+- 当前接受的产品规则是：有效的公开 swap 恢复时刻锚定在实际 `changeStage()` 完成 `Locked -> Unlocked` 的交易时间，再加上固定保护窗口（数值与配置面见 [docs/spec/verse/config-matrix.md §3](verse/config-matrix.md#3-代码常量不可变面常被当作默认配置) `UNLOCK_PROTECTION_WINDOW`；结算顺序与保护窗口的不变量见 [docs/spec/invariants.md](invariants.md#inv-07a-locked---unlocked-结算与公开-swap-保护必须同交易落地) INV-07A 与 INV-12）。
+- 当前实现把这套语义落在 `Locked -> Unlocked` 同交易 settlement 顺序 + pool-level `publicSwapResumeTime` 写入 + `hook.beforeSwap` 阻断公开 swap；机械口径见 [docs/spec/invariants.md](invariants.md#inv-07a-locked---unlocked-结算与公开-swap-保护必须同交易落地) INV-07A / INV-12。
 - 保护窗口在正常 `Locked -> Unlocked` 时按固定 24 小时写入。`launcher` 由 hook initialize 固化（initializer write-once），不可 retarget，binding 运行时不可偏离真实 Launcher proxy；详见 INV-12 / operations §3.8。
 
 ## 5. 模块矩阵（按生命周期）
@@ -99,7 +99,7 @@
 
 ### 7.1 Swap 的启动期语义
 - `swap` 路径采用 execute-or-revert。
-- 启动期保护语义体现为 `launch fee` 衰减窗口与显式 `preorder settlement` 路径（固定费率，见 [accounting.md §7.4](verse/accounting.md)）。
+- 启动期保护语义体现为 `launch fee` 衰减窗口与显式 `preorder settlement` 路径（固定费率，见 [accounting.md §7.4](verse/accounting.md#74-preorder-settlement-的固定费率)）。
 - unlock 后的流动性保护则由解锁迁移时写入的 pool-level `publicSwapResumeTime` 与 `hook.beforeSwap` 实现。
 
 ### 7.2 Preorder 能力
@@ -107,5 +107,5 @@
 - 这部分属于当前用户可见行为。
 
 ### 7.3 注册时间单位
-- 注册链路的时间权威不变量与数值见 [docs/spec/invariants.md](invariants.md) INV-11（注册时间权威）与 [docs/spec/verse/config-matrix.md §3](verse/config-matrix.md)（`DAY` / `FIXED_LOCKUP_DURATION` 等配置事实）。
+- 注册链路的时间权威不变量与数值见 [docs/spec/invariants.md](invariants.md#inv-11-注册时间权威值来自注册中心写入) INV-11（注册时间权威）与 [docs/spec/verse/config-matrix.md §3](verse/config-matrix.md#3-代码常量不可变面常被当作默认配置)（`DAY` / `FIXED_LOCKUP_DURATION` 等配置事实）。
 - 因此“天数”在当前实现里由 registration center 的 `DAY` 语义决定。

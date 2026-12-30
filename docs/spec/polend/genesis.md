@@ -88,7 +88,7 @@ totalPreorderFunds + amount <= preorderCap
 
 `Refund` 状态下，preorder 用户按 `userPreorderFunds` 一次性退回 `uAsset`。`userPreorderFunds = 0` 或重复 refund revert `InvalidClaim`。
 
-launcher 无组合原子入口，仅保留独立 `genesis` 与 `preorder`（uAsset 直充，语义同上），preorder 容量由 `preorder` 步按其调用时刻的基数独立校验（genesis 步不做 preorder 容量校验；其聚合创世上限见 §3）；OutStake 的 `OutrunRouter` 提供普通与真实杠杆组合及两个独立 Credit 组合入口（见 [verse/accounting.md §2.3](../verse/accounting.md)）。`_genesis` / `_preorder` 内部函数保留，独立入口的事件与容量口径不变（两仓 pre-deployment，无兼容约束）。
+launcher 无组合原子入口，仅保留独立 `genesis` 与 `preorder`（uAsset 直充，语义同上），preorder 容量由 `preorder` 步按其调用时刻的基数独立校验（genesis 步不做 preorder 容量校验；其聚合创世上限见 §3）；OutStake 的 `OutrunRouter` 提供普通与真实杠杆组合及两个独立 Credit 组合入口（见 [verse/accounting.md §2.3](../verse/accounting.md#23-preorder-入账)）。`_genesis` / `_preorder` 内部函数保留，独立入口的事件与容量口径不变（两仓 pre-deployment，无兼容约束）。
 
 ## 3. 成功门槛与杠杆上限
 
@@ -106,14 +106,14 @@ meetMinTotalFund           = (totalRealFunds >= minTotalFund)
 - `Genesis -> Refund`：`currentTime > endTime && !meetMinTotalFund`（若 `totalLeveragedDebt != 0`，含纯 Credit 参与情形，仍调用 `markRefundable` 保证 Credit 参与者 100% 退回托管 `GenesisCredit`）
 
 杠杆侧计入成盘门槛的是真实杠杆利息 `totalRealLeveragedInterest`，不是 `totalLeveragedInterest`（含 Credit）也不是 `totalLeveragedDebt`。
-这只是 `Genesis -> Locked` 的 launch gate；成功后的部署、容量和分账资金口径继续使用 `totalGenesisFunds = totalNormalFunds + totalLeveragedDebt`（含 Credit 推导债务；因 `0 < interestRate <= 1e18`，恒有 `totalGenesisFunds >= totalRealFunds >= minTotalFund`）。只读查询 `getGenesisLaunchProgress(verseId)` 语义见 [verse/accounting.md §2.4](../verse/accounting.md)。
+这只是 `Genesis -> Locked` 的 launch gate；成功后的部署、容量和分账资金口径继续使用 `totalGenesisFunds = totalNormalFunds + totalLeveragedDebt`（含 Credit 推导债务；因 `0 < interestRate <= 1e18`，恒有 `totalGenesisFunds >= totalRealFunds >= minTotalFund`）。只读查询 `getGenesisLaunchProgress(verseId)` 语义见 [verse/accounting.md §2.4](../verse/accounting.md#24-公开预览接口)。
 
-`minTotalFund` 按该 verse 的 18-decimal `uAsset` raw-unit 解释（Launcher 在 `MemeverseLauncherUpgradeable.sol::setFundMetaData` 处（所有 `uAsset` 的必经配置入口）强制 `uAsset.decimals() == 18`，见 [config-matrix.md §2](../verse/config-matrix.md)）：
+`minTotalFund` 按该 verse 的 18-decimal `uAsset` raw-unit 解释（Launcher 在 `MemeverseLauncherUpgradeable.sol::setFundMetaData` 处（所有 `uAsset` 的必经配置入口）强制 `uAsset.decimals() == 18`，见 [config-matrix.md §2](../verse/config-matrix.md#2-代码可配置面当前真实生效)）：
 
 - 普通侧计入 `uAsset` 本金总额 `totalNormalFunds`
 - 杠杆侧仅计入真付 `uAsset` 利息总额 `totalRealLeveragedInterest`（`GenesisCredit` 抵扣部分不计入）
 
-`flashGenesis=true` 只表示允许提前 `changeStage`，不会自动进入 `Locked`；若 `totalCreditInterest > 0` 且对应 `GenesisCredit` 处于暂停态，`changeStage` 进入 `Locked` 仍受 [INV-27](../invariants.md) 约束。
+`flashGenesis=true` 只表示允许提前 `changeStage`，不会自动进入 `Locked`；若 `totalCreditInterest > 0` 且对应 `GenesisCredit` 处于暂停态，`changeStage` 进入 `Locked` 仍受 [INV-27](../invariants.md#inv-27-genesiscredit-暂停开关不变量) 约束。
 
 只有真正离开 `Genesis` 后，`genesis / leveragedGenesis / leveragedGenesisWithCredit / leveragedGenesisWithCreditFor / preorder` 才关闭。
 
@@ -139,7 +139,7 @@ previewCreditDebt <= creditDebtCap
 - `creditDebtCapRatio` 单位 bps（`BPS_BASE = 10000`），合法域 `[0, 10000]`（超出 revert `InvalidConfig`；推荐部署默认值 `5000` = 50%），经 `initialize` 显式传入并由 `onlyOwner` `setCreditDebtCapRatio` 非追溯调整（只影响 `None / Genesis` 且 Launcher 仍处 `Genesis` 的 market 后续两个 Credit 入口的写入与容量预览）。
 - `creditDebtCapRatio == 0` 暂停全市场新增 Credit 入金（不影响真实 `leveragedGenesis`、`claimRefund` 与 `finalizeLeveragedGenesis`）；`creditDebtCapRatio == 10000` 等价于不设独立子上限。
 - 即使 `totalNormalFunds == 0`，因 `debtCapBase >= minTotalFund > 0`，`creditDebtCapRatio > 0` 时 Credit 从第 0 区块即可投入至 `creditDebtCap`；`creditDebtCapRatio < 10000` 时真实 `leveragedGenesis` 始终享有至少 `(BPS_BASE - creditDebtCapRatio) / BPS_BASE` 的受保护 `debtCap` 空间。
-- `remainingAdditionalCreditInterest` 精确公式见 [core.md §7](core.md)。
+- `remainingAdditionalCreditInterest` 精确公式见 [core.md §7](core.md#7-债务推导)。
 
 `leveragedDebtFactor` 是全局杠杆债务上限系数，所有 verse 共享，不是单用户倍数。对单个 verse 而言，factor 推导出的原始杠杆债务上限为 `fullPrecisionMulDiv(leveragedDebtFactor, max(totalNormalFunds, minTotalFund), 1e18)`，实际有效上限还必须受 aggregate genesis funds 剩余容量限制。
 
@@ -189,7 +189,7 @@ totalNormalFunds + previewDebt <= MAX_SUPPORTED_TOTAL_GENESIS_FUNDS
 
 预检必须基于累计 `nextTotalLeveragedInterest -> previewDebt`，不能只检查当前调用新增 delta。
 
-成功门槛比较 `totalRealFunds = totalNormalFunds + totalRealLeveragedInterest`（排除 `GenesisCredit`）与 `minTotalFund`（见 [verse/accounting.md §3.1](../verse/accounting.md)），而四池部署资金口径使用 `totalGenesisFunds = totalNormalFunds + totalLeveragedDebt`（包含 Credit 推导的债务本金，`debt = interest × 1e18 / interestRate`）。因 `0 < interestRate <= 1e18`，恒有 `totalLeveragedDebt >= totalLeveragedInterest >= totalRealLeveragedInterest`，故成盘时 `totalGenesisFunds >= totalRealFunds >= minTotalFund`。
+成功门槛比较 `totalRealFunds = totalNormalFunds + totalRealLeveragedInterest`（排除 `GenesisCredit`）与 `minTotalFund`（见 [verse/accounting.md §3.1](../verse/accounting.md#31-genesis---locked-资金口径)），而四池部署资金口径使用 `totalGenesisFunds = totalNormalFunds + totalLeveragedDebt`（包含 Credit 推导的债务本金，`debt = interest × 1e18 / interestRate`）。因 `0 < interestRate <= 1e18`，恒有 `totalLeveragedDebt >= totalLeveragedInterest >= totalRealLeveragedInterest`，故成盘时 `totalGenesisFunds >= totalRealFunds >= minTotalFund`。
 
 ## 4. 杠杆创世
 
@@ -223,11 +223,11 @@ event LeveragedGenesis(uint256 indexed verseId, address indexed payer, address i
 GenesisCredit 与该 verse 的 `uAsset` 按 raw-unit 1:1 抵扣杠杆利息。两个入口均由 `user` 出券，头寸和后续领取权归 `user`。仅真实 `uAsset` 路径 `leveragedGenesis` 允许代付（见 §4）。
 
 - 直连 `leveragedGenesisWithCredit(verseId, creditAmount, user)` 依次检查 `whenNotPaused`、金额与用户非零（`ZeroInput`）、`msg.sender == user`（`CreditPayerMismatch`）。
-- 转发 `leveragedGenesisWithCreditFor(verseId, creditAmount, user)` 依次检查 `whenNotPaused`、`creditRouter != address(0) && msg.sender == creditRouter`（`PermissionDenied`）、金额与用户非零（`ZeroInput`）。受信 Router 须将其调用者原样传为 `user`，包括合约钱包。POLend 只校验 Router 身份，无法独立验证外层用户意图，见 [安全边界 §4.3](../../SECURITY_AND_APPROVALS.md)。
+- 转发 `leveragedGenesisWithCreditFor(verseId, creditAmount, user)` 依次检查 `whenNotPaused`、`creditRouter != address(0) && msg.sender == creditRouter`（`PermissionDenied`）、金额与用户非零（`ZeroInput`）。受信 Router 须将其调用者原样传为 `user`，包括合约钱包。POLend 只校验 Router 身份，无法独立验证外层用户意图，见 [安全边界 §4.3](../../SECURITY_AND_APPROVALS.md#43-genesiscredit-安全边界)。
 
 上述检查通过后，两入口共用 `_enterCredit` 的市场校验、额度预检、账务与托管。
 
-Launcher 在 `MemeverseLauncherUpgradeable.sol::setFundMetaData` 处（所有 `uAsset` 的必经配置入口）强制 `uAsset.decimals() == 18`（revert `InvalidUAssetDecimals`，见 [config-matrix.md §2](../verse/config-matrix.md)），与固定 18 decimals 的 GenesisCredit 同标度。作为纵深防御，`POLendUpgradeable.sol::setCredit` 在绑定时要求非零 `uAsset` 与 `newCredit` 均为 18 decimals（不满足时 revert `CreditDecimalsMismatch`；`newCredit == address(0)` 解绑仅要求 `uAsset != address(0)`），`POLendUpgradeable.sol::_enterCredit` 在该 verse 首次解析 credit token 的流程内（经内部 `creditOf(uAsset)` 映射取得地址后、写入 `market.creditToken` 缓存前）再次校验 `uAsset` 与 GenesisCredit 均为 18 decimals（不满足时 revert `CreditDecimalsMismatch`）。
+Launcher 在 `MemeverseLauncherUpgradeable.sol::setFundMetaData` 处（所有 `uAsset` 的必经配置入口）强制 `uAsset.decimals() == 18`（revert `InvalidUAssetDecimals`，见 [config-matrix.md §2](../verse/config-matrix.md#2-代码可配置面当前真实生效)），与固定 18 decimals 的 GenesisCredit 同标度。作为纵深防御，`POLendUpgradeable.sol::setCredit` 在绑定时要求非零 `uAsset` 与 `newCredit` 均为 18 decimals（不满足时 revert `CreditDecimalsMismatch`；`newCredit == address(0)` 解绑仅要求 `uAsset != address(0)`），`POLendUpgradeable.sol::_enterCredit` 在该 verse 首次解析 credit token 的流程内（经内部 `creditOf(uAsset)` 映射取得地址后、写入 `market.creditToken` 缓存前）再次校验 `uAsset` 与 GenesisCredit 均为 18 decimals（不满足时 revert `CreditDecimalsMismatch`）。
 
 - 只允许 Launcher 已注册的 verse
 - 只允许 Launcher verse 处于 `Genesis`
@@ -243,7 +243,7 @@ Launcher 在 `MemeverseLauncherUpgradeable.sol::setFundMetaData` 处（所有 `u
 - 不 mint `uAsset`（与正常路径一致，mint 发生在 finalize）
 - emit `LeveragedGenesisWithCredit(verseId, user, user, creditAmount)`，返回 `borrowedAmount = Math.mulDiv(creditAmount, 1e18, market.interestRate)`
 - sink-only 转移门：`GenesisCredit.sol::_update` 要求每笔非 mint/burn 的非零移动至少一侧是已注册 sink（`GenesisCredit.sol::isCreditSink`），用户↔用户（含自转）非零 `transfer` / `transferFrom` 一律 revert `NonSinkTransfer`，无可用额度或白名单豁免；零值移动不转移任何价值，豁免该门（ERC20 零值转账语义不变）；burn（`to == address(0)`）与 OFT 源端 debit 不受该门阻断，POLend 托管入账 / 退款出账 / finalize burn 均经 sink 一侧通过
-- OFT 跨链自桥：`GenesisCredit.sol::send` 要求 `SendParam.to == msg.sender`，收款人非发送人本人 revert `OFTRecipientMismatch`（校验在 burn 之前，失败时源端余额不变；目的端无对应校验，实现依赖各链同版本字节码，见 [operations.md §3.12](../../operations.md)）
+- OFT 跨链自桥：`GenesisCredit.sol::send` 要求 `SendParam.to == msg.sender`，收款人非发送人本人 revert `OFTRecipientMismatch`（校验在 burn 之前，失败时源端余额不变；目的端无对应校验，实现依赖各链同版本字节码，见 [operations.md §3.12](../../operations.md#312-genesiscredit-冷启动运维)）
 - 空 sink 集发行开放：`creditSinkCount == 0` 时非零 mint（含分发器领券 mint 与 OFT 入站 `_credit`）与 burn 仍允许，空投期可独立部署并发行 credit 而无需先注册 sink；用户↔用户非零 `transfer` / `transferFrom` 始终 revert `NonSinkTransfer`。产品对接时由 owner 分别调用 `POLendUpgradeable.setCredit(uAsset, credit)`（如尚未绑定）与 `GenesisCredit.setCreditSink(POLendUpgradeable, true)` 后，信用抵扣与 POLend sink 一侧转移才可达（register-after-issue 单向接线，不影响既有空投与自领）。
 - 分发器领券绑定本人：`claimMerkle` / `claimVoucher` 均要求 `to == msg.sender`，否则 revert `RecipientMismatch`，credit 只能 mint 给领券人本人（签名摘要与函数签名不变，前端不得代指定收款地址）
 - 受托铸币者：持有 mint 额度（`mintCap`）的地址为受托方，部署清单须逐 credit token 记录额度持有者；受托方临时直铸属运营信任面，不在反 farming 范围内
@@ -268,7 +268,7 @@ GenesisCredit pause 开关与 credit 路径的交互：GenesisCredit 提供 owne
 - sink 管理不受 pause 阻断：`GenesisCredit.sol::setCreditSink`（owner-only）与 `setMintCap` 同口径，暂停态下仍可注册 / 移除 sink，owner 无需先 unpause 即可修复 sink 配置
 - 每个链上 GenesisCredit 部署的 pause 状态互相独立，由各自 owner 控制；单链 pause 不影响其他链部署。另 `GenesisCreditDistributor` 的全局/单活动/单池暂停隔离范围仅覆盖领券 `mint`（claim-mint only）：不影响已流通 GenesisCredit 的 POLend 路径（sink 一侧托管 / 退回）与 OFT 跨链；用户↔用户 credit 转账恒被 sink gate 阻断，与分发器暂停无关（分发器未暂停时同样不可转）
 
-unpause 后上述路径全部恢复。约束收口见 [invariants.md INV-27](../invariants.md) 与 [INV-33](../invariants.md)。
+unpause 后上述路径全部恢复。约束收口见 [invariants.md INV-27](../invariants.md#inv-27-genesiscredit-暂停开关不变量) 与 [INV-33](../invariants.md#inv-33-genesiscredit-双层铸币上限与-distributor-分发隔离不变量)。
 
 如果最终进入 `Refund`：
 
@@ -357,7 +357,7 @@ mintedUAsset = totalLeveragedInterest * 1e18 / market.interestRate
 
 `finalizeLeveragedGenesis` 不重复检查 debt cap。
 
-混池 burn 安全性：POLendUpgradeable 对某 uAsset 的 GenesisCredit 托管余额是该 uAsset 所有 verse 的 credit 利息合计（混池），finalize 仍能按 verse 精确 burn；`markRefundable` / `finalizeLeveragedGenesis` 状态机互斥的完整论证见 [core.md §6.3](core.md)。
+混池 burn 安全性：POLendUpgradeable 对某 uAsset 的 GenesisCredit 托管余额是该 uAsset 所有 verse 的 credit 利息合计（混池），finalize 仍能按 verse 精确 burn；`markRefundable` / `finalizeLeveragedGenesis` 状态机互斥的完整论证见 [core.md §6.3](core.md#63-用户杠杆状态)。
 
 `finalizeLeveragedGenesis` 完成成功路径的利息 treasury 清扫后，`claimRefund` 不可用。
 
@@ -395,7 +395,7 @@ totalAuxiliaryFunds = totalGenesisFunds - totalMemecoinFunds
 - `numerator = mainPoolUAssetUsed`
 - `denominator = mainPoolPOLAmount`
 
-PT backing ratio 的实际额约束见 [INV-19](../invariants.md#inv-19-pt-backing-ratio-实际额约束)：必须基于主池 Router / AMM 实际执行结果（而非期望预算），未使用 bootstrap 资金的处置规则（`uAsset` 走 [core.md §6.7](core.md) dust/treasury、`memecoin` burn）亦由 INV-19 收口。
+PT backing ratio 的实际额约束见 [INV-19](../invariants.md#inv-19-pt-backing-ratio-实际额约束)：必须基于主池 Router / AMM 实际执行结果（而非期望预算），未使用 bootstrap 资金的处置规则（`uAsset` 走 [core.md §6.7](core.md#67-settlement-dust-reserve) dust/treasury、`memecoin` burn）亦由 INV-19 收口。
 
 `denominator` 必须使用 launch 实际 mint 出来的 main pool LP/POL raw amount，不能使用预估值。
 
@@ -467,7 +467,7 @@ POLendUpgradeable.recordLeveragedYT(verseId, yt, totalLeveragedYT)
 
 ## 6. PT / YT 生命周期
 
-PT/YT 生命周期（`initializeVerse` / `recordPTBackingRatio` / `split`-`merge` / `redeem` / `preview`）的 canonical home 在 [pt-yt-splitter.md §1](pt-yt-splitter.md)。
+PT/YT 生命周期（`initializeVerse` / `recordPTBackingRatio` / `split`-`merge` / `redeem` / `preview`）的 canonical home 在 [pt-yt-splitter.md §1](pt-yt-splitter.md#1-pt--yt-生命周期)。
 
 ## 7. 初始 YT claim
 

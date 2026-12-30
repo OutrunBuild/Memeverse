@@ -27,7 +27,7 @@ Memeverse recognizes four truth planes with authority scoped by question domain:
 1. **Harness Contract** — process, routing, review, verification, and blocking rules. This includes `AGENTS.md`, `.harness/**` (policy, schemas, runtime, baselines), harness gate and checker tooling, workflow and hook configuration, and harness-facing documents such as [docs/TRACEABILITY.md](../TRACEABILITY.md), [docs/VERIFICATION.md](../VERIFICATION.md), and [docs/SECURITY_AND_APPROVALS.md](../SECURITY_AND_APPROVALS.md). Machine truth for classification and verification is `.harness/policy.json` and the verification record emitted by the gate.
 2. **Product Truth** — the approved revision of what the protocol should do. It comprises `docs/spec/**` and the product root documents `docs/ARCHITECTURE.md`, `docs/GLOSSARY.md`, `docs/implementation-map.md`, and `docs/operations.md`. Product Truth is the normative should-be source for product behavior.
 3. **Implementation Evidence** — what is actually implemented and reproducibly observed: source code, tests, deployment scripts outside the harness, gate and CI results, and deployment artifacts. It is evidence of the as-built system, never a second source of normative truth on its own.
-4. **Decision** — explicit human intent or an approved plan, recorded through the harness authorization-evidence protocol. A Decision can change Product Truth only through a normative spec revision; it never directly governs runtime behavior and never bypasses the Harness Contract. Architecture decisions are additionally recorded as ADRs in the Git-tracked `docs/adr/` store (`local_only: false`, shared with the code history, CI, and external audits; ADRs may cite code per [docs/spec/README.md §4](../spec/README.md), [docs/ARCHITECTURE.md §2.4](../ARCHITECTURE.md), and [docs/adr/README.md](README.md)).
+4. **Decision** — explicit human intent or an approved plan, recorded through the harness authorization-evidence protocol. A Decision can change Product Truth only through a normative spec revision; it never directly governs runtime behavior and never bypasses the Harness Contract. Architecture decisions are additionally recorded as ADRs in the Git-tracked `docs/adr/` store (`local_only: false`, shared with the code history, CI, and external audits; ADRs may cite code per [docs/spec/README.md §4](../spec/README.md#4-规范语言与代码引用约定), [docs/ARCHITECTURE.md §2.4](../ARCHITECTURE.md#24-架构决策记录adr), and [docs/adr/README.md](README.md)).
 
 Product Truth is the normative reference for the should-be system. A semantic mismatch between an approved Product Truth rule and the implementation is a **conformance failure**. There is no automatic resolution rule: neither "spec wins" nor "source wins". On discovery, work stops (fail-closed), the conformance failure is recorded in the authorization-evidence or doc-round record, and resolution follows one of exactly two legal exits:
 
@@ -56,7 +56,7 @@ ADRs are part of this Decision layer and the harness record. They explain archit
 
 ## References
 
-- [docs/ARCHITECTURE.md](../ARCHITECTURE.md) §2 for the canonical layering definitions.
+- [docs/ARCHITECTURE.md](../ARCHITECTURE.md#2-文档分层与真源规则) §2 for the canonical layering definitions.
 - [docs/VERIFICATION.md](../VERIFICATION.md) for gate profiles and verification semantics.
 - [docs/TRACEABILITY.md](../TRACEABILITY.md) for control-file and artifact locations.
 - [ADR-0002](0002-normative-specs-and-implementation-evidence.md) for normative spec language and anchor validation.

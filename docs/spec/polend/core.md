@@ -56,7 +56,7 @@ POLendUpgradeable 定义产品语义、资金流、状态边界、结算规则�
 - 普通辅助池 LP 领取
 - 普通辅助池 fee 记账与领取
 - 辅助池 fee 捕获与 DAO governor 分发编排
-- `Locked -> Unlocked` 编排以 [settlement-and-fees.md §4](settlement-and-fees.md) 为唯一权威顺序
+- `Locked -> Unlocked` 编排以 [settlement-and-fees.md §4](settlement-and-fees.md#4-locked---unlocked-编排) 为唯一权威顺序
 - 本链与异链 `YieldDispatcherUpgradeable / OFT` 分发路径
 
 ### 4.2 POLendUpgradeable
@@ -189,7 +189,7 @@ enum MarketState {
 
 `claimRefund / claimLeveragedYT / claimResidual` 对 `state == None` revert `InvalidState`。
 
-`Genesis → Refund` 的触发条件：创世阶段结束时 `totalRealFunds = totalNormalFunds + (totalLeveragedInterest - totalCreditInterest) < minTotalFund`（A2 真实资金加总口径，见 [genesis.md §3](genesis.md)），且 `market.state == Genesis`（有人参与杠杆创世，含纯 `GenesisCredit` 参与情形）。`Launcher.changeStage` 在此条件下调用 `POLendUpgradeable.markRefundable(verseId)`（确保纯 Credit 参与者亦可通过 `claimRefund` 全额退回托管的 `GenesisCredit`）。若 `market.state == None`（无杠杆参与），不调用 `markRefundable`。
+`Genesis → Refund` 的触发条件：创世阶段结束时 `totalRealFunds = totalNormalFunds + (totalLeveragedInterest - totalCreditInterest) < minTotalFund`（A2 真实资金加总口径，见 [genesis.md §3](genesis.md#3-成功门槛与杠杆上限)），且 `market.state == Genesis`（有人参与杠杆创世，含纯 `GenesisCredit` 参与情形）。`Launcher.changeStage` 在此条件下调用 `POLendUpgradeable.markRefundable(verseId)`（确保纯 Credit 参与者亦可通过 `claimRefund` 全额退回托管的 `GenesisCredit`）。若 `market.state == None`（无杠杆参与），不调用 `markRefundable`。
 
 ### 6.3 用户杠杆状态
 
@@ -270,9 +270,9 @@ getTotalDebtByUAsset(uAsset)
 
 `Genesis` 阶段的推导债务不计入 `globalDebtByUAsset`。
 
-D mint 量始终基于 `totalLeveragedInterest`（real + credit 合计）按固定利率推导，credit 路径与正常路径口径一致；`globalDebtByUAsset[uAsset]` 在 `finalizeLeveragedGenesis` 时按合计债务增加，不区分来源。credit 利息同样受 `debtCap` + aggregate `MAX_SUPPORTED_TOTAL_GENESIS_FUNDS` 约束（见 §7），并另受单 Verse Credit 债务子上限 `creditDebtCapRatio` 约束（见 [genesis.md §3 / §4.1](genesis.md)），不引入额外 uAsset 通胀上限放松。
+D mint 量始终基于 `totalLeveragedInterest`（real + credit 合计）按固定利率推导，credit 路径与正常路径口径一致；`globalDebtByUAsset[uAsset]` 在 `finalizeLeveragedGenesis` 时按合计债务增加，不区分来源。credit 利息同样受 `debtCap` + aggregate `MAX_SUPPORTED_TOTAL_GENESIS_FUNDS` 约束（见 §7），并另受单 Verse Credit 债务子上限 `creditDebtCapRatio` 约束（见 [genesis.md §3 / §4.1](genesis.md#3-成功门槛与杠杆上限)），不引入额外 uAsset 通胀上限放松。
 
-单位一致性前提：`market.totalCreditInterest` 能与真付 `uAsset` 利息 raw-unit 同栏并入 `totalLeveragedInterest`、参与 debt 推导 / YT / residual 分配（注意：Credit 不计入成盘门槛，见 [genesis.md §3](genesis.md)），前提是 GenesisCredit 与该 verse `uAsset` 同为 18-decimal raw-unit 会计口径。Launcher 在 `MemeverseLauncherUpgradeable.sol::setFundMetaData` 处（所有 `uAsset` 的必经配置入口）强制 `uAsset.decimals() == 18`（revert `IMemeverseLauncher.InvalidUAssetDecimals(uint8 actual, uint8 expected)`，见 [config-matrix.md §2](../verse/config-matrix.md)）。作为纵深防御，`POLendUpgradeable.sol::setCredit` 在绑定时要求非零 `uAsset` 与 `newCredit` 均为 18 decimals（不满足时 revert `CreditDecimalsMismatch`；`newCredit == address(0)` 解绑仅要求 `uAsset != address(0)`），`POLendUpgradeable.sol::_enterCredit` 在该 verse 首次解析 credit token 的流程内（经内部 `creditOf(uAsset)` 映射取得地址后、写入 `market.creditToken` 缓存前）再次校验 `uAsset` 与 GenesisCredit 均为 18 decimals，不满足时 revert `CreditDecimalsMismatch`（见 §8）。
+单位一致性前提：`market.totalCreditInterest` 能与真付 `uAsset` 利息 raw-unit 同栏并入 `totalLeveragedInterest`、参与 debt 推导 / YT / residual 分配（注意：Credit 不计入成盘门槛，见 [genesis.md §3](genesis.md#3-成功门槛与杠杆上限)），前提是 GenesisCredit 与该 verse `uAsset` 同为 18-decimal raw-unit 会计口径。Launcher 在 `MemeverseLauncherUpgradeable.sol::setFundMetaData` 处（所有 `uAsset` 的必经配置入口）强制 `uAsset.decimals() == 18`（revert `IMemeverseLauncher.InvalidUAssetDecimals(uint8 actual, uint8 expected)`，见 [config-matrix.md §2](../verse/config-matrix.md#2-代码可配置面当前真实生效)）。作为纵深防御，`POLendUpgradeable.sol::setCredit` 在绑定时要求非零 `uAsset` 与 `newCredit` 均为 18 decimals（不满足时 revert `CreditDecimalsMismatch`；`newCredit == address(0)` 解绑仅要求 `uAsset != address(0)`），`POLendUpgradeable.sol::_enterCredit` 在该 verse 首次解析 credit token 的流程内（经内部 `creditOf(uAsset)` 映射取得地址后、写入 `market.creditToken` 缓存前）再次校验 `uAsset` 与 GenesisCredit 均为 18 decimals，不满足时 revert `CreditDecimalsMismatch`（见 §8）。
 
 ### 6.7 Settlement dust reserve
 
@@ -442,13 +442,13 @@ remainingAdditionalCreditInterest = min(remainingAdditionalInterest, remainingCr
 - `setMaxSettlementDustReserve`：下调上限低于当前已存 reserve（`state.reserve > maxReserve`）
 - `POLendUpgradeable.sol::initialize / POLendUpgradeable.sol::setDefaultInterestRate`：`interestRate > 1e18`（利率上限）
 - `POLendUpgradeable.sol::initialize / POLendUpgradeable.sol::setDefaultInterestRate / POLendUpgradeable.sol::setLeveragedDebtFactor`：`leveragedDebtFactor < minDebtFactor`（`factor == 0` 时先被 `ZeroInput` 拒绝——与 `setMaxSettlementDustReserve` 零值同约定，见 ZeroInput 清单）（`POLendUpgradeable.sol::_validateLeverageConfig` 守卫，即 `factor · rate < 1e36`；`registerLendMarket` 处调用同为防御性守卫，正常流程不可触发）
-- `POLendUpgradeable.sol::leveragedGenesis / POLendUpgradeable.sol::_enterCredit`：累计聚合上限预检条件见 [settlement-and-fees.md §10.2](settlement-and-fees.md)；违反聚合上限时 revert `InvalidConfig`（超出 `rawDebtCap` 另 revert `DebtCapExceeded`；两个 Credit 入口通过上述两项后再超出 `creditDebtCap` 时 revert `IPOLend.CreditDebtCapExceeded`）
+- `POLendUpgradeable.sol::leveragedGenesis / POLendUpgradeable.sol::_enterCredit`：累计聚合上限预检条件见 [settlement-and-fees.md §10.2](settlement-and-fees.md#102-输入校验矩阵)；违反聚合上限时 revert `InvalidConfig`（超出 `rawDebtCap` 另 revert `DebtCapExceeded`；两个 Credit 入口通过上述两项后再超出 `creditDebtCap` 时 revert `IPOLend.CreditDebtCapExceeded`）
 
 `POLendUpgradeable` 侧 `InvalidState` 使用场景：
 
 - `registerLendMarket`：market 已注册；Launcher 返回的 verse `uAsset == address(0)` 时 `ZeroInput`
 - `leveragedGenesis`：market 未注册或非 None/Genesis，Launcher verse 非 Genesis，`interestAmount == 0 || user == address(0)` 时 `ZeroInput`
-- 两个 Credit 入口均先检查 POLend 暂停（`EnforcedPause`）。直连 `leveragedGenesisWithCredit` 的 `ZeroInput` 优先于 `CreditPayerMismatch`，转发 `leveragedGenesisWithCreditFor` 的 `PermissionDenied` 优先于 `ZeroInput`，见 [genesis.md §4.1](genesis.md)。
+- 两个 Credit 入口均先检查 POLend 暂停（`EnforcedPause`）。直连 `leveragedGenesisWithCredit` 的 `ZeroInput` 优先于 `CreditPayerMismatch`，转发 `leveragedGenesisWithCreditFor` 的 `PermissionDenied` 优先于 `ZeroInput`，见 [genesis.md §4.1](genesis.md#41-genesiscredit-抵扣杠杆创世)。
 - 其后共用 `_enterCredit`，market 未注册或非 `None / Genesis`、Launcher verse 非 `Genesis` 均 revert `InvalidState`。仅首次解析时检查对应 GenesisCredit 存在（`NoCreditForUAsset`）且两币均为 18 decimals（`CreditDecimalsMismatch`）。
 - `markRefundable`：market 非 Genesis
 - `finalizeLeveragedGenesis`：market 非 Genesis
@@ -500,7 +500,7 @@ GenesisCredit 侧（受限 `mint` + permissionless 自烧）：
 - `ZeroAddress()`：`setMintCap` 时 `minter == address(0)`、`setCreditSink` 时 `sink == address(0)`，或 `mint` 时 `to == address(0)`。
 - `ZeroInput()`：`mint(amount == 0)` 或 `burn(amount == 0)`。
 - `MintCapExceeded(address minter, uint256 requested, uint256 remaining)`：`mint` 请求额超过调用方当前剩余累计铸币额度（`mintCap[msg.sender] > minted[msg.sender] ? mintCap[msg.sender] - minted[msg.sender] : 0`）；支持 `mintCap == 0` 与 `newCap <= minted` 封顶且无下溢/溢出。
-- `EnforcedPause()`：GenesisCredit 处于 pause 状态时，所有 ERC20 状态变更路径（`transfer` / `transferFrom` / `mint` / `burn` / OFT send 侧 `_burn` 与 receive 侧 `_mint`，经 `_update` 全挡）revert；未 pause 时 `unpause` revert `ExpectedPause()`。`pause()` / `unpause()` 为 owner-only（继承 OZ `ERC20Pausable`，与 `setMintCap` / `setCreditSink` 同一权限面；`setMintCap` 与 `setCreditSink` 均不受 pause 阻断），pause 期间对 POLend credit 路径（直连与转发托管 / `claimRefund` 退 credit / `finalizeLeveragedGenesis` burn）的阻断见 [genesis.md §4.1](genesis.md)。
+- `EnforcedPause()`：GenesisCredit 处于 pause 状态时，所有 ERC20 状态变更路径（`transfer` / `transferFrom` / `mint` / `burn` / OFT send 侧 `_burn` 与 receive 侧 `_mint`，经 `_update` 全挡）revert；未 pause 时 `unpause` revert `ExpectedPause()`。`pause()` / `unpause()` 为 owner-only（继承 OZ `ERC20Pausable`，与 `setMintCap` / `setCreditSink` 同一权限面；`setMintCap` 与 `setCreditSink` 均不受 pause 阻断），pause 期间对 POLend credit 路径（直连与转发托管 / `claimRefund` 退 credit / `finalizeLeveragedGenesis` burn）的阻断见 [genesis.md §4.1](genesis.md#41-genesiscredit-抵扣杠杆创世)。
 - `NonSinkTransfer(address from, address to)`：未暂停时，非 mint/burn 的非零移动两侧均非已注册 sink 时 revert（覆盖 `transfer` / `transferFrom`，含同地址自转）；零值移动与 mint/burn（`from == address(0)` / `to == address(0)`，含 OFT 入站 `_credit`）豁免该门，空 sink 集时发行仍可用，POLend 托管/退回经 sink 一侧通过。
 - `OFTRecipientMismatch(address sender, address recipient)`：`GenesisCredit.sol::send` 时 `SendParam.to != msg.sender`（burn 之前 revert，源端余额不变；暂停态下 `EnforcedPause` 优先）。
 - `transferOwnership(address newOwner)`（覆盖 OZ `Ownable`）：非 `owner` 调用 revert `OwnableUnauthorizedAccount`，`newOwner == address(0)` revert `OwnableInvalidOwner`；成功时除调用 `super.transferOwnership(newOwner)` 外，同时原子执行 `endpoint.setDelegate(newOwner)`（LayerZero EndpointV2），使合约 `owner` 与该 endpoint delegate 保持一致（owner == delegate）。
@@ -559,7 +559,7 @@ VOUCHER_CLAIM_TYPEHASH = keccak256("VoucherClaim(uint256 poolId,bytes32 voucherI
 
 通道 A `claimMerkle` 仅在创建时锁定的 `requireSigner == true` 时校验 `MerkleClaim` 签名（`requireSigner == false` 时跳过签名与 `deadline` 校验）；通道 B `claimVoucher` 始终校验 `VoucherClaim` 签名。签名摘要为 EIP-712 `_hashTypedDataV4(structHash)`，由 `ECDSA.recoverCalldata` 恢复签名者；不合法签名错误见 §8 GenesisCreditDistributor 错误语义。
 
-`requireSigner == false`（纯 Merkle 模式）的 `MerkleCampaign` 无 `chainId` / EIP-712 域绑定，`claimMerkle` 仅校验 `merkleRoot` 的 Merkle Proof 与本地 `claimed` 记账，因此**严格限定单链部署**：运维不得在多条链上以相同 `campaignId` / `merkleRoot` 配置纯 Merkle 活动（否则同一合格账户可在各链各领一次）；任何多链自选/多链分发活动**必须**使用 `requireSigner == true`（EIP-712 域绑定 `chainId` 与 `verifyingContract`，签名结构体绑定 `credit`、`campaignId` 与 `account = msg.sender`）。该边界为部署纪律并由 `requireSigner` 永久不可变约束；**失效闭合守卫（fail-closed）**：当同一 `campaignId` / `merkleRoot` 已在任一其他链上激活/登记，或本次配置后将出现在多于一条链上时，`OutrunBackend` 配置门禁与部署清单的人工核验项（`MemeverseScript.s.sol` / 独立空投脚本不校验 campaign/pool 配置的链下分发语义；仓内无自动部署检查）**MUST** 拒绝配置 `requireSigner == false` 的纯 Merkle 活动（配置/部署清单侧硬拒绝，不依赖链上强制），详见 [INV-33](../invariants.md)。
+`requireSigner == false`（纯 Merkle 模式）的 `MerkleCampaign` 无 `chainId` / EIP-712 域绑定，`claimMerkle` 仅校验 `merkleRoot` 的 Merkle Proof 与本地 `claimed` 记账，因此**严格限定单链部署**：运维不得在多条链上以相同 `campaignId` / `merkleRoot` 配置纯 Merkle 活动（否则同一合格账户可在各链各领一次）；任何多链自选/多链分发活动**必须**使用 `requireSigner == true`（EIP-712 域绑定 `chainId` 与 `verifyingContract`，签名结构体绑定 `credit`、`campaignId` 与 `account = msg.sender`）。该边界为部署纪律并由 `requireSigner` 永久不可变约束；**失效闭合守卫（fail-closed）**：当同一 `campaignId` / `merkleRoot` 已在任一其他链上激活/登记，或本次配置后将出现在多于一条链上时，`OutrunBackend` 配置门禁与部署清单的人工核验项（`MemeverseScript.s.sol` / 独立空投脚本不校验 campaign/pool 配置的链下分发语义；仓内无自动部署检查）**MUST** 拒绝配置 `requireSigner == false` 的纯 Merkle 活动（配置/部署清单侧硬拒绝，不依赖链上强制），详见 [INV-33](../invariants.md#inv-33-genesiscredit-双层铸币上限与-distributor-分发隔离不变量)。
 
 **`merkleRoot` 原地替换不撤销旧许可**：同一 `campaignId` 经 `setMerkleCampaignRoot` 原地替换 `merkleRoot` 后，此前已签发的 EIP-712 `MerkleClaim` 许可对未变更的 `(account, amount)` 在 `deadline` 内仍有效（新 `merkleRoot` 仅决定 Merkle Proof 集合）；如需使旧许可失效，必须轮换 `signer`（`setMerkleCampaignSigner`）或改用新的 `campaignId` 创建活动。
 

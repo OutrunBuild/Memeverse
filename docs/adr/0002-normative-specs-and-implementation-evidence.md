@@ -51,7 +51,7 @@ This traceability mechanism applies to Product Truth documents. ADRs are Decisio
 
 ## References
 
-- [docs/ARCHITECTURE.md](../ARCHITECTURE.md) §2 for the layer model and conflict state machine.
+- [docs/ARCHITECTURE.md](../ARCHITECTURE.md#2-文档分层与真源规则) §2 for the layer model and conflict state machine.
 - [docs/IMPLEMENTATION_EVIDENCE.md](../IMPLEMENTATION_EVIDENCE.md) for the evidence layer and entrypoints.
 - [docs/VERIFICATION.md](../VERIFICATION.md) for gate, checker, and baseline behavior.
 - [docs/TRACEABILITY.md](../TRACEABILITY.md) for checker and baseline locations.

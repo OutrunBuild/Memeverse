@@ -36,5 +36,5 @@ The shared transform preserves discount-versus-protocol-fee validation, path-spe
 
 ## References
 
-- [docs/ARCHITECTURE.md](../ARCHITECTURE.md) §4.4.
-- [docs/spec/referral/README.md](../spec/referral/README.md) §9.2–§9.3.
+- [docs/ARCHITECTURE.md](../ARCHITECTURE.md#44-当前完整流程) §4.4.
+- [docs/spec/referral/README.md](../spec/referral/README.md#92-四路径表) §9.2–§9.3.

@@ -35,14 +35,14 @@
 ### 3.2 注册跨链消息边界
 
 - `MemeverseRegistrationCenterUpgradeable` 负责中心链注册参数校验与多链 fan-out。
-- 远端回调 `_lzReceive` 要求 `_origin.sender ==` 当前配置的 registrar 指针（owner 可经 `MemeverseRegistrationCenterUpgradeable.sol::setMemeverseRegistrar` 变更的 storage 指针；OApp 基座另在进入 `_lzReceive` 前强制 `peers[srcEid] == origin.sender`，更换 registrar 须与 `setPeer` 成对执行，见 [docs/operations.md §3.1.2](../../operations.md)）。
+- 远端回调 `_lzReceive` 要求 `_origin.sender ==` 当前配置的 registrar 指针（owner 可经 `MemeverseRegistrationCenterUpgradeable.sol::setMemeverseRegistrar` 变更的 storage 指针；OApp 基座另在进入 `_lzReceive` 前强制 `peers[srcEid] == origin.sender`，更换 registrar 须与 `setPeer` 成对执行，见 [docs/operations.md §3.1.2](../../operations.md#312-registrar-指针更换与-inbound-解锁-runbook)）。
 - `MemeverseRegistrarOmnichainUpgradeable` 负责异链到中心链注册发送，gas 预算由 `registrationGasLimit` 组合。
 
 
 
 ### 3.2.1 跨链 send 守恒（无二次 mint）
 
-OFT 遵循官方 LayerZero OFTCore 语义：`_lzReceive` mint 即终态 + `endpoint.sendCompose`，token 层不托管 compose 状态。公开 `send` 源端 burn 1X、目的端单次 mint 1X（`to = address(0)` 仅重映射到 `0xdead`），无跨链通胀路径；守恒不变量见 [docs/spec/invariants.md INV-09A](../invariants.md)。
+OFT 遵循官方 LayerZero OFTCore 语义：`_lzReceive` mint 即终态 + `endpoint.sendCompose`，token 层不托管 compose 状态。公开 `send` 源端 burn 1X、目的端单次 mint 1X（`to = address(0)` 仅重映射到 `0xdead`），无跨链通胀路径；守恒不变量见 [docs/spec/invariants.md INV-09A](../invariants.md#inv-09a-token-burn-守恒与-oft-公开-send)。
 
 
 
@@ -84,7 +84,7 @@ OFT 遵循官方 LayerZero OFTCore 语义：`_lzReceive` mint 即终态 + `endpo
 
 - 栈归属：`GenesisCredit` 直接继承官方 OFT 栈 `lib/devtools/packages/oft-evm` 的 `OFT` 与 OZ `ERC20Pausable`（经 remapping `@layerzerolabs/oft-evm`），不继承仓内 `OutrunOFTInit`/`OutrunOFTCoreInit`；§3.4 的仓内栈符号不适用于 credit 继承链，其同族数值行为锚定官方栈符号（本节官方栈引用一律带 `lib/devtools/packages/oft-evm/contracts/` 全路径前缀）。
 - 数值面（与 §3.4 仓内栈同值同族，锚定官方符号）：
- - `sharedDecimals` 默认 6（`lib/devtools/packages/oft-evm/contracts/OFTCore.sol::sharedDecimals`，`GenesisCredit` 无覆写）；18 位 token（`GenesisCredit` 未覆写 `decimals()`）下 `lib/devtools/packages/oft-evm/contracts/OFTCore.sol::decimalConversionRate = 1e12`；运维侧「禁止覆写为 18」的既有记载见 [docs/operations.md §3.12](../../operations.md)，此处引用不重述。
+ - `sharedDecimals` 默认 6（`lib/devtools/packages/oft-evm/contracts/OFTCore.sol::sharedDecimals`，`GenesisCredit` 无覆写）；18 位 token（`GenesisCredit` 未覆写 `decimals()`）下 `lib/devtools/packages/oft-evm/contracts/OFTCore.sol::decimalConversionRate = 1e12`；运维侧「禁止覆写为 18」的既有记载见 [docs/operations.md §3.12](../../operations.md#312-genesiscredit-冷启动运维)，此处引用不重述。
  - `lib/devtools/packages/oft-evm/contracts/OFTCore.sol::_removeDust` 按 `(_amountLD / rate) * rate` floor 截断；`lib/devtools/packages/oft-evm/contracts/OFTCore.sol::_toSD` 在超出 `type(uint64).max` 时 revert `AmountSDOverflowed`——18 位下即单笔 `amountLD` 达约 1.84e31（2^64 × 1e12）时触发。
  - 亚尘（`amountLD < rate`）直接 `send`：`lib/devtools/packages/oft-evm/contracts/OFTCore.sol::_debitView` 去尘后 `amountSentLD = 0`，源链 burn 0、目的链 mint 0、LayerZero 费照付不退；非零 `minAmountLD` 在同处改经 `SlippageExceeded` 前置 revert——零投递行为仅适用默认 `minAmountLD = 0` 的直接 send。
  - 非整数倍余数不销毁、不跨链交付，留存发送者本地余额（`lib/devtools/packages/oft-evm/contracts/OFT.sol::_debit` 仅 burn 去尘值）。
@@ -96,7 +96,7 @@ OFT 遵循官方 LayerZero OFTCore 语义：`_lzReceive` mint 即终态 + `endpo
 
 ### 3.6 跨链 staking 委托 compose 帧（staking delegation）
 
-背景：远端 staking 的 compose 帧现仅 `abi.encode(receiver, yieldVault)`（64 字节），治理链 staker 只完成 vault deposit，铸造份额不带委托——vault 份额票权为 opt-in，`delegate` 仅持有人本人可激活。vault 已实现 `OutrunVotesInit.sol::delegateBySig(delegatee, nonce, expiry, v, r, s)`（EIP-712 `Delegation(address delegatee,uint256 nonce,uint256 expiry)`，ECDSA，nonce 与 permit 共享）。本节为该委托设计的唯一权威（canonical home）；摘要与运维视图见 [interoperation-details.md §4](interoperation-details.md) 与 [operations.md §3.5/§3.13.1/§3.13.2](../../operations.md)，引用不重述。
+背景：远端 staking 的 compose 帧现仅 `abi.encode(receiver, yieldVault)`（64 字节），治理链 staker 只完成 vault deposit，铸造份额不带委托——vault 份额票权为 opt-in，`delegate` 仅持有人本人可激活。vault 已实现 `OutrunVotesInit.sol::delegateBySig(delegatee, nonce, expiry, v, r, s)`（EIP-712 `Delegation(address delegatee,uint256 nonce,uint256 expiry)`，ECDSA，nonce 与 permit 共享）。本节为该委托设计的唯一权威（canonical home）；摘要与运维视图见 [interoperation-details.md §4](interoperation-details.md#4-跨链-staking-路径) 与 [operations.md §3.5/§3.13.1/§3.13.2](../../operations.md#35-memecoin-staking跨链本链)，引用不重述。
 
 **帧格式**（治理链 `lzCompose` 接受的内层 payload，即 76 字节 OFT compose header 之后的部分）：
 
@@ -135,7 +135,7 @@ OFT 遵循官方 LayerZero OFTCore 语义：`_lzReceive` mint 即终态 + `endpo
 ## 4. 安全与执行约束
 
 - compose 回调授权：
- - 见 [docs/spec/access-control.md §3](../access-control.md)（`YieldDispatcherUpgradeable.distributeSameChain` 仅 `memeverseLauncher`；远端 `YieldDispatcherUpgradeable.lzCompose` 由 LayerZero endpoint 调用且仅 `localEndpoint`；`OmnichainMemecoinStakerUpgradeable.lzCompose` 仅 `localEndpoint`）
+ - 见 [docs/spec/access-control.md §3](../access-control.md#3-边界矩阵源码锚点)（`YieldDispatcherUpgradeable.distributeSameChain` 仅 `memeverseLauncher`；远端 `YieldDispatcherUpgradeable.lzCompose` 由 LayerZero endpoint 调用且仅 `localEndpoint`；`OmnichainMemecoinStakerUpgradeable.lzCompose` 仅 `localEndpoint`）
 - compose 回调授权精确额度（无无限授权）：
  - `OmnichainMemecoinStakerUpgradeable.lzCompose` deposit 分支对 message 解码出的 `yieldVault` 仅授予精确 `amount` 的 memecoin 授权（`_safeApprove(memecoin, yieldVault, amount)`），不授无限额度——与 `YieldDispatcherUpgradeable._settleToContract` 的精确授权模式一致（其 MEMECOIN 分支与 staker 防御栈同构，见下条）；精确授权封顶仅对真实桥接帧有语义——伪造帧（`sendCompose` 按 msg.sender 键控）的 amountLD 由攻击者自选、可至 `type(uint256).max`（`approve(max)` 无限授权），但伪造帧 token 键恒为攻击者自有地址、无限授权只覆盖其自有资产，无第三方暴露；fallback（vault 无 code 直接 transfer）与 `settlePendingCompose`（push 给 receiver）路径不涉及 vault 授权。
  - 防御对象：compose message 由免许可 OFT send 构造，`yieldVault` 地址虽经下述 token-vault 绑定校验（`asset() == memecoin`），但恶意合约可谎报 `asset()` 绕过该校验，故 vault 地址仍不可信；无限授权会把 staker 托管余额（含他人滞留资金）暴露给任意 message 指定地址，精确额度把损失封顶为本次 `amount`——与绑定校验构成两层防御（绑定拦截配对错误，精确授权封顶谎报资产的恶意 vault）。
@@ -149,13 +149,13 @@ OFT 遵循官方 LayerZero OFTCore 语义：`_lzReceive` mint 即终态 + `endpo
  - OFT 合约 `_lzReceive` 遵循官方 LayerZero OFTCore 语义：mint 即终态 + `endpoint.sendCompose`，token 层不托管 compose 状态。
  - 每个 composer（`YieldDispatcherUpgradeable` / `OmnichainMemecoinStakerUpgradeable`）维护 `ComposeState{None,Settled,Released}` 互斥状态 + `settlePendingCompose(token, guid, message)` 入口，权限分列：`YieldDispatcherUpgradeable.settlePendingCompose` permissionless（接收方从 `message` 解码、不可篡改）；`OmnichainMemecoinStakerUpgradeable.settlePendingCompose` 仅接收人可调（`msg.sender == receiver`，receiver 从 hash 绑定的 `message` 解码），防第三方在 `lzCompose` 前 front-run 抢占导致用户 stake 无法入 vault 的 DoS。
  - `settlePendingCompose` 用 endpoint 公开 `composeQueue` 证明投递真实性（非零 = 已投递，`!= RECEIVED_MESSAGE_HASH` = lzCompose 未执行）+ `keccak256(message) == queueHash` 证明 message 真实性；接收方从 message 显式解码，调用者不可篡改。
- - `settlePendingCompose` / `MemecoinYieldVault.reAccumulateYields` 的 `message` 参数与目标链 composer 的 `ComposeSent` 事件 `message` 字段逐字节一致（由 `OutrunOFTCoreInit::_lzReceive` 经 `endpoint.sendCompose` 触发，即 `OFTComposeMsgCodec::encode` 的完整字节，布局 `[nonce(8)][srcEid(4)][amountLD(32)][composeFrom(32)][composeMsg]`）；恢复操作按 `guid` 过滤 `ComposeSent` 事件（`to` = 对应 composer、`from` = asset OFT、`index` = 0），原样拷贝 `message` 字段传入即可（注意：`ComposeSent` 字段均非 indexed，raw RPC 无法按 guid/to/from 做 topic 过滤，检索细节见 [docs/operations.md §3.13 步骤 1](../../operations.md)）；`ComposeSent` 的 `to` 即 compose 实际投递的 dispatcher（`reAccumulateYields` 的 `dispatcher` 参数取该值；vault 不存储 dispatcher，launcher `setYieldDispatcher` 旋转后须传 compose 实际所在的历史/当前 dispatcher），无需逐字段手工重组。
+ - `settlePendingCompose` / `MemecoinYieldVault.reAccumulateYields` 的 `message` 参数与目标链 composer 的 `ComposeSent` 事件 `message` 字段逐字节一致（由 `OutrunOFTCoreInit::_lzReceive` 经 `endpoint.sendCompose` 触发，即 `OFTComposeMsgCodec::encode` 的完整字节，布局 `[nonce(8)][srcEid(4)][amountLD(32)][composeFrom(32)][composeMsg]`）；恢复操作按 `guid` 过滤 `ComposeSent` 事件（`to` = 对应 composer、`from` = asset OFT、`index` = 0），原样拷贝 `message` 字段传入即可（注意：`ComposeSent` 字段均非 indexed，raw RPC 无法按 guid/to/from 做 topic 过滤，检索细节见 [docs/operations.md §3.13 步骤 1](../../operations.md#313-跨链-compose-失败的人工重试yielddispatcherupgradeable)）；`ComposeSent` 的 `to` 即 compose 实际投递的 dispatcher（`reAccumulateYields` 的 `dispatcher` 参数取该值；vault 不存储 dispatcher，launcher `setYieldDispatcher` 旋转后须传 compose 实际所在的历史/当前 dispatcher），无需逐字段手工重组。
  - `YieldDispatcherUpgradeable.settlePendingCompose` 结算直接复用正向 `_settle`（单一事实源）：非合约 receiver（EOA / 未部署地址，含 `address(0)`）不按 tokenType 分流（旧：MEMECOIN → burn、UASSET → `protocolTreasury`），非零金额在 `_settleToContract` 直接调用处 fail closed revert（无具名错误；MEMECOIN 经 `asset()` 空返回 ABI-decode revert、UASSET 经 `_safeApprove` 后 void `receiveTreasuryIncome` 的编译期 EXTCODESIZE 检查 revert）——整笔交易回滚、CEI 写入回滚、`composeStates` 保持 `None`、endpoint 队列 pinned，receiver 落码后重试走 `_settleToContract` 正常结算（帧可愈，不终态消费）；越界 TokenType 在 `abi.decode` 解码边界即被拒绝（空数据回退，先于 `_settle`）；`_settle` 内的 `InvalidTokenType` 分支为当前不可达防御性 backstop——三个入口均前置过滤（`lzCompose` 经 `_parseCompose` 以 `ComposeRejected` 消费、`distributeSameChain` 经外部 calldata 解码、`settlePendingCompose` 经 `abi.decode`）；合约 receiver 按 tokenType 走 approve+pull（UASSET→governor `receiveTreasuryIncome`（pull + `treasuryBalances` 记账）、MEMECOIN→yieldVault `accumulateYields`（pull + `totalAssets` 记账））；`OmnichainMemecoinStakerUpgradeable.settlePendingCompose` 原币直接 push 给 receiver（`_transferOut`）。
  - `lzCompose` 与 `settlePendingCompose` 经 `composeStates`（按 (token, guid) 键控）单向迁移互斥（None→Settled 或 None→Released，不可逆）；键控绑定真实桥接 token，防止攻击者用伪造 token 地址写自己的 `composeQueue` 槽后烧毁真实 guid 的互斥锁；endpoint 的 `RECEIVED_MESSAGE_HASH` 作纵深防御（`AlreadyExecuted` 分支在正常路径下不可达——`composeStates` 先于它拦截，仅理论窗口覆盖）；`composeStates` 置位先于外部调用（CEI）；`composeStates == Released` 后 `lzCompose` 幂等放行（no-op），使 endpoint 状态机收敛到 `ComposeDelivered` 终态。
 - replay 防护：
  - composer `composeStates` 互斥（权威）+ endpoint 原生 `lzCompose` 的 `LZ_ComposeNotFound` 防重放。
 - 费用约束：
- - 跨链分发与跨链 staking 要求 `msg.value` 与 quote 精确相等（不是"大于等于"），见 [docs/spec/invariants.md INV-06](../invariants.md)；注册路径有意为 `>=`：`MemeverseRegistrationCenterUpgradeable.registration`（center 侧 `MemeverseRegistrationCenterUpgradeable.sol::_omnichainSend` `msg.value >= totalFee`，按报价精确花费、多付滞留 center、可经 `removeGasDust` 回收，退款地址 `address(this)`）与 `MemeverseRegistrarOmnichainUpgradeable.registerAtCenter`（spoke 侧 `MemeverseRegistrarOmnichainUpgradeable.sol::registerAtCenter` `msg.value >= lzFee`，多付由 endpoint 以 `refundAddress=msg.sender` 直退），hub 经 `MemeverseRegistrarAtLocal.registerAtCenter`（`MemeverseRegistrarAtLocal.sol::registerAtCenter` `msg.value == value` 转发，残差按其 NatSpec 作 gas dust 处理）
+ - 跨链分发与跨链 staking 要求 `msg.value` 与 quote 精确相等（不是"大于等于"），见 [docs/spec/invariants.md INV-06](../invariants.md#inv-06-远端分发与远端-staking-要求-msgvalue-精确匹配报价)；注册路径有意为 `>=`：`MemeverseRegistrationCenterUpgradeable.registration`（center 侧 `MemeverseRegistrationCenterUpgradeable.sol::_omnichainSend` `msg.value >= totalFee`，按报价精确花费、多付滞留 center、可经 `removeGasDust` 回收，退款地址 `address(this)`）与 `MemeverseRegistrarOmnichainUpgradeable.registerAtCenter`（spoke 侧 `MemeverseRegistrarOmnichainUpgradeable.sol::registerAtCenter` `msg.value >= lzFee`，多付由 endpoint 以 `refundAddress=msg.sender` 直退），hub 经 `MemeverseRegistrarAtLocal.registerAtCenter`（`MemeverseRegistrarAtLocal.sol::registerAtCenter` `msg.value == value` 转发，残差按其 NatSpec 作 gas dust 处理）
 
 以上均为当前实现。
 
@@ -166,4 +166,4 @@ OFT 遵循官方 LayerZero OFTCore 语义：`_lzReceive` mint 即终态 + `endpo
 
 ## 6. 注册时间单位语义
 
-- 注册“天数”换算：`RegistrarAtLocal.quoteRegister` 读取 `RegistrationCenter.DAY`；最终写入以中心链为准，中心写入固定 `unlockTime = endTime + FIXED_LOCKUP_DURATION`（时间权威不变量见 [docs/spec/invariants.md](../invariants.md) INV-11；DAY / FIXED_LOCKUP_DURATION 数值见 [docs/spec/verse/config-matrix.md §3](../verse/config-matrix.md)）。
+- 注册“天数”换算：`RegistrarAtLocal.quoteRegister` 读取 `RegistrationCenter.DAY`；最终写入以中心链为准，中心写入固定 `unlockTime = endTime + FIXED_LOCKUP_DURATION`（时间权威不变量见 [docs/spec/invariants.md](../invariants.md#inv-11-注册时间权威值来自注册中心写入) INV-11；DAY / FIXED_LOCKUP_DURATION 数值见 [docs/spec/verse/config-matrix.md §3](../verse/config-matrix.md#3-代码常量不可变面常被当作默认配置)）。

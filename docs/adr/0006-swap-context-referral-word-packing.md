@@ -38,5 +38,5 @@ The six logical context fields and their semantics stay unchanged, as does the i
 
 ## References
 
-- [docs/ARCHITECTURE.md](../ARCHITECTURE.md) §4 for the swap transient-storage layout.
-- [docs/spec/referral/README.md](../spec/referral/README.md) §9.2 for referral settlement timing and the requirement that the second callback does not re-query the registry.
+- [docs/ARCHITECTURE.md](../ARCHITECTURE.md#4-transient-storage-eip-1153-在-hook-swap-流程中的使用) §4 for the swap transient-storage layout.
+- [docs/spec/referral/README.md](../spec/referral/README.md#92-四路径表) §9.2 for referral settlement timing and the requirement that the second callback does not re-query the registry.

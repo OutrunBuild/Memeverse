@@ -38,7 +38,7 @@ launcher 侧入口另有送达新鲜度校验：`MemeverseLaunchImpl.sol::regist
 
 ## 4. Symbol 生命周期
 
-一个 symbol 在中心链上的语义状态（`Available` / `Active` / `Historical`）、迁移条件与归档规则以 [docs/spec/verse/state-machines.md §3.1](state-machines.md) 迁移表为 canonical 真源；registration 流程下如何触发这些迁移见本文档 §7 / §8。
+一个 symbol 在中心链上的语义状态（`Available` / `Active` / `Historical`）、迁移条件与归档规则以 [docs/spec/verse/state-machines.md §3.1](state-machines.md#31-symbol-注册状态registrationcenter) 迁移表为 canonical 真源；registration 流程下如何触发这些迁移见本文档 §7 / §8。
 
 ## 5. uniqueId 与 nonce
 
@@ -55,7 +55,7 @@ launcher 侧入口另有送达新鲜度校验：`MemeverseLaunchImpl.sol::regist
 
 当前 V2 的权威时间来源是注册中心写入值（`endTime` / `unlockTime`）：
 
-- launcher 不自行重算 endTime/unlockTime，以注册中心写入值为准（center 由 `durationDays` 派生 `endTime`/`unlockTime` 并写入，registrar 向 center 上送的 `RegistrationParam` 不含时间字段（时间由 center 派生后经 `MemeverseParam` 下发 launcher））；本地报价读取中心 `DAY`，中心写入为最终来源，并写入固定 `unlockTime = endTime + FIXED_LOCKUP_DURATION`。权威语义完整约束见 [docs/spec/invariants.md](../invariants.md) INV-11；`DAY` / `FIXED_LOCKUP_DURATION` 数值与配置面见 [docs/spec/verse/config-matrix.md §3](config-matrix.md)。
+- launcher 不自行重算 endTime/unlockTime，以注册中心写入值为准（center 由 `durationDays` 派生 `endTime`/`unlockTime` 并写入，registrar 向 center 上送的 `RegistrationParam` 不含时间字段（时间由 center 派生后经 `MemeverseParam` 下发 launcher））；本地报价读取中心 `DAY`，中心写入为最终来源，并写入固定 `unlockTime = endTime + FIXED_LOCKUP_DURATION`。权威语义完整约束见 [docs/spec/invariants.md](../invariants.md#inv-11-注册时间权威值来自注册中心写入) INV-11；`DAY` / `FIXED_LOCKUP_DURATION` 数值与配置面见 [docs/spec/verse/config-matrix.md §3](config-matrix.md#3-代码常量不可变面常被当作默认配置)。
 
 ## 7. 本链注册路径
 
@@ -73,7 +73,7 @@ launcher 侧入口另有送达新鲜度校验：`MemeverseLaunchImpl.sol::regist
 
 ### 7.1 registrar 指针可变性与 inbound 解锁耦合
 
-center 为 UUPS（`ERC1967Proxy`）部署，registrar 是 owner 可变的 storage 指针（`MemeverseRegistrationCenterUpgradeable.sol::setMemeverseRegistrar`，onlyOwner、零值具名拒绝、emit `SetMemeverseRegistrar(old, new)`）。origin 校验不变量绑定**当前配置的** registrar 指针：`_lzReceive` 校验 `_origin.sender ==` 当前 storage 指针，OApp 基座在进入 `_lzReceive` 之前另强制 `peers[srcEid] == origin.sender`；本链路径换指针立即生效，异链 inbound 须逐相关 eid 成对 `setPeer` 才恢复，中间态 fail-closed（`OnlyPeer`）。完整更换 runbook 见 [docs/operations.md §3.1.2](../../operations.md)；不变量口径见 [INV-01](../invariants.md)。
+center 为 UUPS（`ERC1967Proxy`）部署，registrar 是 owner 可变的 storage 指针（`MemeverseRegistrationCenterUpgradeable.sol::setMemeverseRegistrar`，onlyOwner、零值具名拒绝、emit `SetMemeverseRegistrar(old, new)`）。origin 校验不变量绑定**当前配置的** registrar 指针：`_lzReceive` 校验 `_origin.sender ==` 当前 storage 指针，OApp 基座在进入 `_lzReceive` 之前另强制 `peers[srcEid] == origin.sender`；本链路径换指针立即生效，异链 inbound 须逐相关 eid 成对 `setPeer` 才恢复，中间态 fail-closed（`OnlyPeer`）。完整更换 runbook 见 [docs/operations.md §3.1.2](../../operations.md#312-registrar-指针更换与-inbound-解锁-runbook)；不变量口径见 [INV-01](../invariants.md#inv-01-注册写入链路是单入口)。
 
 - center 自有配置的显式小写 getter：`memeverseRegistrar()`、`lzEndpointRegistry()`、`minDurationDays()`、`maxDurationDays()`、`registerGasLimit()`、`symbolRegistry(string)`、`symbolHistory(string,uint256)`、`supportedUAssets(address)`；`lzEndpointRegistry` 为 `initialize` 写入的 storage 且无 setter，`DAY` 保持 public constant。
 
@@ -100,7 +100,7 @@ center 为 UUPS（`ERC1967Proxy`）部署，registrar 是 owner 可变的 storag
 - hub 侧执行段经外部自调用 `try this.registration{value: msg.value}` 隔离执行；catch 按重打名单路由：空 reason（OOG 嫌疑）或名单 `{InsufficientLzFee, EnforcedPause, LaunchImplNotSet, PermissionDenied, ZeroInput}` 原样上抛（保留补 gas/补条件重投救援）；其余错误（含未知 selector、`Panic`）吸收——`emit RegistrationFailed(bytes32 indexed guid, address refundee, uint256 refundAmount, bytes reason, string symbol)` 并退还本次投递的 msg.value，吸收时零状态残留（外部调用隔离），包正常清除。
 - spoke 侧对称（`MemeverseRegistrarOmnichainUpgradeable._lzReceive` 经仅合约自身可调用的外部自调用 `registerMemeverseFromLz(MemeverseParam calldata)`）：默认吸收仅事件 `MemeverseReplicationFailed(bytes32 indexed guid, bytes reason, string symbol)`（fan-out 消息不附带 value，无退款）；重打名单 `{EnforcedPause, LaunchImplNotSet, PermissionDenied, ZeroInput, InvalidOmnichainId}` 与空 reason → rethrow。
 
-迟到/滞留送达的语义：陈旧送达（`RegistrationExpired`）只在 spoke 侧可达——hub 侧 `endTime` 每次执行现算，同笔交易内进入 launcher 新鲜度检查时恒为未来值。spoke 侧 center fan-out 的注册消息若滞留或迟到（executor gas 误配进入 LayerZero failed message 后被任何人重试），落地时 `endTime` 已过则 `MemeverseLaunchImpl.sol::registerMemeverse` revert `RegistrationExpired`，该错误不属 spoke 重打名单，由吸收路径接住——emit `MemeverseReplicationFailed`、包正常清除，无需 endpoint 侧 clear/nilify 清账；该链不再注册该 verse（部分部署，fail-closed），不再产出「注册即过期」的退化 Genesis verse；endTime 过后该 symbol 可再注册（center 以 nonce+1 生成新 uniqueId）。本链路径（§7）的 endTime 由 center 在同一交易内派生、恒为未来值，不受该界影响（前提 `minDurationDays >= 1` 的已配置态，见 [docs/spec/verse/config-matrix.md §2](config-matrix.md)；durationDays 为 0 的未配置态本就属部署误配）。
+迟到/滞留送达的语义：陈旧送达（`RegistrationExpired`）只在 spoke 侧可达——hub 侧 `endTime` 每次执行现算，同笔交易内进入 launcher 新鲜度检查时恒为未来值。spoke 侧 center fan-out 的注册消息若滞留或迟到（executor gas 误配进入 LayerZero failed message 后被任何人重试），落地时 `endTime` 已过则 `MemeverseLaunchImpl.sol::registerMemeverse` revert `RegistrationExpired`，该错误不属 spoke 重打名单，由吸收路径接住——emit `MemeverseReplicationFailed`、包正常清除，无需 endpoint 侧 clear/nilify 清账；该链不再注册该 verse（部分部署，fail-closed），不再产出「注册即过期」的退化 Genesis verse；endTime 过后该 symbol 可再注册（center 以 nonce+1 生成新 uniqueId）。本链路径（§7）的 endTime 由 center 在同一交易内派生、恒为未来值，不受该界影响（前提 `minDurationDays >= 1` 的已配置态，见 [docs/spec/verse/config-matrix.md §2](config-matrix.md#2-代码可配置面当前真实生效)；durationDays 为 0 的未配置态本就属部署误配）。
 
 ## 9. fan-out 与 fee
 

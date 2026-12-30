@@ -32,7 +32,7 @@ vault 的治理时钟是 **timestamp 域**（ERC-6372），不是 block 域：
 
 ### 2.2 票权激活前提与归属
 
-- 票权须委托激活：份额本身不自动产生票权，持有人须先调用 `OutrunVotesInit.sol::delegate`（通常 `delegate(self)`；免交易替代路径 `delegateBySig` 的签名面 canonical 见 [docs/spec/common/common-foundations.md §4](../common/common-foundations.md)）激活 checkpoint 才产生票权——OZ Votes 默认不自动激活，未 delegate 时 `OutrunVotesInit.sol::getPastVotes` 恒为零，该账户的份额不产生任何票权：不计入提案门槛（`MemecoinDaoGovernorUpgradeable.sol::proposalThreshold` 为 GovernorSettings 存储参数，且仅治理可通过 `GovernorSettingsUpgradeable.sol::setProposalThreshold` 更新；OZ `GovernorUpgradeable.sol::propose` 以 `getVotes(proposer, clock() − 1)`（委托 `token().getPastVotes`）与 `proposalThreshold()` 比较）也不构成计票。注意与总票基数的区别：`OutrunVotesInit.sol::getPastTotalSupply`（资产计价）按份额记录、与委托状态无关，未委托份额仍计入动态 quorum 基数——抬高所需票数而非贡献票权（治理启动前置条件见 §7.6）。
+- 票权须委托激活：份额本身不自动产生票权，持有人须先调用 `OutrunVotesInit.sol::delegate`（通常 `delegate(self)`；免交易替代路径 `delegateBySig` 的签名面 canonical 见 [docs/spec/common/common-foundations.md §4](../common/common-foundations.md#4-token-签名扩展基面)）激活 checkpoint 才产生票权——OZ Votes 默认不自动激活，未 delegate 时 `OutrunVotesInit.sol::getPastVotes` 恒为零，该账户的份额不产生任何票权：不计入提案门槛（`MemecoinDaoGovernorUpgradeable.sol::proposalThreshold` 为 GovernorSettings 存储参数，且仅治理可通过 `GovernorSettingsUpgradeable.sol::setProposalThreshold` 更新；OZ `GovernorUpgradeable.sol::propose` 以 `getVotes(proposer, clock() − 1)`（委托 `token().getPastVotes`）与 `proposalThreshold()` 比较）也不构成计票。注意与总票基数的区别：`OutrunVotesInit.sol::getPastTotalSupply`（资产计价）按份额记录、与委托状态无关，未委托份额仍计入动态 quorum 基数——抬高所需票数而非贡献票权（治理启动前置条件见 §7.6）。
 - `deposit` 的 receiver 开放：`MemecoinYieldVault.sol::deposit` 从 `msg.sender` 拉取资产、把份额铸给任意 `receiver`，铸出份额的票权随 `receiver` 的委托状态归属、与存款人无关——向第三方 receiver 存款不会给存款人计票；与 `MemecoinYieldVault.sol::requestRedeem` 的自我赎回限制（`controller == msg.sender && owner == msg.sender`，否则 revert `NotSelfRedemption`，见 §6）构成开放/封闭对照。
 
 ## 3. fee 到治理与收益的分流
@@ -48,11 +48,11 @@ launcher 从 `memecoin/uAsset` 主池与三个辅助池捕获 fee 后，目标�
   - 杠杆侧 `uAsset` fee 进入 governor treasury 路径
   - 杠杆侧 `PT` fee 在 settle 前通过 `preRedeemPTFee` 预兑付成 `uAsset` 后分发；settle 后通过 `POLSplitterUpgradeable.redeemPT` 兑成 `uAsset` 后分发
   - settle 前捕获但未主动分发的杠杆侧 PT fee 记为 pending，后续 settled 后再 `redeemPT` 分发
-  - 辅助池 fee 分流的 token 级处理与操作语义 home 在 [docs/spec/polend/settlement-and-fees.md §1](../polend/settlement-and-fees.md)，PT fee 的预兑付 / settle 后 redeem / pending 规则 home 在 [docs/spec/polend/settlement-and-fees.md §5](../polend/settlement-and-fees.md)；分账口径与 full-precision `mulDiv` 约束见 [docs/spec/verse/accounting.md](../verse/accounting.md) §5.2
+  - 辅助池 fee 分流的 token 级处理与操作语义 home 在 [docs/spec/polend/settlement-and-fees.md §1](../polend/settlement-and-fees.md#1-辅助池-fee)，PT fee 的预兑付 / settle 后 redeem / pending 规则 home 在 [docs/spec/polend/settlement-and-fees.md §5](../polend/settlement-and-fees.md#5-pt-fee-预兑付与分发)；分账口径与 full-precision `mulDiv` 约束见 [docs/spec/verse/accounting.md](../verse/accounting.md#52-辅助池-fee) §5.2
 - `memecoin` yield
   - 进入 yield 路径
 
-进一步流向（`UASSET` → `Governor.receiveTreasuryIncome`、`MEMECOIN` → `YieldVault.accumulateYields`、非合约 receiver 非零金额在 `_settleToContract` 直接调用处 fail closed revert（无具名错误）、整笔回滚、帧可重试）以 [docs/spec/interoperation/interoperation-details.md](../interoperation/interoperation-details.md) §3.3 为跨链终点 canonical；本链/异链分发路径见该文档 §3.1/§3.2。
+进一步流向（`UASSET` → `Governor.receiveTreasuryIncome`、`MEMECOIN` → `YieldVault.accumulateYields`、非合约 receiver 非零金额在 `_settleToContract` 直接调用处 fail closed revert（无具名错误）、整笔回滚、帧可重试）以 [docs/spec/interoperation/interoperation-details.md](../interoperation/interoperation-details.md#33-两类-token-的终点) §3.3 为跨链终点 canonical；本链/异链分发路径见该文档 §3.1/§3.2。
 
 ## 4. YieldVault 的份额模型
 
@@ -84,7 +84,7 @@ virtualAssets 的推导规则（固定推导，不是独立配置项）：
 virtualAssets = minTotalFund × fundBasedAmount × 7 / 1000   // 即 0.7%
 ```
 
-等价于「最小主池 memecoin 的 1%」（主池占创世资金 70%）。`minTotalFund` 与 `fundBasedAmount` 取自 `FundMetaData`（per-uAsset，现有字段，不加新字段），取值时点为治理链 deploy vault（Genesis→Locked 触发）时刻的当前值，非注册时快照；owner 在注册至 Locked 窗口内变更 `MemeverseLauncherUpgradeable.sol::setFundMetaData` 会改变 V 缓冲，为预期语义（vault 写入后永久固定不变）。`0.7%` 是 Launcher 端常量，不是 owner 可配项。推导口径与配置来源见 [docs/spec/verse/config-matrix.md](../verse/config-matrix.md) §3。
+等价于「最小主池 memecoin 的 1%」（主池占创世资金 70%）。`minTotalFund` 与 `fundBasedAmount` 取自 `FundMetaData`（per-uAsset，现有字段，不加新字段），取值时点为治理链 deploy vault（Genesis→Locked 触发）时刻的当前值，非注册时快照；owner 在注册至 Locked 窗口内变更 `MemeverseLauncherUpgradeable.sol::setFundMetaData` 会改变 V 缓冲，为预期语义（vault 写入后永久固定不变）。`0.7%` 是 Launcher 端常量，不是 owner 可配项。推导口径与配置来源见 [docs/spec/verse/config-matrix.md](../verse/config-matrix.md#3-代码常量不可变面常被当作默认配置) §3。
 
 ### 4.2 为什么需要虚拟资产缓冲
 
@@ -164,7 +164,7 @@ V2 当前没有即时赎回 underlying，而是：
 
 写操作：
 
-- `mint(uint256 shares, address receiver) → assets`：复用 `MemecoinYieldVault.sol::_deposit`，assets 向上取整（与 `previewMint` 同基线），在同调用内写 `totalAssets` checkpoint（见 [docs/spec/invariants.md INV-26](../invariants.md)），emit 现有 `Deposit` 事件（签名已与 ERC-4626 标准 `Deposit` 逐字节一致，见 [docs/spec/events.md §2.5](../events.md)）。`mint` 与 `deposit` 同为 permissionless 入口（见 [docs/spec/access-control.md §3](../access-control.md)）：从 `msg.sender` 拉取 asset、把份额铸给任意 `receiver`，票权归属与 `deposit` 一致（见 §2.2）。
+- `mint(uint256 shares, address receiver) → assets`：复用 `MemecoinYieldVault.sol::_deposit`，assets 向上取整（与 `previewMint` 同基线），在同调用内写 `totalAssets` checkpoint（见 [docs/spec/invariants.md INV-26](../invariants.md#inv-26-资产计价投票的-checkpoint-三条-trace-必须配对一致)），emit 现有 `Deposit` 事件（签名已与 ERC-4626 标准 `Deposit` 逐字节一致，见 [docs/spec/events.md §2.5](../events.md#25-yield--governance--cross-chain)）。`mint` 与 `deposit` 同为 permissionless 入口（见 [docs/spec/access-control.md §3](../access-control.md#3-边界矩阵源码锚点)）：从 `msg.sender` 拉取 asset、把份额铸给任意 `receiver`，票权归属与 `deposit` 一致（见 §2.2）。
 
 ### 6.2 类 ERC-7540 claim 模式与 ERC-4626 语义偏离声明
 
@@ -349,7 +349,7 @@ Incentivizer 负责把 treasury ledger 的一部分，按周期转成 reward led
   1. 以 `msg.sender` 作为 reward owner 计算上一周期可领奖励
   2. 扣减上一周期对应的 `rewardBalances`
   3. 调用 `Governor.disburseReward(token, msg.sender, amount)` 完成真实付款
-- `Governor.disburseReward(...)` 的调用方权限（仅配对 `Incentivizer`、非通用 treasury 支出）见 [docs/spec/access-control.md](../access-control.md) §4
+- `Governor.disburseReward(...)` 的调用方权限（仅配对 `Incentivizer`、非通用 treasury 支出）见 [docs/spec/access-control.md](../access-control.md#4-governance-reward-path-边界) §4
 - 若 `Governor.disburseReward(...)` 失败，则整笔 claim 回滚，账本扣减也回滚
 
 ### 8.1 claim 窗口与 forfeit 语义
@@ -358,13 +358,13 @@ Incentivizer 负责把 treasury ledger 的一部分，按周期转成 reward led
 
 - **窗口范围**：用户在周期 K 投票（经 `MemecoinDaoGovernorUpgradeable.sol::_castVote` 回调 `GovernanceCycleIncentivizerUpgradeable.sol::accumCycleVotes` 记入周期 K）产生的奖励，只能在 `currentCycleId == K + 1` 期间领取（即 K 成为紧邻上一周期时）；窗口关闭时机是下一次 `GovernanceCycleIncentivizerUpgradeable.sol::finalizeCurrentCycle` 把 `currentCycleId` 推进到 `K + 2` 的那一刻。
 - **错过即 forfeit**：一旦 `currentCycleId` 推进到 `K + 2` 及以后，周期 K 的 reward 份额按本节已记载的回卷机制并入后续周期 treasury ledger（该回卷仅覆盖该次 finalize 时点仍在注册 treasury token 列表上的 token；注销边界的完整语义见下方「treasury token 注销后的 reward 残留」条），不再归属原投票者，且无任何补领入口；周期 K 的 reward 不再被任何 view 或 claim 入口读取/领取（二者恒读 `currentCycleId - 1`，即 K+1 及以后，不再触及 K）。
-- **permissionless 关窗**：`finalizeCurrentCycle` 无访问控制（见 [docs/spec/access-control.md](../access-control.md) §4），任何人都可在 `block.timestamp >= currentCycle.endTime` 后调用以推进周期，从而关闭当前领取窗口；窗口至少持续一个 `CYCLE_DURATION`（下一周期的 `endTime` 在本次 finalize 时设为 `block.timestamp + CYCLE_DURATION`，且 finalize 要求到点才能推进），无强制上限（无人调用 finalize 则窗口一直开着），但因 permissionless，第三方可在周期 `endTime` 一到就立即调用 finalize 把窗口压到该下限。
+- **permissionless 关窗**：`finalizeCurrentCycle` 无访问控制（见 [docs/spec/access-control.md](../access-control.md#4-governance-reward-path-边界) §4），任何人都可在 `block.timestamp >= currentCycle.endTime` 后调用以推进周期，从而关闭当前领取窗口；窗口至少持续一个 `CYCLE_DURATION`（下一周期的 `endTime` 在本次 finalize 时设为 `block.timestamp + CYCLE_DURATION`，且 finalize 要求到点才能推进），无强制上限（无人调用 finalize 则窗口一直开着），但因 permissionless，第三方可在周期 `endTime` 一到就立即调用 finalize 把窗口压到该下限。
 - **历史 userVotes 残留（良性）**：错过窗口后，周期 K 的 `userVotes[user]` 不再被任何结算或 claim 路径读取或清零（`finalizeCurrentCycle` 不触碰 userVotes，`claimReward` 只清紧邻 prevCycle 的对应用户）。`GovernanceCycleIncentivizerUpgradeable.sol::getUserVotesCount` 作为只读历史 view 仍可读该周期的票数快照，但**仅作历史记录，不代表可领奖励**；这是良性的 storage 残留，无资金影响（正常路径下份额已按上一条 forfeit 并入国库；注销边界例外见下条）。
 - **treasury token 注销后的 reward 残留（价值承载，非良性）**：治理在周期 K+1 claim 窗口内经 `GovernanceCycleIncentivizerUpgradeable.sol::unregisterTreasuryToken` 注销某 treasury token 且此后不再重新注册时，该 token 上一周期（周期 K）未领完的 reward 余额会永久滞留。窗口内的领取不受影响：`GovernanceCycleIncentivizerUpgradeable.sol::claimReward` 遍历的是周期 K finalize 时写入的冻结 `rewardTokenList` 快照，注销不触碰该快照；受影响的只是窗口关闭时（K+1 的 finalize 把 `currentCycleId` 推进到 K+2 的那次 finalize）仍未领取的份额。该剩余份额永久滞留：finalize 的回卷循环只遍历当时 live 的 treasury token 列表，滞留的 `_cycles[K].rewardBalances[token]` 既不会被清零也不会被并入后续周期 treasury ledger，且 K+2 之后不再有任何 claim 或 view 入口读取它（二者恒读 `currentCycleId - 1`），成为无任何清扫或清零路径的死 storage 条目。与上一条良性的 userVotes 残留不同，这是价值承载的残留：滞留条目代表真实托管价值，但资产并未丢失——`Governor` 始终是该资产的 canonical 托管方，Incentivizer 仅为账本（分层边界见 §7）。注销的当期副作用：该 token 已入账但未支出的当期 `treasuryBalances` 被静默清零（`TreasuryTokenUnregistered` 事件不携带金额）；注销期间 `GovernanceCycleIncentivizerUpgradeable.sol::syncTreasuryBalance` 对该 token revert `NonTreasuryToken`，记账支出路径 `Governor.sendTreasuryAssets` → `GovernanceCycleIncentivizerUpgradeable.sol::recordTreasuryAssetSpend` 对该 token 的注册校验同样失败——直至重新注册，账本对该 token 少记 `Governor` 的真实托管余额。恢复入口是重新注册：`GovernanceCycleIncentivizerUpgradeable.sol::_registerTreasuryToken` 以 §7 记载的注册时点初始入账公式重新入账（公式与 `R` 的定义以 §7 为 canonical）。在 K+2 及以后重新注册：公式读取的上一周期 reward 储备为 0，全部托管余额（含上述滞留金额）被整体重新入账——但入账的是新周期的通用 treasury ledger，按当时 `rewardRatio` 参与后续划拨（实际划拨仍以 §8 记载的全部条件为前提，含该 token 须重新注册为 reward token），不会恢复周期 K 投票者的定向 reward 份额；在 K+1 窗口内重新注册：初始入账排除仍然有效的周期 K reward 储备，且 token 重新加入回卷循环，周期 K 的储备在该次 finalize 时正常回卷。
 
 ## 9. 权限边界
 
-Governance reward path 的权限边界（`MemecoinDaoGovernorUpgradeable.sol::sendTreasuryAssets` / `MemecoinDaoGovernorUpgradeable.sol::disburseReward`、`GovernanceCycleIncentivizerUpgradeable.sol::recordTreasuryIncome` / `GovernanceCycleIncentivizerUpgradeable.sol::recordTreasuryAssetSpend` / `GovernanceCycleIncentivizerUpgradeable.sol::syncTreasuryBalance` / `GovernanceCycleIncentivizerUpgradeable.sol::claimReward` / `GovernanceCycleIncentivizerUpgradeable.sol::finalizeCurrentCycle` 的调用方与 reward owner 语义）以 [docs/spec/access-control.md](../access-control.md) §4 为 canonical。
+Governance reward path 的权限边界（`MemecoinDaoGovernorUpgradeable.sol::sendTreasuryAssets` / `MemecoinDaoGovernorUpgradeable.sol::disburseReward`、`GovernanceCycleIncentivizerUpgradeable.sol::recordTreasuryIncome` / `GovernanceCycleIncentivizerUpgradeable.sol::recordTreasuryAssetSpend` / `GovernanceCycleIncentivizerUpgradeable.sol::syncTreasuryBalance` / `GovernanceCycleIncentivizerUpgradeable.sol::claimReward` / `GovernanceCycleIncentivizerUpgradeable.sol::finalizeCurrentCycle` 的调用方与 reward owner 语义）以 [docs/spec/access-control.md](../access-control.md#4-governance-reward-path-边界) §4 为 canonical。
 
 阅读建议：对开放入口要关注其调用前提，而不是只看是否 `onlyGovernance`；`claimReward()` 必须始终把终端用户 `msg.sender` 视为 reward owner。
 

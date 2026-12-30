@@ -1,8 +1,8 @@
 # YT Flash Swap 规格（POL ↔ YT 复用 PT/POL 池）
 
-本文档是 YT Flash Swap 的 canonical spec（产品真相层）。它在产品规则层面定义：新增独立 Router 复用既有 PT/POL Uniswap v4 池，在不建立第二个 AMM 的前提下把 POL 与 YT 互换。普通 PT/POL swap 的唯一 canonical 是 [uniswap-v4.md §3.1–§3.2](uniswap-v4.md)，本文不重述其费率/容量/价格限制规则。
+本文档是 YT Flash Swap 的 canonical spec（产品真相层）。它在产品规则层面定义：新增独立 Router 复用既有 PT/POL Uniswap v4 池，在不建立第二个 AMM 的前提下把 POL 与 YT 互换。普通 PT/POL swap 的唯一 canonical 是 [uniswap-v4.md §3.1–§3.2](uniswap-v4.md#31-普通动态-swap-的一次选费与四路径)，本文不重述其费率/容量/价格限制规则。
 
-标签语义与声明状态见 [docs/ARCHITECTURE.md §2.2](../ARCHITECTURE.md)。本文主体已由 `src/swap/MemeverseYTFlashSwapRouter.sol`、接口、Hook `activeAccountSessionPrincipal()` getter 与单元/集成/invariant 测试落地；PT/POL 池静态费率模式相关条目亦已随建池 mode 落盘与三入口静态门实现落地。
+标签语义与声明状态见 [docs/ARCHITECTURE.md §2.2](../../ARCHITECTURE.md#22-规范文本与代码引用校验)。本文主体已由 `src/swap/MemeverseYTFlashSwapRouter.sol`、接口、Hook `activeAccountSessionPrincipal()` getter 与单元/集成/invariant 测试落地；PT/POL 池静态费率模式相关条目亦已随建池 mode 落盘与三入口静态门实现落地。
 
 ## 1. 目标与边界
 
@@ -367,11 +367,11 @@ referrer == address(0): hookData = bytes("")
 referrer != address(0): hookData = abi.encodePacked(uint8(1), referrer)
 ```
 
-`referrer` 参数经 `MemeverseYTFlashSwapRouter.sol::_hookData` 编码为 v1 推荐信封（`0x01 || bytes20(referrer)`，21 字节；完整版本化 `hookData` 信封规则见 [referral/README.md §5.1](../referral/README.md)）。非零 referrer 的信封 `hookData` 必须只传给唯一的真实 PT/POL swap。不得使用 `abi.encode(referrer)`（首字节 `0x00` 会触发 `InvalidHookData()` 回滚），也不得在 split 或 merge 阶段创建第二份 referral 数据。
+`referrer` 参数经 `MemeverseYTFlashSwapRouter.sol::_hookData` 编码为 v1 推荐信封（`0x01 || bytes20(referrer)`，21 字节；完整版本化 `hookData` 信封规则见 [referral/README.md §5.1](../referral/README.md#51-hookdata-的推荐人地址)）。非零 referrer 的信封 `hookData` 必须只传给唯一的真实 PT/POL swap。不得使用 `abi.encode(referrer)`（首字节 `0x00` 会触发 `InvalidHookData()` 回滚），也不得在 split 或 merge 阶段创建第二份 referral 数据。
 
-**推荐（referral）**：PT/POL 池不参与推荐经济，不产生返佣/折扣、不计入活跃（PT/POL 不设活跃门槛 `A`，`A = 0` 的币种 Registry 返回 0）；`referrer`（经 `SwapFacet.sol::_decodeReferrer` 解码的版本化 `hookData` v1 信封）在调用者在该链的首次公开 swap 且尚未绑定时参与绑定，之后只作为那一笔的推荐人地址传给结算、不改绑定、不 revert——PT/POL 池 `A = 0`，带不带 referrer 都不产生返佣/折扣/活跃；首笔 PT/POL flash swap 照常写 `firstTradeAt`、可绑定并开启返佣与折扣两个期限。实现见 `SwapFacet.sol::_resolveFirstSwap` / `SwapFacet.sol::_settleReferralFee`。规则唯一 canonical 见 [referral/README.md §5、§8](../referral/README.md)。
+**推荐（referral）**：PT/POL 池不参与推荐经济，不产生返佣/折扣、不计入活跃（PT/POL 不设活跃门槛 `A`，`A = 0` 的币种 Registry 返回 0）；`referrer`（经 `SwapFacet.sol::_decodeReferrer` 解码的版本化 `hookData` v1 信封）在调用者在该链的首次公开 swap 且尚未绑定时参与绑定，之后只作为那一笔的推荐人地址传给结算、不改绑定、不 revert——PT/POL 池 `A = 0`，带不带 referrer 都不产生返佣/折扣/活跃；首笔 PT/POL flash swap 照常写 `firstTradeAt`、可绑定并开启返佣与折扣两个期限。实现见 `SwapFacet.sol::_resolveFirstSwap` / `SwapFacet.sol::_settleReferralFee`。规则唯一 canonical 见 [referral/README.md §5、§8](../referral/README.md#5-swap-的推荐人地址首笔与-hookdata)。
 
-Router 不复制 fee 数学，不在 Splitter 前后收取额外交易费，也不进行第二次「修正 swap」。这避免双重收费、双重动态状态更新和两个价格腿之间的额外价格风险。普通 swap 的 fee 完整规则以 [uniswap-v4.md §3.1–§3.2](uniswap-v4.md) 与 [swap-integration.md §2](swap-integration.md) 为准。
+Router 不复制 fee 数学，不在 Splitter 前后收取额外交易费，也不进行第二次「修正 swap」。这避免双重收费、双重动态状态更新和两个价格腿之间的额外价格风险。普通 swap 的 fee 完整规则以 [uniswap-v4.md §3.1–§3.2](uniswap-v4.md#31-普通动态-swap-的一次选费与四路径) 与 [swap-integration.md §2](swap-integration.md#2-当前收费语义与目标普通动态规则) 为准。
 
 ## 11. 错误、事件与回调要求
 
@@ -414,7 +414,7 @@ YTFlashSwapYTForPOL(
 )
 ```
 
-事件只在所有 delta、余额和临时 allowance 均已结清后发出。`payer` 恒为 `msg.sender`。事件语义详见 [events.md §2.4](../events.md)。
+事件只在所有 delta、余额和临时 allowance 均已结清后发出。`payer` 恒为 `msg.sender`。事件语义详见 [events.md §2.4](../events.md#24-swap-与-lp)。
 
 ## 12. 文件边界
 
@@ -445,7 +445,7 @@ YTFlashSwapYTForPOL(
 1. 两条用户路径在正常 PT/POL 池状态下都完成一次且仅一次普通 swap。
 2. Router 链上测试：无 session 或 active principal 不等于 `msg.sender` 时，必须在任何资金动作前回滚。
 3. Solidity contract-level Lens/Router integration：正确 fixture 中 Lens trader 等于建立 session 的执行 account；错误 Lens trader 只进入 Lens quote，不进入 Router，Router 不读取或识别历史 Lens trader。
-4. Solidity contract-level 同一 snapshot、未改变状态下，Lens quote 与实际 settlement 逐 wei 一致（含跨刻度位图字边界与恰好填满交易者内部价格限制，见 [uniswap-v4.md §3.2](uniswap-v4.md)）；Router 不接收 quote，也不以该相等性作为链上条件。真实 EIP-1898 `blockHash` RPC transport 属于后续 SDK 范围，不是本 Solidity plan 的测试承诺。
+4. Solidity contract-level 同一 snapshot、未改变状态下，Lens quote 与实际 settlement 逐 wei 一致（含跨刻度位图字边界与恰好填满交易者内部价格限制，见 [uniswap-v4.md §3.2](uniswap-v4.md#32-原始价格限制全范围容量与报价)）；Router 不接收 quote，也不以该相等性作为链上条件。真实 EIP-1898 `blockHash` RPC transport 属于后续 SDK 范围，不是本 Solidity plan 的测试承诺。
 5. 报价后状态改善时，买入只拉取更少的实际 POL；卖出状态改善时多付 POL。状态恶化时，买入在 `maxPOLIn`、capacity 或 price limit 处成功或完整回滚；卖出若 `polOut < minPOLOut`，必须在 take、pull、merge 前回滚。
 6. 买入的 `R_actual` 等于 \(y\) 与 `R_actual` 大于 \(y\) 都 fail closed；卖出的 `Q_actual` 为零与 `Q_actual` 大于等于 \(y\) 都回滚。
 7. 所有 v4/int128 边界、零 exact amount、零或 Router recipient、过期 deadline 都被覆盖。
@@ -456,4 +456,4 @@ YTFlashSwapYTForPOL(
 12. capacity、`sqrtPriceLimitX96`、partial fill、恶意 callback、token/Splitter 重入和任一中途失败都保持原子性。
 13. gas benchmark 确认成功路径只有一次 PT/POL swap、一次 split 或 merge，且不含 Router 内的报价循环。
 
-测试中的 mock token 只用于证明拒绝或原子回滚；生产路径只接受 canonical 被动精确转账资产。结算不变量见 [invariants.md INV-24](../invariants.md)，访问控制边界见 [access-control.md §3](../access-control.md)，事件面见 [events.md §2.4](../events.md)，审阅边界见 [SECURITY_AND_APPROVALS.md §4.6](../../SECURITY_AND_APPROVALS.md)。
+测试中的 mock token 只用于证明拒绝或原子回滚；生产路径只接受 canonical 被动精确转账资产。结算不变量见 [invariants.md INV-24](../invariants.md#inv-24-yt-flash-swap-结算不变量)，访问控制边界见 [access-control.md §3](../access-control.md#3-边界矩阵源码锚点)，事件面见 [events.md §2.4](../events.md#24-swap-与-lp)，审阅边界见 [SECURITY_AND_APPROVALS.md §4.6](../../SECURITY_AND_APPROVALS.md#46-yt-flash-swap-审阅边界-目标规范)。

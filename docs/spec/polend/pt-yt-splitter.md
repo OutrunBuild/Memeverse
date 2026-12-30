@@ -148,7 +148,7 @@ settlementUAsset >= previewPTToUAsset(PT.totalSupply())
 - 初始与 `Locked` 后新增的 `PT` 都来自真实 `split(POL)`。
 - `preRedeemPTFee` burn 的是 `Launcher` 实际持有的真实 `PT`，因此 `preRedeemedPT.uAssetBacking` 对应的 backing 需求已从后续 `PT.totalSupply()` 中移除。
 
-（solvency 公式与 `preRedeemedPT.uAssetBacking` 结清语义见 §2 与 [docs/spec/invariants.md](../invariants.md) INV-15/INV-18）
+（solvency 公式与 `preRedeemedPT.uAssetBacking` 结清语义见 §2 与 [docs/spec/invariants.md](../invariants.md#inv-15-预兑付-pt-fee-必须由真实-pt-supply-结清) INV-15/INV-18）
 
 验证证据：
 
@@ -248,7 +248,7 @@ memecoinAmount = settlementMemecoin * ytAmount / outstandingYT
 
 ## 4. POL 名义价值（nominal value）——展示层推导口径
 
-POL 与主池 LP 1:1：`mintPOLToken` 按实际加池量 1:1 mint POL（§1），`redeemMemecoinLiquidity(..., unwrap=true)` 按燃烧的 POL 1:1 移除主池 LP 并解包为底层资产（入口 `MemeverseLauncherUpgradeable.sol::redeemMemecoinLiquidity`；结算侧使用见 [settlement-and-fees.md §6](settlement-and-fees.md)）。
+POL 与主池 LP 1:1：`mintPOLToken` 按实际加池量 1:1 mint POL（§1），`redeemMemecoinLiquidity(..., unwrap=true)` 按燃烧的 POL 1:1 移除主池 LP 并解包为底层资产（入口 `MemeverseLauncherUpgradeable.sol::redeemMemecoinLiquidity`；结算侧使用见 [settlement-and-fees.md §6](settlement-and-fees.md#6-polendupgradeable-全局结算)）。
 
 **定义**：1 POL 的名义价值 = 燃烧 1 POL（unwrap 路径）可赎回的 memecoin + uAsset 底层组合按当前市价计的合计价值。名义价值不是链上存储值，是链下推导的展示值；价格取展示时点主池市价。
 

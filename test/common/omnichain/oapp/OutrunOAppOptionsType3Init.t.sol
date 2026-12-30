@@ -69,4 +69,18 @@ contract OutrunOAppOptionsType3InitTest is Test {
         assertEq(harness.combineOptions(101, 1, hex""), hex"0003aabb");
         assertEq(harness.combineOptions(101, 1, hex"0003ccdd"), hex"0003aabbccdd");
     }
+
+    /// @notice Test combine options rejects invalid extra options when enforced exists.
+    function testCombineOptionsRejectsInvalidExtraOptionsWhenEnforcedExists() external {
+        EnforcedOptionParam[] memory params = new EnforcedOptionParam[](1);
+        params[0] = EnforcedOptionParam({eid: 101, msgType: 1, options: hex"0003aabb"});
+        vm.prank(OWNER);
+        harness.setEnforcedOptions(params);
+
+        vm.expectRevert(abi.encodeWithSelector(IOAppOptionsType3.InvalidOptions.selector, hex"0002ccdd"));
+        harness.combineOptions(101, 1, hex"0002ccdd");
+
+        vm.expectRevert(abi.encodeWithSelector(IOAppOptionsType3.InvalidOptions.selector, hex"01"));
+        harness.combineOptions(101, 1, hex"01");
+    }
 }

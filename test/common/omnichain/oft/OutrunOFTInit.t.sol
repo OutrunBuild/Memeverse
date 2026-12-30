@@ -142,6 +142,51 @@ contract OutrunOFTInitTest is Test {
         assertEq(endpoint.lastComposeIndex(), 0);
     }
 
+    /// @notice Regression: a bridged compose payload mints exactly once and exposes no
+    ///         token-side second-mint entry.
+    /// @dev After the UBO/ComposeTxStatus mechanism was removed, the only way for a bridged `lzReceive`
+    ///      compose to settle is the off-chain `lzCompose` path (or `settlePendingCompose` via the dispatcher). This
+    ///      guards against the old attack path where a stuck compose could be re-resolved through the token's
+    ///      own `withdrawIfNotExecuted` / re-`notify` flow, double-spending the bridged amount. Assertions:
+    ///        - totalSupply increases by exactly `amount` (one mint).
+    ///        - the `address(0)` recipient is minted to the `0xdead` sentinel with the full amount.
+    ///        - no attacker balance appears.
+    ///        - the token exposes no `withdrawIfNotExecuted(bytes32,address)` selector (no second entry).
+    function testComposeReceiveMintsOnceAndExposesNoTokenSideReMint() external {
+        uint256 amount = 3 ether;
+        Origin memory origin = Origin({srcEid: DST_EID, sender: bytes32(uint256(uint160(address(0xBEEF)))), nonce: 1});
+
+        // Compose payload sent to address(0): _credit remaps the zero recipient to the 0xdead sentinel.
+        (bytes memory message, bool hasCompose) =
+            OFTMsgCodec.encode(bytes32(0), oft.toSharedDecimals(amount), abi.encode(BENEFICIARY));
+        assertTrue(hasCompose);
+
+        uint256 supplyBefore = oft.totalSupply();
+
+        // OFTReceived carries the pre-remap `sendTo` (address(0)); the 0xdead remap happens inside `_credit`.
+        vm.expectEmit(true, true, false, true);
+        emit IOFT.OFTReceived(bytes32("common-001"), DST_EID, address(0), amount);
+        vm.prank(address(endpoint));
+        oft.lzReceive(origin, bytes32("common-001"), message, address(0), "");
+
+        // Exactly one mint happened: totalSupply rose by the bridged amount, and the 0xdead sentinel holds it all.
+        assertEq(oft.totalSupply() - supplyBefore, amount, "single mint");
+        assertEq(oft.balanceOf(address(0xdead)), amount, "0xdead holds full amount");
+
+        // No attacker balance can appear from this compose path.
+        assertEq(oft.balanceOf(ATTACKER), 0, "no attacker mint");
+
+        // The token exposes no `withdrawIfNotExecuted(bytes32,address)` selector: a low-level call must not
+        // return data (no matching function) and must not transfer any balance.
+        (bool ok, bytes memory data) = address(oft)
+            .call(abi.encodeWithSignature("withdrawIfNotExecuted(bytes32,address)", bytes32("common-001"), ATTACKER));
+        assertFalse(ok, "no token-side re-mint entry exists");
+        assertEq(data.length, 0, "selector unimplemented");
+
+        assertEq(oft.balanceOf(ATTACKER), 0, "still no attacker mint after attempted re-mint");
+        assertEq(oft.balanceOf(address(0xdead)), amount, "0xdead balance unchanged");
+    }
+
     /// @notice Test send reverts when min amount exceeds received.
     function testSendRevertsWhenMinAmountExceedsReceived() external {
         endpoint.setQuoteNativeFee(0.2 ether);

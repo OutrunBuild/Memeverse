@@ -3,6 +3,7 @@ pragma solidity ^0.8.35;
 
 import {Test} from "forge-std/Test.sol";
 import {MockERC20} from "solmate/test/utils/mocks/MockERC20.sol";
+import {IERC20Errors} from "@openzeppelin/contracts/interfaces/draft-IERC6093.sol";
 import {ERC1967Proxy} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol";
 
 import {IHooks} from "@uniswap/v4-core/src/interfaces/IHooks.sol";
@@ -630,6 +631,29 @@ contract MemeverseUniswapHookLiquidityTest is Test, HookStorageHelper {
         assertEq(pendingFee1B, pendingFee1A, "pending fee1 unchanged on early return");
     }
 
+    /// @notice Verifies direct LP transfers cannot target the zero address.
+    /// @dev Users must exit through hook-managed burn paths so total supply stays synchronized with fee accounting.
+    function testUniswapLPTransfer_RevertsToZeroAddress() external {
+        _addLiquidity();
+
+        (address lpToken,,) = hook.poolInfo(poolId);
+        vm.expectRevert(abi.encodeWithSelector(IERC20Errors.ERC20InvalidReceiver.selector, address(0)));
+        UniswapLP(lpToken).transfer(address(0), 1);
+    }
+
+    /// @notice Verifies delegated LP transfers cannot target the zero address.
+    /// @dev Prevents `transferFrom` from acting like an unsynchronized user burn.
+    function testUniswapLPTransferFrom_RevertsToZeroAddress() external {
+        _addLiquidity();
+
+        (address lpToken,,) = hook.poolInfo(poolId);
+        UniswapLP(lpToken).approve(address(0xBEEF), 1);
+
+        vm.prank(address(0xBEEF));
+        vm.expectRevert(abi.encodeWithSelector(IERC20Errors.ERC20InvalidReceiver.selector, address(0)));
+        UniswapLP(lpToken).transferFrom(address(this), address(0), 1);
+    }
+
     /// @notice Verifies LP fee growth uses the live-share supply and Q128 precision.
     /// @dev With no permanently locked LP, all minted liquidity participates in fee growth.
     function testLpFeeGrowth_UsesEffectiveSupplyAndQ128Accumulator() external {
@@ -784,6 +808,44 @@ contract MemeverseUniswapHookLiquidityTest is Test, HookStorageHelper {
                 to: address(0)
             })
         );
+    }
+
+    /// @notice Verifies the first liquidity add does not mint permanently locked LP shares.
+    /// @dev Zero address remains fee-neutral because it receives no LP balance.
+    function testFirstLiquidityAdd_DoesNotMintLockedZeroAddressShares() external {
+        _addLiquidity();
+        hook.setProtocolFeeCurrency(key.currency0, true);
+        (address lpToken,,) = hook.poolInfo(poolId);
+
+        // Open a session so the direct beforeSwap entry passes the session gate (afterSwap is not driven here).
+        hook.beginAccountSession();
+        vm.prank(address(mockManager));
+        hook.beforeSwap(
+            address(this),
+            key,
+            SwapParams({
+                zeroForOne: true, amountSpecified: -100 ether, sqrtPriceLimitX96: _validExecutionPriceLimit(true)
+            }),
+            bytes("")
+        );
+
+        assertEq(UniswapLP(lpToken).balanceOf(address(0)), 0, "zero address LP balance");
+
+        (uint256 fee0Amount, uint256 fee1Amount) =
+            lens.claimableFees(IMemeverseUniswapHook(address(hook)), key, address(0));
+        assertEq(fee0Amount, 0, "zero address claimable fee0");
+        assertEq(fee1Amount, 0, "zero address claimable fee1");
+
+        hook.updateUserSnapshot(poolId, address(0));
+
+        (uint256 fee0Offset, uint256 fee1Offset, uint256 pendingFee0, uint256 pendingFee1) =
+            hook.userFeeState(poolId, address(0));
+        (, uint256 fee0PerShare, uint256 fee1PerShare) = hook.poolInfo(poolId);
+
+        assertEq(fee0Offset, fee0PerShare, "zero address fee0 offset");
+        assertEq(fee1Offset, fee1PerShare, "zero address fee1 offset");
+        assertEq(pendingFee0, 0, "zero address pending fee0");
+        assertEq(pendingFee1, 0, "zero address pending fee1");
     }
 
     /// @notice Verifies callers can redirect claimed fees to a different recipient without signatures.

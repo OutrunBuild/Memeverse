@@ -428,6 +428,36 @@ contract GenesisCreditTest is Test {
         assertEq(credit.creditSinkCount(), 1);
     }
 
+    function test_SetCreditSink_ToggleOffOnThenMintSucceeds() external {
+        vm.startPrank(DELEGATE);
+        credit.setCreditSink(SINK, false);
+        assertEq(credit.creditSinkCount(), 0);
+        credit.setCreditSink(SINK, true);
+        vm.stopPrank();
+
+        assertTrue(credit.isCreditSink(SINK));
+        assertEq(credit.creditSinkCount(), 1);
+
+        vm.prank(MINTER);
+        credit.mint(ALICE, 1 ether);
+        assertEq(credit.balanceOf(ALICE), 1 ether);
+    }
+
+    function test_BurnSucceedsWithEmptySinkSet() external {
+        vm.prank(MINTER);
+        credit.mint(ALICE, 10 ether);
+
+        vm.prank(DELEGATE);
+        credit.setCreditSink(SINK, false);
+        assertEq(credit.creditSinkCount(), 0);
+
+        vm.prank(ALICE);
+        credit.burn(4 ether);
+
+        assertEq(credit.balanceOf(ALICE), 6 ether);
+        assertEq(credit.totalSupply(), 6 ether);
+    }
+
     function test_RevertWhen_TransferPausedWithEmptySinkSetRevertsEnforcedPause() external {
         vm.prank(MINTER);
         credit.mint(ALICE, 10 ether);

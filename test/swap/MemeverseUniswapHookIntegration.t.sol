@@ -31,6 +31,40 @@ contract MemeverseUniswapHookIntegrationTest is RealisticSwapIntegrationBase {
 
     ReferralRegistryMock internal registry;
 
+    struct QuoteReadOnlySnapshot {
+        IDynamicFeeFacet.DynamicFeeState dynamicFeeState;
+        IDynamicFeeFacet.AddressBatchState addressBatchState;
+        uint160 sqrtPriceX96;
+        int24 tick;
+        uint24 protocolFee;
+        uint24 lpFee;
+        uint128 liquidity;
+        address liquidityToken;
+        uint256 fee0PerShare;
+        uint256 fee1PerShare;
+        uint256 cachedLpTotalSupply;
+        uint256 holderFee0Offset;
+        uint256 holderFee1Offset;
+        uint256 holderPendingFee0;
+        uint256 holderPendingFee1;
+        uint256 traderFee0Offset;
+        uint256 traderFee1Offset;
+        uint256 traderPendingFee0;
+        uint256 traderPendingFee1;
+        uint256 payerToken0;
+        uint256 payerToken1;
+        uint256 traderToken0;
+        uint256 traderToken1;
+        uint256 treasuryToken0;
+        uint256 treasuryToken1;
+        uint256 hookToken0;
+        uint256 hookToken1;
+        uint256 managerToken0;
+        uint256 managerToken1;
+        uint256 lensToken0;
+        uint256 lensToken1;
+    }
+
     struct ExpectedOrdinarySwap {
         OrdinarySwapMath.CurveResult finalCurve;
         OrdinarySwapMath.FinalSettlement finalSettlement;
@@ -239,6 +273,43 @@ contract MemeverseUniswapHookIntegrationTest is RealisticSwapIntegrationBase {
         hook.endAccountSession();
     }
 
+    /// @notice Lens STATICCALL and direct ordinary CALL agree without mutating the first-anchor state.
+    function testLensAndBridgeQuotesAreReadOnlyAtFirstAnchor() external {
+        hook.setProtocolFeeCurrency(key.currency0, true);
+        IDynamicFeeFacet.DynamicFeeState memory firstAnchor = hook.dynamicFeeStateOf(poolId);
+        assertEq(firstAnchor.volAnchorSqrtPriceX96, 0, "first anchor starts empty");
+
+        SwapParams memory params = SwapParams({
+            zeroForOne: true, amountSpecified: -1 ether, sqrtPriceLimitX96: _validExecutionPriceLimit(true)
+        });
+
+        _assertLensAndBridgeQuotesAreReadOnly(params, tx.origin, true);
+    }
+
+    /// @notice Lens STATICCALL and direct ordinary CALL stay equivalent on the volatility refresh boundary.
+    function testLensAndBridgeQuotesAreReadOnlyAtVolatilityRefreshBoundary() external {
+        _matureLaunchWindow();
+        hook.setProtocolFeeCurrency(key.currency0, true);
+
+        SwapParams memory seedParams = SwapParams({
+            zeroForOne: true, amountSpecified: -1 ether, sqrtPriceLimitX96: _validExecutionPriceLimit(true)
+        });
+        manager.setNextSwapSqrtPriceX96(poolId, SQRT_PRICE_1_1 - SQRT_PRICE_1_1 / 100);
+        hook.beginAccountSession();
+        integrator.swap(key, seedParams, address(this), bytes(""));
+        hook.endAccountSession();
+
+        IDynamicFeeFacet.DynamicFeeState memory seeded = hook.dynamicFeeStateOf(poolId);
+        assertGt(seeded.volLastMoveTs, 0, "price move starts refresh clock");
+        assertGt(seeded.volDeviationAccumulator, 0, "price move seeds deviation");
+        vm.warp(uint256(seeded.volLastMoveTs) + 10);
+        assertEq(block.timestamp - seeded.volLastMoveTs, 10, "exact volatility refresh boundary");
+
+        hook.setProtocolFeeCurrency(key.currency0, false);
+        hook.setProtocolFeeCurrency(key.currency1, true);
+        _assertLensAndBridgeQuotesAreReadOnly(seedParams, tx.origin, false);
+    }
+
     /// @notice Lens, direct bridge quote, and execution agree across all eight ordinary-swap paths.
     /// @dev `RealisticSwapManagerHarness` models a single curve step per swap, so each direction starts from
     ///      tick 0 and stays inside a single tick-bitmap word while still exercising sequential dynamic-fee state.
@@ -372,6 +443,172 @@ contract MemeverseUniswapHookIntegrationTest is RealisticSwapIntegrationBase {
         vm.expectRevert(OrdinarySwapMath.FinalTargetNotExecutable.selector);
         integrator.swap(key, params, address(this), bytes(""));
         hook.endAccountSession();
+    }
+
+    function _assertLensAndBridgeQuotesAreReadOnly(SwapParams memory params, address trader, bool protocolFeeOnInput)
+        internal
+    {
+        QuoteReadOnlySnapshot memory beforeQuote = _quoteReadOnlySnapshot(trader);
+
+        IMemeverseUniswapHook.SwapQuote memory lensQuote =
+            lens.quoteSwap(IMemeverseUniswapHook(address(hook)), key, params, trader);
+        _assertQuoteReadOnlySnapshotUnchanged(beforeQuote, _quoteReadOnlySnapshot(trader), "lens");
+
+        IDynamicFeeFacet.PreparedSwapFee memory bridgeQuote = IMemeverseUniswapHook(address(hook))
+            .quoteSwapFeeWithContext(
+                poolId, params, trader, beforeQuote.sqrtPriceX96, beforeQuote.liquidity, protocolFeeOnInput
+            );
+        _assertQuoteReadOnlySnapshotUnchanged(beforeQuote, _quoteReadOnlySnapshot(trader), "bridge");
+
+        assertEq(lensQuote.feeBps, bridgeQuote.feeBps, "lens/bridge fee bps");
+        assertEq(lensQuote.protocolFeeOnInput, protocolFeeOnInput, "lens/bridge fee leg");
+        assertEq(lensQuote.estimatedUserInputAmount, bridgeQuote.estimatedInputAmount, "lens/bridge user input");
+        assertEq(lensQuote.estimatedUserOutputAmount, bridgeQuote.estimatedOutputAmount, "lens/bridge user output");
+        _assertLensFeeBreakdownMatchesBridge(params, protocolFeeOnInput, lensQuote, bridgeQuote);
+    }
+
+    /// @dev Uses only the shared ordinary-swap settlement library; this test does not duplicate fee algebra.
+    function _assertLensFeeBreakdownMatchesBridge(
+        SwapParams memory params,
+        bool protocolFeeOnInput,
+        IMemeverseUniswapHook.SwapQuote memory lensQuote,
+        IDynamicFeeFacet.PreparedSwapFee memory bridgeQuote
+    ) internal pure {
+        assertLt(params.amountSpecified, 0, "read-only differential uses exact input");
+
+        OrdinarySwapMath.FeeSplit memory feeSplit = OrdinarySwapMath.deriveFeeSplit(bridgeQuote.feeBps);
+        OrdinarySwapMath.SettlementPlan memory settlementPlan =
+            OrdinarySwapMath.deriveSettlementPlan(params.amountSpecified, protocolFeeOnInput, feeSplit);
+        OrdinarySwapMath.CurveResult memory bridgeCurve = OrdinarySwapMath.CurveResult({
+            coreInput: settlementPlan.coreInputTarget,
+            coreGrossOutput: bridgeQuote.estimatedGrossOutputAmount,
+            postSqrtPriceX96: 0
+        });
+        OrdinarySwapMath.FinalSettlement memory expected = OrdinarySwapMath.deriveFinalSettlement(
+            params.amountSpecified, protocolFeeOnInput, feeSplit, settlementPlan, bridgeCurve
+        );
+
+        assertEq(expected.userInput, bridgeQuote.estimatedInputAmount, "shared settlement bridge input");
+        assertEq(expected.userNetOutput, bridgeQuote.estimatedOutputAmount, "shared settlement bridge output");
+        assertEq(lensQuote.estimatedLpFeeAmount, expected.lpFee, "lens/bridge lp fee");
+        assertEq(lensQuote.estimatedProtocolFeeAmount, expected.protocolFee, "lens/bridge protocol fee");
+    }
+
+    function _quoteReadOnlySnapshot(address trader) internal view returns (QuoteReadOnlySnapshot memory snapshot) {
+        snapshot.dynamicFeeState = hook.dynamicFeeStateOf(poolId);
+        snapshot.addressBatchState = hook.addressBatchStateOf(trader, poolId);
+        (snapshot.sqrtPriceX96, snapshot.tick, snapshot.protocolFee, snapshot.lpFee) = manager.getSlot0(poolId);
+        snapshot.liquidity = IPoolManager(address(manager)).getLiquidity(poolId);
+        (snapshot.liquidityToken, snapshot.fee0PerShare, snapshot.fee1PerShare) = hook.poolInfo(poolId);
+        snapshot.cachedLpTotalSupply = hook.cachedLpTotalSupply(poolId);
+        (snapshot.holderFee0Offset, snapshot.holderFee1Offset, snapshot.holderPendingFee0, snapshot.holderPendingFee1) =
+            hook.userFeeState(poolId, address(this));
+        (snapshot.traderFee0Offset, snapshot.traderFee1Offset, snapshot.traderPendingFee0, snapshot.traderPendingFee1) =
+            hook.userFeeState(poolId, trader);
+        snapshot.payerToken0 = token0.balanceOf(address(this));
+        snapshot.payerToken1 = token1.balanceOf(address(this));
+        snapshot.traderToken0 = token0.balanceOf(trader);
+        snapshot.traderToken1 = token1.balanceOf(trader);
+        snapshot.treasuryToken0 = token0.balanceOf(treasury);
+        snapshot.treasuryToken1 = token1.balanceOf(treasury);
+        snapshot.hookToken0 = token0.balanceOf(address(hook));
+        snapshot.hookToken1 = token1.balanceOf(address(hook));
+        snapshot.managerToken0 = token0.balanceOf(address(manager));
+        snapshot.managerToken1 = token1.balanceOf(address(manager));
+        snapshot.lensToken0 = token0.balanceOf(address(lens));
+        snapshot.lensToken1 = token1.balanceOf(address(lens));
+    }
+
+    function _assertQuoteReadOnlySnapshotUnchanged(
+        QuoteReadOnlySnapshot memory beforeQuote,
+        QuoteReadOnlySnapshot memory afterQuote,
+        string memory caller
+    ) internal pure {
+        _assertDynamicFeeStateUnchanged(beforeQuote.dynamicFeeState, afterQuote.dynamicFeeState, caller);
+        assertEq(
+            afterQuote.addressBatchState.batchAccumPpm,
+            beforeQuote.addressBatchState.batchAccumPpm,
+            string.concat(caller, " batch accum")
+        );
+        assertEq(
+            afterQuote.addressBatchState.batchStartTs,
+            beforeQuote.addressBatchState.batchStartTs,
+            string.concat(caller, " batch start")
+        );
+        assertEq(afterQuote.sqrtPriceX96, beforeQuote.sqrtPriceX96, string.concat(caller, " sqrt price"));
+        assertEq(afterQuote.tick, beforeQuote.tick, string.concat(caller, " tick"));
+        assertEq(afterQuote.protocolFee, beforeQuote.protocolFee, string.concat(caller, " manager protocol fee"));
+        assertEq(afterQuote.lpFee, beforeQuote.lpFee, string.concat(caller, " manager lp fee"));
+        assertEq(afterQuote.liquidity, beforeQuote.liquidity, string.concat(caller, " liquidity"));
+        assertEq(afterQuote.liquidityToken, beforeQuote.liquidityToken, string.concat(caller, " lp token"));
+        assertEq(afterQuote.fee0PerShare, beforeQuote.fee0PerShare, string.concat(caller, " fee0 growth"));
+        assertEq(afterQuote.fee1PerShare, beforeQuote.fee1PerShare, string.concat(caller, " fee1 growth"));
+        assertEq(
+            afterQuote.cachedLpTotalSupply, beforeQuote.cachedLpTotalSupply, string.concat(caller, " cached lp supply")
+        );
+        assertEq(
+            afterQuote.holderFee0Offset, beforeQuote.holderFee0Offset, string.concat(caller, " holder fee0 offset")
+        );
+        assertEq(
+            afterQuote.holderFee1Offset, beforeQuote.holderFee1Offset, string.concat(caller, " holder fee1 offset")
+        );
+        assertEq(afterQuote.holderPendingFee0, beforeQuote.holderPendingFee0, string.concat(caller, " holder pending0"));
+        assertEq(afterQuote.holderPendingFee1, beforeQuote.holderPendingFee1, string.concat(caller, " holder pending1"));
+        assertEq(
+            afterQuote.traderFee0Offset, beforeQuote.traderFee0Offset, string.concat(caller, " trader fee0 offset")
+        );
+        assertEq(
+            afterQuote.traderFee1Offset, beforeQuote.traderFee1Offset, string.concat(caller, " trader fee1 offset")
+        );
+        assertEq(afterQuote.traderPendingFee0, beforeQuote.traderPendingFee0, string.concat(caller, " trader pending0"));
+        assertEq(afterQuote.traderPendingFee1, beforeQuote.traderPendingFee1, string.concat(caller, " trader pending1"));
+        assertEq(afterQuote.payerToken0, beforeQuote.payerToken0, string.concat(caller, " payer token0"));
+        assertEq(afterQuote.payerToken1, beforeQuote.payerToken1, string.concat(caller, " payer token1"));
+        assertEq(afterQuote.traderToken0, beforeQuote.traderToken0, string.concat(caller, " trader token0"));
+        assertEq(afterQuote.traderToken1, beforeQuote.traderToken1, string.concat(caller, " trader token1"));
+        assertEq(afterQuote.treasuryToken0, beforeQuote.treasuryToken0, string.concat(caller, " treasury token0"));
+        assertEq(afterQuote.treasuryToken1, beforeQuote.treasuryToken1, string.concat(caller, " treasury token1"));
+        assertEq(afterQuote.hookToken0, beforeQuote.hookToken0, string.concat(caller, " hook token0"));
+        assertEq(afterQuote.hookToken1, beforeQuote.hookToken1, string.concat(caller, " hook token1"));
+        assertEq(afterQuote.managerToken0, beforeQuote.managerToken0, string.concat(caller, " manager token0"));
+        assertEq(afterQuote.managerToken1, beforeQuote.managerToken1, string.concat(caller, " manager token1"));
+        assertEq(afterQuote.lensToken0, beforeQuote.lensToken0, string.concat(caller, " lens token0"));
+        assertEq(afterQuote.lensToken1, beforeQuote.lensToken1, string.concat(caller, " lens token1"));
+    }
+
+    function _assertDynamicFeeStateUnchanged(
+        IDynamicFeeFacet.DynamicFeeState memory beforeQuote,
+        IDynamicFeeFacet.DynamicFeeState memory afterQuote,
+        string memory caller
+    ) internal pure {
+        assertEq(afterQuote.weightedVolume0, beforeQuote.weightedVolume0, string.concat(caller, " weighted volume"));
+        assertEq(
+            afterQuote.weightedPriceVolume0,
+            beforeQuote.weightedPriceVolume0,
+            string.concat(caller, " weighted price volume")
+        );
+        assertEq(afterQuote.ewVWAPX18, beforeQuote.ewVWAPX18, string.concat(caller, " ewvwap"));
+        assertEq(
+            afterQuote.volAnchorSqrtPriceX96,
+            beforeQuote.volAnchorSqrtPriceX96,
+            string.concat(caller, " volatility anchor")
+        );
+        assertEq(afterQuote.volLastMoveTs, beforeQuote.volLastMoveTs, string.concat(caller, " volatility timestamp"));
+        assertEq(
+            afterQuote.volDeviationAccumulator,
+            beforeQuote.volDeviationAccumulator,
+            string.concat(caller, " volatility deviation")
+        );
+        assertEq(
+            afterQuote.volCarryAccumulator, beforeQuote.volCarryAccumulator, string.concat(caller, " volatility carry")
+        );
+        assertEq(afterQuote.shortImpactPpm, beforeQuote.shortImpactPpm, string.concat(caller, " short impact"));
+        assertEq(afterQuote.shortLastTs, beforeQuote.shortLastTs, string.concat(caller, " short timestamp"));
+        assertEq(
+            afterQuote.volLastRefreshTs,
+            beforeQuote.volLastRefreshTs,
+            string.concat(caller, " volatility refresh timestamp")
+        );
     }
 
     function _assertLensBridgeAndExecutionAgree(bool zeroForOne, int256 amountSpecified, bool protocolFeeOnInput)

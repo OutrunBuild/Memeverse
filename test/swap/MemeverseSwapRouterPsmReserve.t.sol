@@ -292,6 +292,68 @@ contract MemeverseSwapRouterPsmReserveTest is Test, HookStorageHelper {
     }
 
     // -----------------------------------------------------------------
+    // 5-8. PSM failure modes
+    // -----------------------------------------------------------------
+
+    /// @notice Verifies an exhausted stock cap reverts the whole transaction and leaves the caller's
+    ///         memecoin balance untouched (the input pull rolls back with the swap).
+    function test_RevertWhen_PsmStockCapExhausted() external {
+        _matureLaunchWindow();
+        uint256 uAssetOut = _observeUAssetOut(key, psm);
+        psm.setStockCap(1);
+        uint256 memecoinBefore = memecoin.balanceOf(address(this));
+
+        hook.beginAccountSession();
+        vm.expectRevert(abi.encodeWithSelector(MockPsmReserve.StockCapExceeded.selector, uAssetOut, 1));
+        router.swapExactInToReserve(
+            key, SWAP_AMOUNT, 0, address(psm), address(reserveToken), 0, alice, block.timestamp, ""
+        );
+        hook.endAccountSession();
+
+        assertEq(memecoin.balanceOf(address(this)), memecoinBefore, "user memecoin unchanged after atomic revert");
+    }
+
+    /// @notice Verifies an underfunded PSM reverts when the payout exceeds its reserve balance.
+    function test_RevertWhen_PsmReserveBalanceInsufficient() external {
+        _matureLaunchWindow();
+        uint256 uAssetOut = _observeUAssetOut(key, psm);
+        MockPsmReserve poorPsm = new MockPsmReserve(IERC20(address(uAsset)), IERC20(address(reserveToken)));
+
+        hook.beginAccountSession();
+        vm.expectRevert(abi.encodeWithSelector(MockPsmReserve.InsufficientReserve.selector, uAssetOut, 0));
+        router.swapExactInToReserve(
+            key, SWAP_AMOUNT, 0, address(poorPsm), address(reserveToken), 0, alice, block.timestamp, ""
+        );
+        hook.endAccountSession();
+    }
+
+    /// @notice Verifies a dust-sized uAsset output whose rate-rounded redeem quote floors to zero makes the
+    ///         PSM's zero-output guard propagate through the router.
+    function test_RevertWhen_RedeemQuoteFloorsToZeroOnDustUAssetOut() external {
+        _matureLaunchWindow();
+        // Small input keeps the swap output in the dust range; the 1:10000 rate rounds the quote to zero.
+        psm.setRedeemRate(1, 10_000);
+
+        hook.beginAccountSession();
+        vm.expectRevert(MockPsmReserve.ZeroInput.selector);
+        router.swapExactInToReserve(key, 100, 0, address(psm), address(reserveToken), 0, alice, block.timestamp, "");
+        hook.endAccountSession();
+    }
+
+    /// @notice Verifies a paused PSM makes the whole entry revert.
+    function test_RevertWhen_PsmIsPaused() external {
+        _matureLaunchWindow();
+        psm.setPaused(true);
+
+        hook.beginAccountSession();
+        vm.expectRevert(MockPsmReserve.PsmPaused.selector);
+        router.swapExactInToReserve(
+            key, SWAP_AMOUNT, 0, address(psm), address(reserveToken), 0, alice, block.timestamp, ""
+        );
+        hook.endAccountSession();
+    }
+
+    // -----------------------------------------------------------------
     // 9. Reentrancy lock
     // -----------------------------------------------------------------
 

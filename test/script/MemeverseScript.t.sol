@@ -2619,6 +2619,23 @@ contract MemeverseScriptTest is Test {
         script.requireDeploymentReady(address(0), address(0));
     }
 
+    // Regression: product predict batch must query POLend and never GenesisCreditDistributor
+    // (standalone airdrop owns distributor prediction and deployment).
+    function testPredictBatchExcludesGenesisCreditDistributor() external {
+        uint256 nonce = 7;
+        MockScriptOutrunDeployer deployer = new MockScriptOutrunDeployer();
+        script.setOutrunDeployerForTest(address(deployer));
+
+        bytes32 polendSalt = keccak256(abi.encodePacked("POLend", nonce));
+        bytes32 distributorSalt = keccak256(abi.encodePacked("GenesisCreditDistributor", nonce));
+
+        vm.expectCall(address(deployer), abi.encodeCall(IOutrunDeployer.getDeployed, (address(script), polendSalt)), 1);
+        vm.expectCall(
+            address(deployer), abi.encodeCall(IOutrunDeployer.getDeployed, (address(script), distributorSalt)), 0
+        );
+        script.runProductBatchForTest("predict", nonce, false);
+    }
+
     // Regression: product core batch must deploy POLend and never deploy GenesisCreditDistributor
     // (standalone airdrop / claim batch remains the sole distributor deployer).
     function testCoreBatchDeploysPolendWithoutGenesisCreditDistributor() external {

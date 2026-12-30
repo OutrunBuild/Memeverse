@@ -524,7 +524,9 @@
             "test/swap/MemeverseSwapRouterIntegration.t.sol",
             "test/swap/MemeverseSwapRouterPermit2Integration.t.sol",
             "test/swap/MemeverseSwapRouterRecipientAndPermit2.t.sol",
-            "test/swap/fork/MemeverseSwapForkPermit2.t.sol"
+            "test/swap/fork/MemeverseSwapForkPermit2.t.sol",
+            "test/swap/fork/PsmReserveBuyFork.t.sol",
+            "test/swap/fork/PsmReserveFork.t.sol"
 ],
           "evidence_tests": [
             "test/swap/MemeverseSwapRouter.t.sol",
@@ -1167,7 +1169,8 @@
             "test/swap/FacetGuardCompliance.t.sol",
             "test/swap/MemeverseUniswapHookAfterSwapReentrancy.t.sol",
             "test/swap/SwapFacetCallerGuards.t.sol",
-            "test/swap/fork/MemeverseSwapFork.t.sol"
+            "test/swap/fork/MemeverseSwapFork.t.sol",
+            "test/swap/fork/MemeverseSwapForkFuzz.t.sol"
 ],
           "evidence_tests": [
             "test/swap/MemeverseDiamondFacets.t.sol",

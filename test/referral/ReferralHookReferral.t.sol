@@ -4,6 +4,7 @@ pragma solidity ^0.8.35;
 import {MockERC20} from "solmate/test/utils/mocks/MockERC20.sol";
 import {ERC1967Proxy} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol";
 import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
+import {Initializable} from "@openzeppelin/contracts/proxy/utils/Initializable.sol";
 
 import {IPoolManager, SwapParams} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
 import {IHooks} from "@uniswap/v4-core/src/interfaces/IHooks.sol";
@@ -30,6 +31,10 @@ import {ReferralSwapTestBase} from "./ReferralSwapTestBase.sol";
 ///      `initialize` and pointed back at the hook through `setHook`, mirroring the deployment order.
 contract ReferralHookReferralTest is ReferralSwapTestBase {
     uint160 internal constant SQRT_PRICE_1_1 = 79228162514264337593543950336;
+
+    /// @dev Struct-field offsets of the referral fields appended to the hook storage tail.
+    uint256 internal constant OFF_REFERRAL_CACHE = 18;
+    uint256 internal constant OFF_REFERRAL_REGISTRY = 20;
 
     /// @dev Callback-capable token: one pool leg, and the payout currency of the `payRebate` guard tests.
     ReentrantMockERC20 internal callbackToken;
@@ -402,6 +407,174 @@ contract ReferralHookReferralTest is ReferralSwapTestBase {
 
         vm.expectRevert(IMemeverseUniswapHook.ZeroAddress.selector);
         new ERC1967Proxy(address(hookImpl), initData);
+    }
+
+    /// @notice `initialize` runs once per proxy. A second call reverts, also with a different Registry and
+    ///         also after an implementation upgrade, and leaves every binding it would overwrite untouched.
+    function test_Initialize_CannotRunTwice() public {
+        // Referral state a second `initialize` must not disturb.
+        _swapAs(address(this), _oneEtherIn(), abi.encodePacked(uint8(1), REFERRER));
+        seedRebateCustodyForTest(address(hook), _payoutCurrency(), 3 ether);
+        ReferralRegistryMock otherRegistry = new ReferralRegistryMock();
+
+        // Every binding is read up front: the reverts below are expected, so nothing may be read in between.
+        address owner_ = hook.owner();
+        address treasury_ = hook.treasury();
+        address lpTokenImplementation_ = hook.lpTokenImplementation();
+        address swapFacet_ = hook.swapFacet();
+        address dynamicFeeFacet_ = hook.dynamicFeeFacet();
+        address settlementFacet_ = hook.settlementFacet();
+        address launcher_ = hook.launcher();
+
+        vm.expectRevert(Initializable.InvalidInitialization.selector);
+        hook.initialize(
+            owner_,
+            treasury_,
+            lpTokenImplementation_,
+            swapFacet_,
+            dynamicFeeFacet_,
+            settlementFacet_,
+            launcher_,
+            address(registry)
+        );
+
+        vm.expectRevert(Initializable.InvalidInitialization.selector);
+        hook.initialize(
+            owner_,
+            treasury_,
+            lpTokenImplementation_,
+            swapFacet_,
+            dynamicFeeFacet_,
+            settlementFacet_,
+            launcher_,
+            address(otherRegistry)
+        );
+
+        // An implementation upgrade does not reopen the initializer.
+        MemeverseUniswapHookUpgradeable nextImplementation = new MemeverseUniswapHookUpgradeable(manager);
+        hook.upgradeToAndCall(address(nextImplementation), "");
+        vm.expectRevert(Initializable.InvalidInitialization.selector);
+        hook.initialize(
+            owner_,
+            treasury_,
+            lpTokenImplementation_,
+            swapFacet_,
+            dynamicFeeFacet_,
+            settlementFacet_,
+            launcher_,
+            address(otherRegistry)
+        );
+
+        assertEq(hook.referralRegistry(), address(registry), "registry pointer untouched");
+        assertEq(hook.owner(), owner_, "owner untouched");
+        assertEq(hook.treasury(), treasury_, "treasury untouched");
+        assertEq(hook.lpTokenImplementation(), lpTokenImplementation_, "LP token implementation untouched");
+        assertEq(hook.swapFacet(), swapFacet_, "swap facet untouched");
+        assertEq(hook.dynamicFeeFacet(), dynamicFeeFacet_, "dynamic fee facet untouched");
+        assertEq(hook.settlementFacet(), settlementFacet_, "settlement facet untouched");
+        assertEq(hook.launcher(), launcher_, "launcher untouched");
+        assertEq(hook.rebateCustodyOf(_payoutCurrency()), 3 ether, "custody untouched");
+        (address referrer, uint64 firstTradeAt, bool resolved) = hook.referralCacheOf(address(this));
+        assertEq(referrer, REFERRER, "cache referrer untouched");
+        assertEq(uint256(firstTradeAt), block.timestamp, "cache trade clock untouched");
+        assertTrue(resolved, "cache resolution untouched");
+    }
+
+    /// @notice The implementation contract can never be initialized, not even once and whatever Registry it
+    ///         is given: its constructor disables the initializer, so a direct `initialize` reverts before the
+    ///         first write and every binding stays zero.
+    function test_Initialize_OnTheImplementationRevertsAndWritesNothing() public {
+        MemeverseUniswapHookUpgradeable hookImpl = new MemeverseUniswapHookUpgradeable(manager);
+        ReferralRegistryMock otherRegistry = new ReferralRegistryMock();
+
+        // Real bindings of the fixture, so only the initializer lock can refuse the call.
+        address owner_ = hook.owner();
+        address treasury_ = hook.treasury();
+        address lpTokenImplementation_ = hook.lpTokenImplementation();
+        address swapFacet_ = hook.swapFacet();
+        address dynamicFeeFacet_ = hook.dynamicFeeFacet();
+        address settlementFacet_ = hook.settlementFacet();
+        address launcher_ = hook.launcher();
+
+        vm.expectRevert(Initializable.InvalidInitialization.selector);
+        hookImpl.initialize(
+            owner_,
+            treasury_,
+            lpTokenImplementation_,
+            swapFacet_,
+            dynamicFeeFacet_,
+            settlementFacet_,
+            launcher_,
+            address(registry)
+        );
+
+        vm.expectRevert(Initializable.InvalidInitialization.selector);
+        hookImpl.initialize(
+            owner_,
+            treasury_,
+            lpTokenImplementation_,
+            swapFacet_,
+            dynamicFeeFacet_,
+            settlementFacet_,
+            launcher_,
+            address(otherRegistry)
+        );
+
+        assertEq(hookImpl.referralRegistry(), address(0), "no registry pointer on the implementation");
+        assertEq(hookImpl.owner(), address(0), "no owner on the implementation");
+        assertEq(hookImpl.treasury(), address(0), "no treasury on the implementation");
+        assertEq(hookImpl.launcher(), address(0), "no launcher on the implementation");
+        assertEq(hookImpl.lpTokenImplementation(), address(0), "no LP token implementation on the implementation");
+        assertEq(hookImpl.swapFacet(), address(0), "no swap facet on the implementation");
+        assertEq(hookImpl.dynamicFeeFacet(), address(0), "no dynamic fee facet on the implementation");
+        assertEq(hookImpl.settlementFacet(), address(0), "no settlement facet on the implementation");
+    }
+
+    // -----------------------------------------------------------------
+    // Storage layout and upgrade
+    // -----------------------------------------------------------------
+
+    /// @notice The three referral fields sit at the tail of the hook namespace (offsets 18-20) and the two
+    ///         former rebate fields are gone.
+    function test_ReferralFieldsOccupyTheTailOfTheHookNamespace() public {
+        bytes32 base = HOOK_SLOT;
+
+        // Offsets 14 and 15 held the former rebate fields; they are the facet pointers again.
+        assertEq(vm.load(address(hook), bytes32(uint256(base) + 14)), bytes32(uint256(uint160(hook.swapFacet()))));
+        assertEq(vm.load(address(hook), bytes32(uint256(base) + 15)), bytes32(uint256(uint160(hook.dynamicFeeFacet()))));
+        assertEq(vm.load(address(hook), bytes32(uint256(base) + 16)), bytes32(uint256(uint160(hook.settlementFacet()))));
+
+        // Mapping roots of the appended mappings are untouched by initialize.
+        assertEq(uint256(vm.load(address(hook), bytes32(uint256(base) + OFF_REFERRAL_CACHE))), 0);
+        assertEq(uint256(vm.load(address(hook), bytes32(uint256(base) + OFF_REBATE_CUSTODY))), 0);
+
+        // Registry pointer, written once at initialize.
+        assertEq(
+            vm.load(address(hook), bytes32(uint256(base) + OFF_REFERRAL_REGISTRY)),
+            bytes32(uint256(uint160(address(registry)))),
+            "registry pointer at offset 20"
+        );
+        assertEq(hook.referralRegistry(), address(registry));
+
+        // rebateCustody slot: the getter reads the slot this test writes.
+        seedRebateCustodyForTest(address(hook), _payoutCurrency(), 7 ether);
+        assertEq(hook.rebateCustodyOf(_payoutCurrency()), 7 ether, "custody getter reads offset 19");
+        assertEq(
+            vm.load(
+                address(hook),
+                keccak256(abi.encode(Currency.unwrap(_payoutCurrency()), bytes32(uint256(base) + OFF_REBATE_CUSTODY)))
+            ),
+            bytes32(uint256(7 ether))
+        );
+
+        // referralCache slot after a real first swap: referrer | firstTradeAt | resolved packed in one slot.
+        _swapAs(address(this), _oneEtherIn(), abi.encodePacked(uint8(1), REFERRER));
+        bytes32 cacheSlot = keccak256(abi.encode(address(this), bytes32(uint256(base) + OFF_REFERRAL_CACHE)));
+        assertEq(
+            vm.load(address(hook), cacheSlot),
+            bytes32(uint256(uint160(REFERRER)) | (uint256(uint64(block.timestamp)) << 160) | (uint256(1) << 224)),
+            "cache entry packed at offset 18"
+        );
     }
 
     /// @notice An implementation upgrade keeps the Registry pointer, the referral cache, and the rebate

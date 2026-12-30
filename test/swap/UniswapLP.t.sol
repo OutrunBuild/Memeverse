@@ -5,6 +5,7 @@ import {Test} from "forge-std/Test.sol";
 
 import {Clones} from "@openzeppelin/contracts/proxy/Clones.sol";
 import {ECDSA} from "@openzeppelin/contracts/utils/cryptography/ECDSA.sol";
+import {IERC20Errors} from "@openzeppelin/contracts/interfaces/draft-IERC6093.sol";
 import {PoolId} from "@uniswap/v4-core/src/types/PoolId.sol";
 
 import {Initializable} from "../../src/common/access/Initializable.sol";
@@ -91,6 +92,13 @@ contract UniswapLPTest is Test {
 
         token.burn(OWNER, 1 ether);
         assertEq(token.balanceOf(OWNER), 0);
+    }
+
+    /// @dev The common base reverts with the IERC6093 error surface instead of the old `ZeroAddressTransfer`
+    ///      custom error / Panic underflow (accepted change).
+    function testTransferToZeroAddressReverts() external {
+        vm.expectRevert(abi.encodeWithSelector(IERC20Errors.ERC20InvalidReceiver.selector, address(0)));
+        token.transfer(address(0), 1);
     }
 
     function testPermitUsesInitializedCloneDomain() external {
@@ -201,5 +209,17 @@ contract UniswapLPSnapshotTransferTest is Test {
 
         assertEq(hook.snapshotCallCount(TEST_POOL_ID, holder), 1, "snapshot calls");
         assertEq(token.balanceOf(holder), 10 ether, "balance unchanged");
+    }
+
+    /// @dev Transfers above the holder balance revert with the IERC6093 error surface; the `holder` snapshot
+    ///      fires first and succeeds via `CountingSnapshotHook`, then the base `_update` reverts with data.
+    function testTransferInsufficientBalanceReverts() external {
+        uint256 balance = token.balanceOf(holder);
+
+        vm.prank(holder);
+        vm.expectRevert(
+            abi.encodeWithSelector(IERC20Errors.ERC20InsufficientBalance.selector, holder, balance, balance + 1)
+        );
+        token.transfer(address(0xB0B), balance + 1);
     }
 }

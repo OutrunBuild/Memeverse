@@ -712,7 +712,6 @@ contract POLendResidualSolvencyInvariants is StdInvariant, Test {
     ///      donations) either backs a recorded liability (residual, reserve) or is swept out at
     ///      exactly the amount it contributed (finalize sweep, deficit repay). A break means
     ///      settlement recorded residual or consumed reserve without the assets behind it.
-    /// forge-config: default.invariant.depth = 128
     function invariant_OutstandingResidualClaimsPlusDustReserveNeverExceedHeldUAsset() external view {
         (uint256 required, uint256 held) = handler.residualSolvency();
         assertLe(required, held, "unclaimed residual + dust reserve exceed held uAsset");

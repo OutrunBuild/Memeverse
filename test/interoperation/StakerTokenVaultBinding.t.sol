@@ -438,6 +438,46 @@ contract StakerTokenVaultBindingTest is ComposerEndpointFixture {
         assertEq(memecoin.allowance(address(staker), address(evilVault)), 0, "real memecoin never approved");
     }
 
+    /// @notice Explicit negative control (d): the endpoint keys the composeQueue slot by msg.sender, so an
+    ///         attacker can never write a slot keyed by the REAL memecoin (only the real OFT itself can). Driving
+    ///         lzCompose with from = real memecoin and no delivered slot reverts at the composer's not-found guard
+    ///         before the staker is even reached — the staker is unreachable via the real token unless the real
+    ///         OFT actually delivered a compose.
+    function testAttackerCannotWriteRealMemecoinComposeSlot() external {
+        bytes memory forgedMsg = _forgeComposeMsg(attacker, 1 ether, address(vault));
+
+        // Direct negative control on the slot-keying property: the attacker calls the endpoint's permissionless
+        // sendCompose targeting the REAL memecoin's queue key — but sendCompose keys the slot by msg.sender, so the
+        // write lands under the attacker's own address and the real memecoin's slot stays empty. Only the real OFT
+        // (the memecoin contract itself) can write composeQueue[memecoin][...].
+        vm.prank(attacker);
+        endpoint.sendCompose(address(staker), bytes32("never-delivered-guid"), 0, forgedMsg);
+        assertEq(
+            endpoint.composeQueue(attacker, address(staker), bytes32("never-delivered-guid"), 0),
+            keccak256(forgedMsg),
+            "the write lands under the attacker's own key, not the real memecoin's"
+        );
+        assertEq(
+            endpoint.composeQueue(address(memecoin), address(staker), bytes32("never-delivered-guid"), 0),
+            bytes32(0),
+            "attacker cannot write the real memecoin's compose slot"
+        );
+
+        // Driving lzCompose with from = real memecoin and no delivered slot reverts at the composer's not-found
+        // guard before the staker is even reached — the staker is unreachable via the real token unless the real
+        // OFT actually delivered a compose.
+        vm.expectRevert(MockMessagingComposerEndpoint.ComposeNotFound.selector);
+        endpoint.lzCompose(address(memecoin), address(staker), bytes32("never-delivered-guid"), 0, forgedMsg, "");
+
+        // The staker never saw the message: nothing moved, nothing settled, no state written.
+        assertEq(memecoin.balanceOf(address(staker)), 0, "no real balance moved");
+        assertEq(
+            uint256(staker.composeStates(address(memecoin), bytes32("never-delivered-guid"))),
+            uint256(IComposeState.ComposeState.None),
+            "no queue slot, no staker state change"
+        );
+    }
+
     /// @notice Regression: after a successful deposit the staker zeroes the exact approval, so a vault that pulled
     ///         LESS than the approved amount (1 wei) while returning non-zero shares cannot later drain the
     ///         residual allowance over the staker's custody balance (which includes other users' stranded funds).

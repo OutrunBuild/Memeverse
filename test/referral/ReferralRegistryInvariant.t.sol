@@ -963,6 +963,141 @@ contract ReferralRegistryInvariantTest is StdInvariant, ReferralRegistryFixture 
         assertEq(registry.referrerTier(handler.referrerAt(2)), 1, "no history, no activity: tier 1");
     }
 
+    /// @notice The tier invariant fails on a Registry that answers any tier but the larger count: too low
+    ///         where the history earned 2 and 3, and too high where nothing was earned. The Registry is
+    ///         not wrong, so its answer for one referrer at a time is mocked.
+    function test_TierInvariant_FailsOnATierOffTheLargerCount() public {
+        this.invariant_TierTakesTheLargerOfCurrentAndPreviousEpoch();
+
+        // The failure text names the answered tier and the expected one.
+        vm.mockCall(
+            registryProxy,
+            abi.encodeCall(IMemeverseReferralRegistry.referrerTier, (handler.referrerAt(0))),
+            abi.encode(uint8(1))
+        );
+        vm.expectRevert("tier off the larger count: 1 != 2");
+        this.invariant_TierTakesTheLargerOfCurrentAndPreviousEpoch();
+        vm.clearMockedCalls();
+
+        vm.mockCall(
+            registryProxy,
+            abi.encodeCall(IMemeverseReferralRegistry.referrerTier, (handler.referrerAt(1))),
+            abi.encode(uint8(2))
+        );
+        vm.expectRevert("tier off the larger count: 2 != 3");
+        this.invariant_TierTakesTheLargerOfCurrentAndPreviousEpoch();
+        vm.clearMockedCalls();
+
+        vm.mockCall(
+            registryProxy,
+            abi.encodeCall(IMemeverseReferralRegistry.referrerTier, (handler.referrerAt(2))),
+            abi.encode(uint8(3))
+        );
+        vm.expectRevert("tier off the larger count: 3 != 1");
+        this.invariant_TierTakesTheLargerOfCurrentAndPreviousEpoch();
+    }
+
+    /// @notice A time jump that moves a trade clock fails two rules, the start rule and the rule for the
+    ///         other actions, and both records name the action, the referee and the two values. The
+    ///         Registry is not wrong, so its binding for one referee is mocked.
+    function test_ClockRules_FailWhenAWarpMovesATradeClock() public {
+        address referee = handler.refereeAt(0);
+        IMemeverseReferralRegistry.Binding memory moved = registry.bindingOf(referee);
+        moved.firstTradeAt = uint64(block.timestamp) - 1;
+        vm.mockCall(registryProxy, abi.encodeCall(IMemeverseReferralRegistry.bindingOf, (referee)), abi.encode(moved));
+
+        handler.warp(1);
+
+        assertTrue(handler.ghostClockStartBroken(), "the start rule tripped");
+        assertTrue(handler.ghostForeignClockMove(), "the rule for the other actions tripped");
+        assertFalse(handler.ghostFirstSwapWithoutClock(), "no first swap ran");
+        // Both records name the action, the referee and the clock before and after it.
+        {
+            (string memory acted, address subject, uint64 clockBefore, uint64 clockAfter) =
+                handler.clockStartViolation();
+            assertEq(acted, "warp", "start rule: the action");
+            assertEq(subject, referee, "start rule: the referee");
+            assertEq(clockBefore, 0, "start rule: the clock before");
+            assertEq(clockAfter, moved.firstTradeAt, "start rule: the clock after");
+        }
+        {
+            (string memory acted, address subject, uint64 clockBefore, uint64 clockAfter) =
+                handler.foreignClockMoveViolation();
+            assertEq(acted, "warp", "other-actions rule: the action");
+            assertEq(subject, referee, "other-actions rule: the referee");
+            assertEq(clockBefore, 0, "other-actions rule: the clock before");
+            assertEq(clockAfter, moved.firstTradeAt, "other-actions rule: the clock after");
+        }
+        vm.expectRevert();
+        this.invariant_ATradeClockStartsOnlyOnTheFirstSwapOfItsReferee();
+        vm.expectRevert();
+        this.invariant_NoActionButTheFirstSwapMovesATradeClock();
+    }
+
+    /// @notice A first swap that leaves the trade clock at zero fails the rule that every first swap
+    ///         starts it. The Registry is not wrong, so it is made to answer the binding as it was before
+    ///         the swap.
+    function test_ClockRules_FailWhenAFirstSwapLeavesTheClockAtZero() public {
+        address referee = handler.refereeAt(0);
+        vm.mockCall(
+            registryProxy,
+            abi.encodeCall(IMemeverseReferralRegistry.bindingOf, (referee)),
+            abi.encode(registry.bindingOf(referee))
+        );
+
+        handler.firstSwap(0, 1, 0, 0);
+
+        assertTrue(handler.ghostFirstSwapWithoutClock(), "the rule tripped");
+        assertFalse(handler.ghostClockStartBroken(), "no clock changed");
+        assertFalse(handler.ghostForeignClockMove(), "a first swap may move a clock");
+        (string memory acted, address subject, uint64 clockBefore, uint64 clockAfter) =
+            handler.firstSwapWithoutClockViolation();
+        assertEq(acted, "firstSwap", "the action");
+        assertEq(subject, referee, "the referee");
+        assertEq(clockBefore, 0, "the clock before");
+        assertEq(clockAfter, 0, "the clock after");
+        vm.expectRevert();
+        this.invariant_EveryFirstSwapStartsTheTradeClock();
+    }
+
+    /// @notice A first swap that starts the trade clock at another time than that swap fails the start
+    ///         rule and the rule that every first swap starts it. The Registry is not wrong, so its
+    ///         binding for one referee is mocked.
+    function test_ClockRules_FailWhenAFirstSwapStampsAnotherTime() public {
+        address referee = handler.refereeAt(0);
+        IMemeverseReferralRegistry.Binding memory moved;
+        moved.referrer = handler.referrerAt(1);
+        moved.boundAt = uint64(block.timestamp) - 1;
+        moved.firstTradeAt = uint64(block.timestamp) - 1;
+        vm.mockCall(registryProxy, abi.encodeCall(IMemeverseReferralRegistry.bindingOf, (referee)), abi.encode(moved));
+
+        handler.firstSwap(0, 2, 0, 0);
+
+        assertTrue(handler.ghostClockStartBroken(), "the start rule tripped");
+        assertTrue(handler.ghostFirstSwapWithoutClock(), "the every-first-swap rule tripped");
+        assertFalse(handler.ghostForeignClockMove(), "the action was a first swap");
+        {
+            (string memory acted, address subject, uint64 clockBefore, uint64 clockAfter) =
+                handler.clockStartViolation();
+            assertEq(acted, "firstSwap", "start rule: the action");
+            assertEq(subject, referee, "start rule: the referee");
+            assertEq(clockBefore, 0, "start rule: the clock before");
+            assertEq(clockAfter, moved.firstTradeAt, "start rule: the clock after");
+        }
+        {
+            (string memory acted, address subject, uint64 clockBefore, uint64 clockAfter) =
+                handler.firstSwapWithoutClockViolation();
+            assertEq(acted, "firstSwap", "every-first-swap rule: the action");
+            assertEq(subject, referee, "every-first-swap rule: the referee");
+            assertEq(clockBefore, 0, "every-first-swap rule: the clock before");
+            assertEq(clockAfter, moved.firstTradeAt, "every-first-swap rule: the clock after");
+        }
+        vm.expectRevert();
+        this.invariant_ATradeClockStartsOnlyOnTheFirstSwapOfItsReferee();
+        vm.expectRevert();
+        this.invariant_EveryFirstSwapStartsTheTradeClock();
+    }
+
     // -----------------------------------------------------------------
     // Helpers
     // -----------------------------------------------------------------

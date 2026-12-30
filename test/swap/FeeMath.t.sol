@@ -58,6 +58,27 @@ contract FeeMathTest is Test {
         assertEq(FeeMath.protocolFeeBps(feeBps), expected, "protocol fee must match floor(feeBps*3500/10000)");
     }
 
+    /// @notice Boundary: feeBps=1 gives protocol 0 and LP 1.
+    function testFeeBpsOneProtocolGetsZero() external pure {
+        assertEq(FeeMath.protocolFeeBps(1), 0, "feeBps=1: protocol rounds to 0");
+        (uint256 lpFeeBpsOne,) = FeeMath.splitFeeBps(1);
+        assertEq(lpFeeBpsOne, 1, "feeBps=1: LP gets full fee");
+    }
+
+    /// @notice Boundary: feeBps=2 gives protocol 0 (floor(0.7)=0) and LP 2.
+    function testFeeBpsTwoProtocolGetsZero() external pure {
+        assertEq(FeeMath.protocolFeeBps(2), 0, "feeBps=2: protocol rounds to 0");
+        (uint256 lpFeeBpsTwo,) = FeeMath.splitFeeBps(2);
+        assertEq(lpFeeBpsTwo, 2, "feeBps=2: LP gets full fee");
+    }
+
+    /// @notice Boundary: feeBps=7 gives protocol 2 (floor(2.45)=2) and LP 5. Note: feeBps=3 is the first value where protocol is non-zero.
+    function testFeeBpsSevenProtocolGetsTwo() external pure {
+        assertEq(FeeMath.protocolFeeBps(7), 2, "feeBps=7: protocol gets floor(2.45)=2");
+        (uint256 lpFeeBpsSeven,) = FeeMath.splitFeeBps(7);
+        assertEq(lpFeeBpsSeven, 5, "feeBps=7: LP gets 5");
+    }
+
     // ── Pure dynamic-fee math boundary cases ──
     // These call FeeMath library functions directly and assert exact wide-integer results. They lock the
     // pure math primitives independently of the facet's storage wiring.

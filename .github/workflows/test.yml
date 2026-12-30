@@ -64,19 +64,26 @@ jobs:
           lib_refs="$(git submodule status | sha256sum | cut -d' ' -f1)"
           echo "lib_refs=$lib_refs" >> "$GITHUB_OUTPUT"
 
-      - name: Cache Forge build artifacts
-        # Persist cache/ and out/ together keyed by toolchain, config, submodules,
-        # and Solidity sources so exact hits skip compilation and new commits
-        # restore the most recent consistent (cache, out) pair for incremental rebuilds.
+      - name: Cache Forge build cache
+        # Persist cache/ keyed by toolchain, config, submodules, and Solidity
+        # sources with prefix restore so exact hits skip compilation and new
+        # commits restore the most recent consistent cache for incremental rebuilds.
         uses: actions/cache@v4
         with:
-          path: |
-            cache
-            out
-          key: forge-v2-${{ runner.os }}-${{ env.FORGE_VERSION }}-${{ hashFiles('foundry.toml') }}-${{ steps.lib-hash.outputs.lib_refs }}-${{ hashFiles('src/**/*.sol', 'script/**/*.sol', 'test/**/*.sol') }}
+          path: cache
+          key: forge-cache-v2-${{ runner.os }}-${{ env.FORGE_VERSION }}-${{ hashFiles('foundry.toml') }}-${{ steps.lib-hash.outputs.lib_refs }}-${{ hashFiles('src/**/*.sol', 'script/**/*.sol', 'test/**/*.sol') }}
           restore-keys: |
-            forge-v2-${{ runner.os }}-${{ env.FORGE_VERSION }}-${{ hashFiles('foundry.toml') }}-${{ steps.lib-hash.outputs.lib_refs }}-
-            forge-v2-${{ runner.os }}-${{ env.FORGE_VERSION }}-
+            forge-cache-v2-${{ runner.os }}-${{ env.FORGE_VERSION }}-${{ hashFiles('foundry.toml') }}-${{ steps.lib-hash.outputs.lib_refs }}-
+            forge-cache-v2-${{ runner.os }}-${{ env.FORGE_VERSION }}-
+
+      - name: Cache Forge build outputs
+        # Persist out/ with exact-match-only key (no restore-keys): a stale out/
+        # from an older source set could carry .json artifacts for deleted or
+        # renamed .sol files, so outputs are restored only on a full key hit.
+        uses: actions/cache@v4
+        with:
+          path: out
+          key: forge-out-v2-${{ runner.os }}-${{ env.FORGE_VERSION }}-${{ hashFiles('foundry.toml') }}-${{ steps.lib-hash.outputs.lib_refs }}-${{ hashFiles('src/**/*.sol', 'script/**/*.sol', 'test/**/*.sol') }}
 
       - name: Cache Solc binaries
         # solc (pinned in foundry.toml) is downloaded into ~/.svm on first
@@ -142,7 +149,8 @@ jobs:
         env:
           HARNESS_EVENT_NAME: ${{ github.event_name }}
           RUN_RECORD_PATH: ${{ runner.temp }}/memeverse-gate-ci.json
-          FOUNDRY_INVARIANT_RUNS: ${{ github.event_name == 'schedule' && '256' || '64' }}
+          FOUNDRY_INVARIANT_RUNS: ${{ github.event_name == 'schedule' && '256' || '128' }}
+          FOUNDRY_INVARIANT_DEPTH: ${{ github.event_name == 'schedule' && '500' || '128' }}
         # The ubuntu-24.04 runner now provides 15 GiB RAM + 8 GiB swap and
         # 4 vCPUs, so the gate runs uncapped on all 4 cores; the swap step
         # above remains as headroom for residual memory overshoot.
@@ -173,8 +181,8 @@ jobs:
         # Route Halmos's internal forge build through the repo serializer so the
         # build cache/lint baseline stay under the same serialized path as every
         # other compile-capable forge invocation. The isolated formal profile
-        # compiles only test/formal/ without via_ir and writes to out_formal/,
-        # leaving default CI out/cache artifacts untouched.
+        # compiles only test/formal/ with production via_ir/optimizer settings
+        # and writes to out_formal/, leaving default CI out/cache artifacts untouched.
         env:
           FOUNDRY_PROFILE: formal
         run: |

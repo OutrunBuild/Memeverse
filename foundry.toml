@@ -25,13 +25,13 @@ fs_permissions = [{ access = "read", path = "./src"}, { access = "read", path = 
 # lib/ dependency noise already filtered below and the notice carries no signal.
 ignored_error_codes = [6335, 2424, 2018, 8429, 2394, 3860, 5574, 4591]
 
-# Default invariant fuzzing budget: 64 runs x depth 64 eliminates the ~87%
-# no-op tail in bounded-budget suites like ReferralSwapInvariantTest while
-# keeping full state-machine depth coverage; nightly CI overrides
-# FOUNDRY_INVARIANT_RUNS=256.
+# Default invariant fuzzing budget is 128 runs x depth 128. ReferralSwapInvariantTest
+# pins depth = 64 inline to match its STEP_BUDGET = 64 (eliminating its ~87%
+# no-op tail without truncating other suites); nightly CI overrides
+# FOUNDRY_INVARIANT_RUNS=256 and FOUNDRY_INVARIANT_DEPTH=500.
 [profile.default.invariant]
-runs = 64
-depth = 64
+runs = 128
+depth = 128
 
 [rpc_endpoints]
 sepolia = "${ETHEREUM_SEPOLIA_RPC}"
@@ -94,16 +94,18 @@ build_info = false
 extra_output = []
 
 # Isolated formal-verification profile for Halmos: compiles only test/formal/
-# and its transitive pure-math library imports without via_ir/optimizer so Halmos
-# runs in seconds and never invalidates default CI out/cache artifacts.
+# and its transitive pure-math library imports with production via_ir/optimizer
+# settings (~6s total) so Halmos symbolically verifies the exact production
+# compiler pipeline while never invalidating default CI out/cache artifacts.
 [profile.formal]
 src = "test/formal"
 test = "test/formal"
 script = "test/formal"
 out = "out_formal"
 cache_path = "cache_formal"
-via_ir = false
-optimizer = false
+via_ir = true
+optimizer = true
+optimizer_runs = 200
 build_info = false
 ast = true
 extra_output = ["storageLayout", "metadata"]

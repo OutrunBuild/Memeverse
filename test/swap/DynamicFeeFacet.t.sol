@@ -232,6 +232,26 @@ contract DynamicFeeFacetTest is Test {
         assertEq(quoted.estimatedGrossOutputAmount, 0, "zero core output");
     }
 
+    /// @notice The quote return remains exactly 11 static words in the frozen field order.
+    function testQuoteRawReturndataRemainsElevenWordsInFrozenOrder() external {
+        IDynamicFeeFacet.PrepareSwapFeeParams memory params = _prepareParams(TRADER_A);
+        IDynamicFeeFacet.PreparedSwapFee memory quoted = minRouter.quote(params);
+        bytes memory raw = minRouter.rawQuote(params);
+
+        assertEq(raw.length, 352, "11 words");
+        assertEq(_word(raw, 0), quoted.feeBps, "word 1 feeBps");
+        assertEq(_word(raw, 1), quoted.pifPpm, "word 2 pifPpm");
+        assertEq(_word(raw, 2), quoted.adverseImpactPartBps, "word 3 adverse part");
+        assertEq(_word(raw, 3), quoted.volatilityPartBps, "word 4 volatility part");
+        assertEq(_word(raw, 4), quoted.shortImpactPartBps, "word 5 short part");
+        assertEq(_word(raw, 5), quoted.estimatedInputAmount, "word 6 final user input");
+        assertEq(_word(raw, 6), quoted.estimatedOutputAmount, "word 7 final user output");
+        assertEq(_word(raw, 7), quoted.estimatedGrossOutputAmount, "word 8 core gross output");
+        assertEq(_word(raw, 8), quoted.spotBeforeX18, "word 9 spot before");
+        assertEq(_word(raw, 9), quoted.spotAfterX18, "word 10 spot after");
+        assertEq(_word(raw, 10), quoted.isAdverse ? 1 : 0, "word 11 adverse flag");
+    }
+
     // -----------------------------------------------------------------
     // updateAfterSwap writes realized state
     // -----------------------------------------------------------------
@@ -709,5 +729,11 @@ contract DynamicFeeFacetTest is Test {
         string memory suffix
     ) internal pure {
         assertEq(quoted.feeBps, preparedFeeBps, string.concat("quote==prepare feeBps", suffix));
+    }
+
+    function _word(bytes memory data, uint256 index) internal pure returns (uint256 value) {
+        assembly ("memory-safe") {
+            value := mload(add(add(data, 0x20), mul(index, 0x20)))
+        }
     }
 }

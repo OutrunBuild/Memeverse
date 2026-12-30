@@ -4,10 +4,15 @@ pragma solidity ^0.8.35;
 import {Test} from "forge-std/Test.sol";
 import {Clones} from "@openzeppelin/contracts/proxy/Clones.sol";
 import {Checkpoints} from "@openzeppelin/contracts/utils/structs/Checkpoints.sol";
+import {ERC6372Utils} from "@openzeppelin/contracts/utils/ERC6372Utils.sol";
 
 import {OutrunVotesInit} from "../../../../../src/common/token/extensions/governance/OutrunVotesInit.sol";
 import {OutrunERC20VotesInit} from "../../../../../src/common/token/extensions/governance/OutrunERC20VotesInit.sol";
-import {VotesHarness, CappedVotesHarness} from "../../../../mocks/infrastructure/VotesHarness.sol";
+import {
+    VotesHarness,
+    CappedVotesHarness,
+    BlockNumberClockVotesHarness
+} from "../../../../mocks/infrastructure/VotesHarness.sol";
 
 contract OutrunERC20VotesInitTest is Test {
     using Clones for address;
@@ -37,6 +42,28 @@ contract OutrunERC20VotesInitTest is Test {
                     keccak256(bytes("1")),
                     block.chainid,
                     address(token)
+                )
+            )
+        );
+    }
+
+    /// @notice Test the cached domain separator stays consistent with the live EIP-712 metadata.
+    /// @dev Guards the invariant introduced by the hash cache: `_EIP712Name`/`_EIP712Version`
+    ///      must return stable values after init, otherwise the cached `_hashedName`/`_hashedVersion`
+    ///      desync from what `eip712Domain()` exposes. This check recomputes the separator from the
+    ///      live metadata, so a future dynamic override that diverges from the cache turns red.
+    function testDomainSeparatorMatchesLiveEip712Metadata() external view {
+        (, string memory name, string memory version, uint256 chainId, address verifyingContract,,) =
+            token.eip712Domain();
+        assertEq(
+            token.domainSeparator(),
+            keccak256(
+                abi.encode(
+                    keccak256("EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)"),
+                    keccak256(bytes(name)),
+                    keccak256(bytes(version)),
+                    chainId,
+                    verifyingContract
                 )
             )
         );
@@ -138,6 +165,19 @@ contract OutrunERC20VotesInitTest is Test {
     /// @notice Test CLOCK_MODE returns the exact timestamp mode string without reverting.
     function testClockModeReturnsTimestampMode() external view {
         assertEq(token.CLOCK_MODE(), "mode=timestamp");
+    }
+
+    /// @notice Test the base CLOCK_MODE guard rejects a block-number clock override.
+    /// @dev The guard lives in the vendored ERC6372Utils helper: a clock that no longer matches the
+    ///      timestamp expectation must revert before any mode string is returned. Foundry starts with
+    ///      block.number == block.timestamp == 1, where the comparison cannot distinguish the domains, so
+    ///      the block number is rolled away from the timestamp to make the mismatch observable.
+    function testClockModeRevertsOnBlockNumberClockOverride() external {
+        BlockNumberClockVotesHarness blockClock = new BlockNumberClockVotesHarness();
+
+        vm.roll(2);
+        vm.expectRevert(ERC6372Utils.ERC6372InconsistentClock.selector);
+        blockClock.CLOCK_MODE();
     }
 
     /// @notice Test mint respects safe supply cap override.

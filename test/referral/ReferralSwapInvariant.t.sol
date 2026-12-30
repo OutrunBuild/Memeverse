@@ -3608,6 +3608,7 @@ contract ReferralSwapInvariantTest is ReferralSwapInvariantFixture {
     /// @notice No token appears or disappears: what the last swap or claim moved among trader, LP,
     ///         treasury, rebate custody, pool and hook adds up to nothing per token, and the hook holds
     ///         nothing it does not attribute to the LPs or to the rebate custody.
+    /// forge-config: default.invariant.depth = 64
     function invariant_BalancesAreConservedAcrossEverySwapAndClaim() external {
         if (!_actedSince(0)) return;
         _assertHolds(handler.balanceConservationFailure());
@@ -3615,12 +3616,14 @@ contract ReferralSwapInvariantTest is ReferralSwapInvariantFixture {
 
     /// @notice The hook's specified-side and unspecified-side swap deltas equal its takes, each on its own
     ///         leg, with the shape of its path; and a swap settles unless the rules refuse it.
+    /// forge-config: default.invariant.depth = 64
     function invariant_HookDeltasEqualItsTakesOnEveryPath() external {
         if (!_actedSince(1)) return;
         _assertHolds(handler.hookDeltaFailure());
     }
 
     /// @notice The LP fee of a swap is the one the same request pays without a referral, to the wei.
+    /// forge-config: default.invariant.depth = 64
     function invariant_LpFeeIsTheSameWithAndWithoutTheDiscount() external {
         if (!_actedSince(2)) return;
         _assertHolds(handler.lpFeeFailure());
@@ -3629,6 +3632,7 @@ contract ReferralSwapInvariantTest is ReferralSwapInvariantFixture {
     /// @notice Treasury plus rebate custody plus discount equal the gross protocol fee of the request, each
     ///         part is the one the shadow ledger cuts out of it, the events say the same, and the discount
     ///         lands on the side the request leaves free.
+    /// forge-config: default.invariant.depth = 64
     function invariant_ProtocolFeeSplitsIntoTreasuryRebateAndDiscount() external {
         if (!_actedSince(3)) return;
         _assertHolds(handler.protocolFeeFailure());
@@ -3636,6 +3640,7 @@ contract ReferralSwapInvariantTest is ReferralSwapInvariantFixture {
 
     /// @notice The hook holds at least its rebate custody in every token, and the custody equals the sum of
     ///         all pending rebates.
+    /// forge-config: default.invariant.depth = 64
     function invariant_CustodyIsBackedByTokensAndEqualsThePendingLedger() external {
         if (!_actedSince(4)) return;
         _assertHolds(handler.custodySolventFailure());
@@ -3643,6 +3648,7 @@ contract ReferralSwapInvariantTest is ReferralSwapInvariantFixture {
 
     /// @notice Bindings, first trades, tiers, expiries, settings, activity, pending balances and events
     ///         equal the shadow ledger after every action.
+    /// forge-config: default.invariant.depth = 64
     function invariant_StateMatchesTheShadowLedger() external {
         if (!_actedSince(5)) return;
         _assertHolds(handler.stateMachineFailure());
@@ -3650,18 +3656,21 @@ contract ReferralSwapInvariantTest is ReferralSwapInvariantFixture {
 
     /// @notice Loud guard: every swap's price path stayed inside one tick-bitmap word, away from the edges
     ///         and off its price limit, and trader and twin were quoted the same fee.
+    /// forge-config: default.invariant.depth = 64
     function invariant_SwapPricePathsStayInsideOneTickBitmapWord() external {
         if (!_actedSince(6)) return;
         _assertHolds(handler.preconditionFailure());
     }
 
     /// @notice No action reverted: the fuzzer would drop such a call without a trace.
+    /// forge-config: default.invariant.depth = 64
     function invariant_EveryActionRanToItsEnd() external view {
         assertFalse(handler.actionReverted(), handler.actionFailure());
     }
 
     /// @notice Once a referee's binding is written, its referrer and `boundAt` never change, and no
     ///         referee the shadow ledger leaves unbound carries one.
+    /// forge-config: default.invariant.depth = 64
     function invariant_BindingIsWrittenOnceAndNeverChanges() external {
         if (!_actedSince(7)) return;
         _assertHolds(handler.bindingImmutabilityFailure());
@@ -3669,6 +3678,7 @@ contract ReferralSwapInvariantTest is ReferralSwapInvariantFixture {
 
     /// @notice A referee whose first trade carried no valid address stays unbound through any later swap
     ///         sequence; an address on those swaps attributes that swap alone.
+    /// forge-config: default.invariant.depth = 64
     function invariant_TradedUnboundRefereesStayUnbound() external {
         if (!_actedSince(8)) return;
         _assertHolds(handler.tradedUnboundFailure());
@@ -3676,6 +3686,7 @@ contract ReferralSwapInvariantTest is ReferralSwapInvariantFixture {
 
     /// @notice A referee is counted active at most once per epoch, always for the referrer of the swap that
     ///         crossed the threshold, and the Registry's counts add up to those credits.
+    /// forge-config: default.invariant.depth = 64
     function invariant_ActiveCreditHappensOncePerRefereeAndEpoch() external {
         if (!_actedSince(9)) return;
         _assertHolds(handler.activeCreditFailure());
@@ -3683,12 +3694,14 @@ contract ReferralSwapInvariantTest is ReferralSwapInvariantFixture {
 
     /// @notice A settled swap gives away at most 1500/3500 of the gross protocol fee `P` as rebate plus
     ///         discount, which leaves the treasury at least 2000/3500 of `P`.
+    /// forge-config: default.invariant.depth = 64
     function invariant_GiveAwayStaysWithinTheCapAndTheTreasuryFloor() external {
         if (!_actedSince(10)) return;
         _assertHolds(handler.giveAwayCapFailure());
     }
 
     /// @notice After every swap the hook cache of a traded referee mirrors the Registry binding.
+    /// forge-config: default.invariant.depth = 64
     function invariant_CacheReferrerEqualsTheRegistryBinding() external {
         if (!_actedSince(11)) return;
         _assertHolds(handler.cacheBindingFailure());

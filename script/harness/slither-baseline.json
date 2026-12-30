@@ -1,7 +1,7 @@
 {
   "version": 1,
   "tool": "slither",
-  "generated_at": "2026-12-26",
+  "generated_at": "2026-12-30",
   "target": "src",
   "findings": [
     {
@@ -12,6 +12,15 @@
       "location": "src/common/token/TokenHelper.sol#L27-L31",
       "summary": "TokenHelper._transferIn(address,address,uint256) uses arbitrary from in transferFrom: IERC20(token).safeTransferFrom(from,address(this),amount)",
       "key": "arbitrary-send-erc20|src/common/token/TokenHelper.sol|TokenHelper._transferIn(address,address,uint256) uses arbitrary from in transferFrom: IERC20(token).safeTransferFrom(from,address(this),amount)"
+    },
+    {
+      "id": "ca5442aac59d8192d341c87496bd32e97fabfb1d8d682f59da0facb0bc44d234",
+      "check": "arbitrary-send-erc20",
+      "impact": "High",
+      "confidence": "High",
+      "location": "src/polend/POLendUpgradeable.sol#L859-L921",
+      "summary": "POLendUpgradeable._enterCredit(uint256,uint256,address) uses arbitrary from in transferFrom: IERC20(credit).safeTransferFrom(user,address(this),creditAmount)",
+      "key": "arbitrary-send-erc20|src/polend/POLendUpgradeable.sol|POLendUpgradeable._enterCredit(uint256,uint256,address) uses arbitrary from in transferFrom: IERC20(credit).safeTransferFrom(user,address(this),creditAmount)"
     },
     {
       "id": "a36ccff94c5c0b73bd1d2254380b23ef088a3ee827b30c1d9f35e889ef899e56",
@@ -531,7 +540,7 @@
       "check": "missing-inheritance",
       "impact": "Informational",
       "confidence": "High",
-      "location": "src/verse/MemeverseLaunchImpl.sol#L36-L405",
+      "location": "src/verse/MemeverseLaunchImpl.sol#L36-L407",
       "summary": "MemeverseLaunchImpl should inherit from IMemeverseLaunchImpl",
       "key": "missing-inheritance|src/verse/MemeverseLaunchImpl.sol|MemeverseLaunchImpl should inherit from IMemeverseLaunchImpl"
     },
@@ -633,6 +642,15 @@
       "location": "src/verse/registration/MemeverseRegistrarAtLocal.sol#L34",
       "summary": "Redundant expression \"value\" inMemeverseRegistrarAtLocal",
       "key": "redundant-statements|src/verse/registration/MemeverseRegistrarAtLocal.sol|Redundant expression \"value\" inMemeverseRegistrarAtLocal"
+    },
+    {
+      "id": "b1377a1ae1884a1bf910deddf89be41712145b72eae3eed5cb83faf630e8b870",
+      "check": "reentrancy-balance",
+      "impact": "High",
+      "confidence": "Medium",
+      "location": "src/polend/POLendUpgradeable.sol#L418-L481",
+      "summary": "Reentrancy in POLendUpgradeable.executeGlobalSettlement(uint256):",
+      "key": "reentrancy-balance|src/polend/POLendUpgradeable.sol|Reentrancy in POLendUpgradeable.executeGlobalSettlement(uint256):"
     },
     {
       "id": "e335c1b04871471cb2d4a95919463f802ea6ea55ce6199899f85d963175e1525",
@@ -761,7 +779,7 @@
       "key": "reentrancy-events|src/polend/POLSplitterUpgradeable.sol|Reentrancy in POLSplitterUpgradeable.initializeVerse(uint256,address,address,address,string,string):"
     },
     {
-      "id": "3bc93cce254be6ca9efb2461a40b798c4d1050972c2e630a0bcbc31e6f5f7db9",
+      "id": "6e728c71bc25a0ba68cb40db1132cc79b0131c13e210ab4ce20b1c1f27075e4e",
       "check": "reentrancy-events",
       "impact": "Low",
       "confidence": "Medium",
@@ -770,20 +788,20 @@
       "key": "reentrancy-events|src/polend/POLSplitterUpgradeable.sol|Reentrancy in POLSplitterUpgradeable.settle(uint256):"
     },
     {
-      "id": "d1fb43c16e50d432988fee3e7d363a2a9f9702d9704b031bf378e4d67d0206e4",
+      "id": "e6c39e04ab18d451c597af59baf86b62ebbe8bb67fe795a9a8269f690ef91456",
       "check": "reentrancy-events",
       "impact": "Low",
       "confidence": "Medium",
-      "location": "src/polend/POLendUpgradeable.sol#L323-L360",
+      "location": "src/polend/POLendUpgradeable.sol#L360-L397",
       "summary": "Reentrancy in POLendUpgradeable.finalizeLeveragedGenesis(uint256):",
       "key": "reentrancy-events|src/polend/POLendUpgradeable.sol|Reentrancy in POLendUpgradeable.finalizeLeveragedGenesis(uint256):"
     },
     {
-      "id": "3d46dc91394f19e413bdc1aaf4770387a2317d76db702659d13932f2d94fbe4f",
+      "id": "38bb6b9397569ca51fbc6f669fbc23f06818fb0c69e21afc93b9ca6e1737f105",
       "check": "reentrancy-events",
       "impact": "Low",
       "confidence": "Medium",
-      "location": "src/polend/POLendUpgradeable.sol#L487-L501",
+      "location": "src/polend/POLendUpgradeable.sol#L524-L538",
       "summary": "Reentrancy in POLendUpgradeable.preRedeemPTFee(uint256,uint256,address):",
       "key": "reentrancy-events|src/polend/POLendUpgradeable.sol|Reentrancy in POLendUpgradeable.preRedeemPTFee(uint256,uint256,address):"
     },
@@ -842,7 +860,7 @@
       "key": "reentrancy-events|src/swap/SwapFacet.sol|Reentrancy in SwapFacet.beforeInitializeLogic(address,PoolKey,uint160):"
     },
     {
-      "id": "f6681222dd23b7fe147b141f6e898e39992e80df31a5ff2b7d4def434364e417",
+      "id": "c6e213e77185cbc18a96c3c81b1711d13982cd4430015c722cb2aad6756a895e",
       "check": "reentrancy-events",
       "impact": "Low",
       "confidence": "Medium",
@@ -878,7 +896,7 @@
       "key": "reentrancy-events|src/token/Memecoin.sol|Reentrancy in Memecoin.initialize(string,string,address,address):"
     },
     {
-      "id": "f1441dcc3181b2e28278decd5e291d1cef9f111ddf2cdf8de77d84ced2cc90fb",
+      "id": "fbaec2a937f6ac20fa83b38e75e5ac90084c5518417d2d6433c3d995d2851f94",
       "check": "reentrancy-events",
       "impact": "Low",
       "confidence": "Medium",
@@ -914,7 +932,7 @@
       "key": "reentrancy-events|src/verse/MemeverseLiquidityImpl.sol|Reentrancy in MemeverseLiquidityImpl._redeemCore(uint256,uint256,bool,uint256,uint256,uint256):"
     },
     {
-      "id": "43d9d1d379c54bc69bd2066a4caaf3df144acbae4d421b2f59ee2da560080965",
+      "id": "d39599a53566e752e0c64979a2ef1b21a4589dc943eaf1391ab3bcbf8e9035a3",
       "check": "reentrancy-events",
       "impact": "Low",
       "confidence": "Medium",
@@ -1067,7 +1085,43 @@
       "key": "reentrancy-no-eth|src/governance/GovernanceCycleIncentivizerUpgradeable.sol|Reentrancy in GovernanceCycleIncentivizerUpgradeable.claimReward():"
     },
     {
-      "id": "8d5363e7749dd137f555da12eab31d511bd5cd2b8b1661801eebb42bf8cfb953",
+      "id": "bafe327e834eb1d2b5f30eb01ca6a796a10492e622bb3368432e087b2e32f55c",
+      "check": "reentrancy-no-eth",
+      "impact": "Medium",
+      "confidence": "Medium",
+      "location": "src/polend/POLSplitterUpgradeable.sol#L213-L241",
+      "summary": "Reentrancy in POLSplitterUpgradeable.initializeVerse(uint256,address,address,address,string,string):",
+      "key": "reentrancy-no-eth|src/polend/POLSplitterUpgradeable.sol|Reentrancy in POLSplitterUpgradeable.initializeVerse(uint256,address,address,address,string,string):"
+    },
+    {
+      "id": "2b3ccd2e7f483ecbf8215f97a090ababe83514c256bdbf4554b5162515ee00f6",
+      "check": "reentrancy-no-eth",
+      "impact": "Medium",
+      "confidence": "Medium",
+      "location": "src/polend/POLSplitterUpgradeable.sol#L360-L370",
+      "summary": "Reentrancy in POLSplitterUpgradeable.preRedeemPTFee(uint256,uint256):",
+      "key": "reentrancy-no-eth|src/polend/POLSplitterUpgradeable.sol|Reentrancy in POLSplitterUpgradeable.preRedeemPTFee(uint256,uint256):"
+    },
+    {
+      "id": "b1cd34b9666127ecd974bb46a2653ad29064255d3199f63b90779855e48eacb3",
+      "check": "reentrancy-no-eth",
+      "impact": "Medium",
+      "confidence": "Medium",
+      "location": "src/polend/POLSplitterUpgradeable.sol#L372-L392",
+      "summary": "Reentrancy in POLSplitterUpgradeable.redeemPT(uint256,uint256,address):",
+      "key": "reentrancy-no-eth|src/polend/POLSplitterUpgradeable.sol|Reentrancy in POLSplitterUpgradeable.redeemPT(uint256,uint256,address):"
+    },
+    {
+      "id": "aa87d68c3b9b03f9879a944201a3ce573edee7ac060ddeca8e7290aa4d2c879d",
+      "check": "reentrancy-no-eth",
+      "impact": "Medium",
+      "confidence": "Medium",
+      "location": "src/polend/POLSplitterUpgradeable.sol#L394-L422",
+      "summary": "Reentrancy in POLSplitterUpgradeable.redeemYT(uint256,uint256,address):",
+      "key": "reentrancy-no-eth|src/polend/POLSplitterUpgradeable.sol|Reentrancy in POLSplitterUpgradeable.redeemYT(uint256,uint256,address):"
+    },
+    {
+      "id": "da2092d0bff042664719969434cecf018a0a8d22720d51995002b2c00a354d1e",
       "check": "reentrancy-no-eth",
       "impact": "Medium",
       "confidence": "Medium",
@@ -1076,20 +1130,29 @@
       "key": "reentrancy-no-eth|src/polend/POLSplitterUpgradeable.sol|Reentrancy in POLSplitterUpgradeable.settle(uint256):"
     },
     {
-      "id": "57fac0e6736c43e9e01fed662402b4121f27c8ec6b167f11191830793a853ba1",
+      "id": "f7cd05573a7cf64214b8e0255cd94e0ce6ed7a877dab70d527d1de58979a6bad",
       "check": "reentrancy-no-eth",
       "impact": "Medium",
       "confidence": "Medium",
-      "location": "src/polend/POLendUpgradeable.sol#L381-L444",
+      "location": "src/polend/POLendUpgradeable.sol#L574-L618",
+      "summary": "Reentrancy in POLendUpgradeable.claimRefund(uint256,address):",
+      "key": "reentrancy-no-eth|src/polend/POLendUpgradeable.sol|Reentrancy in POLendUpgradeable.claimRefund(uint256,address):"
+    },
+    {
+      "id": "b72735706f5de204156c86960bb5422abb223a480c81ee3998b824e25a6994fd",
+      "check": "reentrancy-no-eth",
+      "impact": "Medium",
+      "confidence": "Medium",
+      "location": "src/polend/POLendUpgradeable.sol#L418-L481",
       "summary": "Reentrancy in POLendUpgradeable.executeGlobalSettlement(uint256):",
       "key": "reentrancy-no-eth|src/polend/POLendUpgradeable.sol|Reentrancy in POLendUpgradeable.executeGlobalSettlement(uint256):"
     },
     {
-      "id": "eda3b225bfa979844f953848ecad3e9a897eed42c02ab1e50f6e739dcf193003",
+      "id": "75663b36f954ffe59a47e43287b321d57a9d1bcdc76bb26021ec4e06a56f1cb1",
       "check": "reentrancy-no-eth",
       "impact": "Medium",
       "confidence": "Medium",
-      "location": "src/polend/POLendUpgradeable.sol#L487-L501",
+      "location": "src/polend/POLendUpgradeable.sol#L524-L538",
       "summary": "Reentrancy in POLendUpgradeable.preRedeemPTFee(uint256,uint256,address):",
       "key": "reentrancy-no-eth|src/polend/POLendUpgradeable.sol|Reentrancy in POLendUpgradeable.preRedeemPTFee(uint256,uint256,address):"
     },
@@ -1139,7 +1202,7 @@
       "key": "reentrancy-no-eth|src/swap/SwapFacet.sol|Reentrancy in SwapFacet.beforeInitializeLogic(address,PoolKey,uint160):"
     },
     {
-      "id": "e5921be04f41026c33d20b2bfee3df3a7e6ebae96994ab495534c6514437947f",
+      "id": "11267f848170e09080aeb0b2a082974561fcab180e108051cfc2bd7cae9ac975",
       "check": "reentrancy-no-eth",
       "impact": "Medium",
       "confidence": "Medium",
@@ -1166,11 +1229,11 @@
       "key": "reentrancy-no-eth|src/token/Memecoin.sol|Reentrancy in Memecoin.initialize(string,string,address,address):"
     },
     {
-      "id": "d308993be758f6b3a36587eef731e6ad24ec866e51e282480f0e9f3698bad6d3",
+      "id": "9adb4b952bdc71746b9e2d0046db41fb976e807884f53d9639488c9b3cfeef83",
       "check": "reentrancy-no-eth",
       "impact": "Medium",
       "confidence": "Medium",
-      "location": "src/verse/MemeverseLaunchImpl.sol#L314-L338",
+      "location": "src/verse/MemeverseLaunchImpl.sol#L316-L340",
       "summary": "Reentrancy in MemeverseLaunchImpl._deployAndSetupMemeverse(uint256,IMemeverseLauncher.Memeverse,address,uint256,address,address):",
       "key": "reentrancy-no-eth|src/verse/MemeverseLaunchImpl.sol|Reentrancy in MemeverseLaunchImpl._deployAndSetupMemeverse(uint256,IMemeverseLauncher.Memeverse,address,uint256,address,address):"
     },
@@ -1184,7 +1247,7 @@
       "key": "reentrancy-no-eth|src/verse/MemeverseLaunchImpl.sol|Reentrancy in MemeverseLaunchImpl.registerMemeverse(string,string,uint256,uint128,uint128,uint32[],address,bool):"
     },
     {
-      "id": "11a181aaa6e0143d918b1f0a95333b3bfa3c6973de4f68b0ff572f2d5fd008b2",
+      "id": "c37515d0a6e46071f55ae057025a17f683d602ad75c54ede36929f990e8ad20c",
       "check": "reentrancy-no-eth",
       "impact": "Medium",
       "confidence": "Medium",
@@ -1202,7 +1265,7 @@
       "key": "reentrancy-no-eth|src/verse/MemeverseLiquidityImpl.sol|Reentrancy in MemeverseLiquidityImpl._bootstrapPTPools(uint256,address,address,address,address,address,IMemeverseLauncher.BootstrapPolPlan,uint256,uint256,uint256,uint256):"
     },
     {
-      "id": "7d34231e17cb2b032c4db8358eb9245e21e40d15be8875936973b81713437f9f",
+      "id": "82b397e92a2abb5dc227cacbbb713375c2bdb94ff47cd48ac31820ae09ca9568",
       "check": "reentrancy-no-eth",
       "impact": "Medium",
       "confidence": "Medium",
@@ -1287,7 +1350,7 @@
       "check": "shadowing-local",
       "impact": "Low",
       "confidence": "High",
-      "location": "src/verse/interfaces/IMemeverseLauncher.sol#L158",
+      "location": "src/verse/interfaces/IMemeverseLauncher.sol#L167",
       "summary": "IMemeverseLauncher.polend().polend shadows:",
       "key": "shadowing-local|src/verse/interfaces/IMemeverseLauncher.sol|IMemeverseLauncher.polend().polend shadows:"
     },
@@ -1400,20 +1463,20 @@
       "key": "timestamp|src/common/token/extensions/governance/OutrunVotesInit.sol|OutrunVotesInit.delegateBySig(address,uint256,uint256,uint8,bytes32,bytes32) uses timestamp for comparisons"
     },
     {
-      "id": "3dea9ffb1a53bfbd78a68adc7eb6bff2411b6d08dc429391c25adac854e6e5f1",
+      "id": "da03124ab0b6aa13b910d5097947021d18fa2d2c8e13d35521393b6a5c36fd45",
       "check": "timestamp",
       "impact": "Low",
       "confidence": "Medium",
-      "location": "src/credit/GenesisCreditDistributor.sol#L268-L317",
+      "location": "src/credit/GenesisCreditDistributor.sol#L268-L318",
       "summary": "GenesisCreditDistributor.claimMerkle(uint256,uint256,bytes32[],address,uint256,bytes) uses timestamp for comparisons",
       "key": "timestamp|src/credit/GenesisCreditDistributor.sol|GenesisCreditDistributor.claimMerkle(uint256,uint256,bytes32[],address,uint256,bytes) uses timestamp for comparisons"
     },
     {
-      "id": "370e61b140fdc3a038ddcc36b4836f151c45acb733fcdec0bc89178ab81f00de",
+      "id": "37abf4b7d673840ce9f57f42d4b91ed183be4bf312afc54bddc2936eddac19ef",
       "check": "timestamp",
       "impact": "Low",
       "confidence": "Medium",
-      "location": "src/credit/GenesisCreditDistributor.sol#L320-L362",
+      "location": "src/credit/GenesisCreditDistributor.sol#L321-L364",
       "summary": "GenesisCreditDistributor.claimVoucher(uint256,bytes32,uint256,address,uint256,bytes) uses timestamp for comparisons",
       "key": "timestamp|src/credit/GenesisCreditDistributor.sol|GenesisCreditDistributor.claimVoucher(uint256,bytes32,uint256,address,uint256,bytes) uses timestamp for comparisons"
     },
@@ -1571,11 +1634,11 @@
       "key": "timestamp|src/swap/MemeverseYTFlashSwapRouter.sol|MemeverseYTFlashSwapRouter._validateAndResolve(uint256,address,uint256,uint256) uses timestamp for comparisons"
     },
     {
-      "id": "df85ad6d7ce1e3ba665626ad5cd95a3bd9a54cffc5bc316fdab1300ec2633b21",
+      "id": "2eab2bf17f3cb58f1c0275b503f85dae38cd1a3fef09c17d5cb21417ef96232b",
       "check": "timestamp",
       "impact": "Low",
       "confidence": "Medium",
-      "location": "src/verse/MemeverseLaunchImpl.sol#L282-L312",
+      "location": "src/verse/MemeverseLaunchImpl.sol#L284-L314",
       "summary": "MemeverseLaunchImpl._handleGenesisStage(uint256,uint256,IMemeverseLauncher.Memeverse) uses timestamp for comparisons",
       "key": "timestamp|src/verse/MemeverseLaunchImpl.sol|MemeverseLaunchImpl._handleGenesisStage(uint256,uint256,IMemeverseLauncher.Memeverse) uses timestamp for comparisons"
     },
@@ -1994,20 +2057,20 @@
       "key": "unused-return|src/swap/SwapFacet.sol|SwapFacet.beforeSwapLogic(address,PoolKey,SwapParams,bytes) ignores return value by (preSqrtPriceX96,preTick,None,None) = poolManager.getSlot0(poolId)"
     },
     {
-      "id": "6ea8f2dd1b73ea7f318fddd8307e50a07c84ff442b0490645afa6348516d16b1",
+      "id": "6f0d1b07e4e380fbe94c486e3a95b39a243e0a5a0e3beefa144a937ef9136c8e",
       "check": "unused-return",
       "impact": "Medium",
       "confidence": "Medium",
-      "location": "src/verse/MemeverseLaunchImpl.sol#L314-L338",
+      "location": "src/verse/MemeverseLaunchImpl.sol#L316-L340",
       "summary": "MemeverseLaunchImpl._deployAndSetupMemeverse(uint256,IMemeverseLauncher.Memeverse,address,uint256,address,address) ignores return value by IPOLSplitter(_polSplitter).initializeVerse(verseId,pol,memecoin,uAsset,name,symbol)",
       "key": "unused-return|src/verse/MemeverseLaunchImpl.sol|MemeverseLaunchImpl._deployAndSetupMemeverse(uint256,IMemeverseLauncher.Memeverse,address,uint256,address,address) ignores return value by IPOLSplitter(_polSplitter).initializeVerse(verseId,pol,memecoin,uAsset,name,symbol)"
     },
     {
-      "id": "61376f1f50aa8bd6280bd40eb82b825cdb70ade3cf1ecf0ca9dc46beaf7d51a7",
+      "id": "b6c05183508df0a7fe3342bd3b3aba1b579a71fc6cb61bb243b29e1d3ddcbfd7",
       "check": "unused-return",
       "impact": "Medium",
       "confidence": "Medium",
-      "location": "src/verse/MemeverseLaunchImpl.sol#L378-L404",
+      "location": "src/verse/MemeverseLaunchImpl.sol#L380-L406",
       "summary": "MemeverseLaunchImpl._deployLiquidity(uint256,address,address,address,uint256,address,address) ignores return value by impl.functionDelegateCall(abi.encodeWithSelector(IMemeverseLiquidityImpl.deployBootstrapLiquidity.selector,verseId,uAsset,memecoin,pol,totalLeveragedDebt,_polend,_polSplitter))",
       "key": "unused-return|src/verse/MemeverseLaunchImpl.sol|MemeverseLaunchImpl._deployLiquidity(uint256,address,address,address,uint256,address,address) ignores return value by impl.functionDelegateCall(abi.encodeWithSelector(IMemeverseLiquidityImpl.deployBootstrapLiquidity.selector,verseId,uAsset,memecoin,pol,totalLeveragedDebt,_polend,_polSplitter))"
     },
@@ -2021,29 +2084,29 @@
       "key": "unused-return|src/verse/MemeverseLaunchImpl.sol|MemeverseLaunchImpl.changeStage(uint256) ignores return value by impl.functionDelegateCall(abi.encodeWithSelector(IMemeverseSettlementImpl.unlockFromLocked.selector,verseId,memeverseLauncherStorage.polSplitter,memeverseLauncherStorage.memeverseUniswapHook))"
     },
     {
-      "id": "92497987430a44dc41026f4fc70db392b68638e19c9d81ec444497d2c7b9aa7d",
+      "id": "265ca2482ac862280e89018afdbc81518e73d87478193ea15ea946caf2bd17f7",
       "check": "unused-return",
       "impact": "Medium",
       "confidence": "Medium",
-      "location": "src/verse/MemeverseLauncherUpgradeable.sol#L332-L345",
+      "location": "src/verse/MemeverseLauncherUpgradeable.sol#L347-L360",
       "summary": "MemeverseLauncherUpgradeable.genesis(uint256,uint256,address) ignores return value by impl.functionDelegateCall(abi.encodeWithSelector(IMemeverseLaunchImpl.genesis.selector,verseId,amountInUAsset,user))",
       "key": "unused-return|src/verse/MemeverseLauncherUpgradeable.sol|MemeverseLauncherUpgradeable.genesis(uint256,uint256,address) ignores return value by impl.functionDelegateCall(abi.encodeWithSelector(IMemeverseLaunchImpl.genesis.selector,verseId,amountInUAsset,user))"
     },
     {
-      "id": "6021cc38525450b12d0106671053cb4915d6b1538e6f9148b45e021275444c1a",
+      "id": "48ca6612d9af8297c4e5cde44c544bac61e9e977ca71e183d4737aaf3f9cb565",
       "check": "unused-return",
       "impact": "Medium",
       "confidence": "Medium",
-      "location": "src/verse/MemeverseLauncherUpgradeable.sol#L353-L366",
+      "location": "src/verse/MemeverseLauncherUpgradeable.sol#L368-L381",
       "summary": "MemeverseLauncherUpgradeable.preorder(uint256,uint256,address) ignores return value by impl.functionDelegateCall(abi.encodeWithSelector(IMemeverseLaunchImpl.preorder.selector,verseId,amountInUAsset,user))",
       "key": "unused-return|src/verse/MemeverseLauncherUpgradeable.sol|MemeverseLauncherUpgradeable.preorder(uint256,uint256,address) ignores return value by impl.functionDelegateCall(abi.encodeWithSelector(IMemeverseLaunchImpl.preorder.selector,verseId,amountInUAsset,user))"
     },
     {
-      "id": "24e2c83277ebd48617361bfe40c57c512d0f0d6de5eb9973d5dd0b77aeede4e2",
+      "id": "cebafdf0ba36925aa0866fca9076efaf23bf1635504dd30e0f743d8019585feb",
       "check": "unused-return",
       "impact": "Medium",
       "confidence": "Medium",
-      "location": "src/verse/MemeverseLauncherUpgradeable.sol#L713-L740",
+      "location": "src/verse/MemeverseLauncherUpgradeable.sol#L728-L755",
       "summary": "MemeverseLauncherUpgradeable.registerMemeverse(string,string,uint256,uint128,uint128,uint32[],address,bool) ignores return value by impl.functionDelegateCall(abi.encodeWithSelector(IMemeverseLaunchImpl.registerMemeverse.selector,name,symbol,uniqueId,endTime,unlockTime,omnichainIds,uAsset,flashGenesis))",
       "key": "unused-return|src/verse/MemeverseLauncherUpgradeable.sol|MemeverseLauncherUpgradeable.registerMemeverse(string,string,uint256,uint128,uint128,uint32[],address,bool) ignores return value by impl.functionDelegateCall(abi.encodeWithSelector(IMemeverseLaunchImpl.registerMemeverse.selector,name,symbol,uniqueId,endTime,unlockTime,omnichainIds,uAsset,flashGenesis))"
     },
@@ -2148,4 +2211,3 @@
     }
   ]
 }
-

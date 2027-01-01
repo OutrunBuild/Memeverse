@@ -5,7 +5,7 @@
 #
 #   chain: bsc_testnet | sepolia | base_sepolia | arbitrum_sepolia
 #   batch: predict core claim wire-credit launcher splitter governor impls infra center hook
-#          poolmanager swaprouter open bootstrap   (MemeverseScript / DeployMemeverseHookProxy)
+#          poolmanager swaprouter exithelper open bootstrap   (MemeverseScript / DeployMemeverseHookProxy)
 #          referral referralwire                  (DeployReferralRegistry)
 #          claim                                  (DeployGenesisCreditAirdrop, standalone airdrop)
 #
@@ -19,7 +19,7 @@ script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 repo_root="$(cd -- "$script_dir/.." && pwd)"
 
 if [ $# -lt 2 ]; then
-    echo "usage: $0 <bsc_testnet|sepolia|base_sepolia|arbitrum_sepolia> <predict|core|claim|wire-credit|launcher|splitter|governor|impls|infra|center|hook|poolmanager|swaprouter|open|bootstrap|referral|referralwire|lzsmoke> [extra forge args...]" >&2
+    echo "usage: $0 <bsc_testnet|sepolia|base_sepolia|arbitrum_sepolia> <predict|core|claim|wire-credit|launcher|splitter|governor|impls|infra|center|hook|poolmanager|swaprouter|exithelper|open|bootstrap|referral|referralwire|lzsmoke> [extra forge args...]" >&2
     exit 1
 fi
 chain="$1"; batch="$2"; shift 2
@@ -30,7 +30,7 @@ case "$batch" in
     referral|referralwire) optimizer_runs=10000 ;; # referral Registry (DeployReferralRegistry); same tier as the hook batch
     splitter) optimizer_runs=15000 ;;
     launcher) optimizer_runs=25000 ;;
-    predict|core|claim|wire-credit|impls|infra|center|poolmanager|swaprouter|open|bootstrap|lzsmoke) optimizer_runs=100000 ;;
+    predict|core|claim|wire-credit|impls|infra|center|poolmanager|swaprouter|exithelper|open|bootstrap|lzsmoke) optimizer_runs=100000 ;;
     *) echo "unknown batch: $batch" >&2; exit 1 ;;
 esac
 # The hook, lzsmoke, claim, referral and referralwire batches run their own scripts; every other

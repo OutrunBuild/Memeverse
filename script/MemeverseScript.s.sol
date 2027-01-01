@@ -24,6 +24,7 @@ import {MemeverseLauncherUpgradeable, IMemeverseLauncher} from "../src/verse/Mem
 import {MemeverseLaunchImpl} from "../src/verse/MemeverseLaunchImpl.sol";
 import {MemeverseSettlementImpl} from "../src/verse/MemeverseSettlementImpl.sol";
 import {MemeverseFeePreviewReader} from "../src/verse/MemeverseFeePreviewReader.sol";
+import {MemeverseExitHelper} from "../src/verse/MemeverseExitHelper.sol";
 import {MemeverseLiquidityImpl} from "../src/verse/MemeverseLiquidityImpl.sol";
 import {POLendUpgradeable} from "../src/polend/POLendUpgradeable.sol";
 import {POLSplitterUpgradeable} from "../src/polend/POLSplitterUpgradeable.sol";
@@ -79,6 +80,7 @@ contract MemeverseScript is GenesisCreditAirdropBase {
     string internal constant SALT_MEMEVERSE_UNISWAP_HOOK_LENS = "MemeverseUniswapHookLens";
     string internal constant SALT_MEMEVERSE_SWAP_ROUTER = "MemeverseSwapRouter";
     string internal constant SALT_MEMEVERSE_YT_FLASH_SWAP_ROUTER = "MemeverseYTFlashSwapRouter";
+    string internal constant SALT_MEMEVERSE_EXIT_HELPER = "MemeverseExitHelper";
     string internal constant SALT_UNISWAP_V4_POOL_MANAGER = "UniswapV4PoolManager";
 
     // LayerZero executor gas budgets for the two cross-chain compose routes (independent holders —
@@ -231,6 +233,7 @@ contract MemeverseScript is GenesisCreditAirdropBase {
             _getDeployedPOLend(nonce);
             _getDeployedPOLSplitter(nonce);
             _getDeployedSwapStack(nonce);
+            _getDeployedExitHelper(nonce);
         } else if (batch == keccak256(bytes("core"))) {
             // Every chain, not center-only: deploys POLend; uAsset -> credit bindings are
             // owner-configured separately via setCredit (wire-credit batch).
@@ -268,6 +271,9 @@ contract MemeverseScript is GenesisCreditAirdropBase {
             // HOOK_OWNER == OWNER so the broadcaster can drive the write-once launcher wiring.
             _deployMemeverseSwapRouterAndWireLauncher(nonce);
             _deployMemeverseYTFlashSwapRouter(nonce);
+        } else if (batch == keccak256(bytes("exithelper"))) {
+            // tier 100000; stateless periphery binding the Launcher pin as its immutable reference.
+            _deployMemeverseExitHelper(nonce);
         } else if (batch == keccak256(bytes("open"))) {
             _openSupportedUAssetsAfterReadiness(
                 MEMEVERSE_REGISTRATION_CENTER, MEMEVERSE_SWAP_ROUTER, MEMEVERSE_UNISWAP_HOOK
@@ -533,6 +539,10 @@ contract MemeverseScript is GenesisCreditAirdropBase {
         _getDeployedBySeed("SwapFacet", SWAP_FACET_SALT_SEED_MIRROR, nonce);
         _getDeployedBySeed("DynamicFeeFacet", DYNAMIC_FEE_FACET_SALT_SEED_MIRROR, nonce);
         _getDeployedBySeed("SettlementFacet", SETTLEMENT_FACET_SALT_SEED_MIRROR, nonce);
+    }
+
+    function _getDeployedExitHelper(uint256 nonce) internal view {
+        _getDeployed(SALT_MEMEVERSE_EXIT_HELPER, _memeverseLauncherDeployCaller(), nonce);
     }
 
     /// @dev Mirrors DeployMemeverseHookProxy._computeArtifact: salt = keccak256(seed || nonce).
@@ -1204,6 +1214,18 @@ contract MemeverseScript is GenesisCreditAirdropBase {
             abi.encodePacked(type(MemeverseYTFlashSwapRouter).creationCode, abi.encode(poolManager, hook, splitter))
         );
         console.log("MemeverseYTFlashSwapRouter deployed on %s", ytFlashSwapRouter);
+    }
+
+    /// @dev BATCH=exithelper: deploys the stateless one-call exit periphery via CREATE3, binding
+    ///      its immutable LAUNCHER reference to the current-generation Launcher proxy pin.
+    function _deployMemeverseExitHelper(uint256 nonce) internal {
+        address launcher = MEMEVERSE_LAUNCHER;
+        require(launcher != address(0), "ZERO_MEMEVERSE_LAUNCHER");
+        bytes32 salt = _saltFrom(SALT_MEMEVERSE_EXIT_HELPER, nonce);
+        address exitHelper =
+            _deployOnce(salt, abi.encodePacked(type(MemeverseExitHelper).creationCode, abi.encode(launcher)));
+        require(address(MemeverseExitHelper(exitHelper).LAUNCHER()) == launcher, "EXIT_HELPER_LAUNCHER_MISMATCH");
+        console.log("MemeverseExitHelper deployed on %s", exitHelper);
     }
 
     function _openSupportedUAssetsAfterReadiness(address registrationCenter, address swapRouter, address hook)

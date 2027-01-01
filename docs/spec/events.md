@@ -26,6 +26,7 @@
 | `MintPOLToken(...)` | `MemeverseLauncherUpgradeable` | Locked 后用户主动加池并 mint POL 成功 | 加池 POL 头寸变动；不代表 Genesis 初始 POL claim |
 | `RedeemMemecoinLiquidity(...)` | `MemeverseLauncherUpgradeable` | unlock 后主池退出成功 | 主池退出路径索引 |
 | `RedeemAuxiliaryLiquidity(verseId,user,polUAssetLpAmount,ptUAssetLpAmount,ptPolLpAmount)` | `MemeverseLauncherUpgradeable` | Unlocked 后辅助池 LP 退出成功 | 辅助池退出路径索引；携带三类 LP 精确金额 |
+| `ProtectionExit(uint256 indexed verseId,address indexed account,uint256 uAssetOut,uint256 memecoinOut)` | `MemeverseExitHelper` | 一键退出外围完成三辅助池撤池、PT/POL 兑付与端到端最小输出校验后 | 一键退出路径索引；`account` 为收到 uAsset/memecoin 的调用者，金额为本次调用转发给调用者的 uAsset/memecoin 增量 |
 | `BootstrapUnusedAssetsHandled(uint256 indexed verseId,address indexed uAsset,address indexed memecoin,uint256 unusedUAsset,uint256 creditedSettlementDustReserve,uint256 treasuryExcess,uint256 burnedMemecoin)` | `MemeverseLauncherUpgradeable` | Locked 流动性部署后处理未进入池的 bootstrap 资产 | 将 Launcher unused bootstrap 来源与 POLendUpgradeable 全局 reserve funding / memecoin burn 结果关联；|
 | `RedeemAndDistributeFees(...)` | `MemeverseLauncherUpgradeable` | 费用赎回分发成功 | 执行者奖励与收益分账。字段语义：`polFee` 是被永久 burn 的 POL 数量（POL fee 在 `src/verse/MemeverseSettlementImpl.sol::collectAndDistributeFees` 内 burn，不分发给任何接收方）；`govFee` / `memecoinFee` 经 yieldDispatcher 分发（同链 `distributeSameChain`）或跨链 `IOFT.send`；`executorReward` 发给 `rewardReceiver` |
 | `SetExternalInfo(...)` | `MemeverseLauncherUpgradeable` | 外部元数据更新 | 前端展示元数据刷新 |

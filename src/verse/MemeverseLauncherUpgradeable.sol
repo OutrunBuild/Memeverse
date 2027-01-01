@@ -991,7 +991,7 @@ contract MemeverseLauncherUpgradeable layout at erc7201("outrun.storage.Memevers
      * @notice Set external metadata for a memeverse.
      * @dev Callable by the verse governor or the registrar. Intentionally omits `whenNotPaused`:
      *      presentation metadata has no fund surface, so it stays writable during a pause.
-     * @param uri - IPFS URI of memecoin icon
+     * @param uri - URL of the token icon
      * @param description - Description
      * @param communities - Community(Website, X, Discord, Telegram and Others)
      */

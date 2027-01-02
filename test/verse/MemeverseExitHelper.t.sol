@@ -14,6 +14,21 @@ import {IMemeverseExitHelper} from "../../src/verse/interfaces/IMemeverseExitHel
 import {IMemeverseLauncher} from "../../src/verse/interfaces/IMemeverseLauncher.sol";
 import {MemeversePoolKeyLib} from "../../src/swap/libraries/MemeversePoolKeyLib.sol";
 
+/// @dev POL-like burn mock: third-party burns spend allowance, mirroring MemePol.burn.
+contract AllowanceBurnERC20 is MockERC20 {
+    constructor(string memory name_, string memory symbol_, uint8 decimals_) MockERC20(name_, symbol_, decimals_) {}
+
+    function burn(address from, uint256 value) public override {
+        require(value != 0, "zero");
+        if (msg.sender != from) {
+            uint256 allowed = allowance[from][msg.sender];
+            require(allowed >= value, "allowance");
+            if (allowed != type(uint256).max) allowance[from][msg.sender] = allowed - value;
+        }
+        _burn(from, value);
+    }
+}
+
 /// @dev Narrow stub matching the selectors `MemeverseExitHelper` calls on the hook.
 contract MockExitHook {
     using PoolIdLibrary for PoolKey;
@@ -88,9 +103,14 @@ contract MockExitSplitter {
         return pt;
     }
 
+    function previewPTToUAsset(uint256, uint256 ptAmount) external view returns (uint256 uAssetAmount) {
+        return (ptAmount * uAssetPerPt) / 1e18;
+    }
+
     function redeemPT(uint256, uint256 ptAmount, address to) external returns (uint256 uAssetAmount) {
         MockERC20(pt).burn(msg.sender, ptAmount);
         uAssetAmount = (ptAmount * uAssetPerPt) / 1e18;
+        require(uAssetAmount != 0, "InvalidClaim");
         uAsset.mint(to, uAssetAmount);
     }
 }
@@ -147,7 +167,7 @@ contract MemeverseExitHelperTest is Test {
 
     MockERC20 internal uAsset;
     MockERC20 internal memecoin;
-    MockERC20 internal pol;
+    AllowanceBurnERC20 internal pol;
     MockERC20 internal pt;
     MockERC20 internal polUAssetLp;
     MockERC20 internal ptUAssetLp;
@@ -162,7 +182,7 @@ contract MemeverseExitHelperTest is Test {
     function setUp() external {
         uAsset = new MockERC20("uAsset", "UASSET", 18);
         memecoin = new MockERC20("Memecoin", "MEME", 18);
-        pol = new MockERC20("POL", "POL", 18);
+        pol = new AllowanceBurnERC20("POL", "POL", 18);
         pt = new MockERC20("PT", "PT", 18);
         polUAssetLp = new MockERC20("POL/uAsset LP", "LP1", 18);
         ptUAssetLp = new MockERC20("PT/uAsset LP", "LP2", 18);
@@ -309,6 +329,24 @@ contract MemeverseExitHelperTest is Test {
         assertEq(memecoinOut, 0, "PT-only memecoin output");
         assertEq(router.removeCalls(), 0, "no pool removals");
         assertEq(launcher.redeemCalls(), 0, "no POL redemption");
+    }
+
+    function test_ExitProtection_ReturnsUnredeemablePtDust() external {
+        pt.mint(address(this), 1);
+        pt.approve(address(helper), 1);
+        splitter.setRate(0);
+
+        (uint256 uAssetOut, uint256 memecoinOut) = helper.exitProtection(
+            VERSE_ID,
+            IMemeverseExitHelper.ExitAmounts(0, 0, 0, 1, 0),
+            IMemeverseExitHelper.ExitLimits(0, 0, block.timestamp)
+        );
+
+        assertEq(uAssetOut, 0, "dust PT yields no uAsset");
+        assertEq(memecoinOut, 0, "dust PT yields no memecoin");
+        assertEq(pt.balanceOf(address(this)), 1, "dust PT returned to caller");
+        assertEq(pt.balanceOf(address(helper)), 0, "helper keeps no dust PT");
+        assertEq(launcher.redeemCalls(), 0, "no POL redemption for PT-only dust");
     }
 
     function test_ExitProtection_LeavesPreexistingDustInPlace() external {

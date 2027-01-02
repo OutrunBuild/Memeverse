@@ -86,16 +86,28 @@ contract MemeverseExitHelper is IMemeverseExitHelper, ReentrancyGuardTransient {
 
         // Redeem every PT and POL acquired in this call (pulled leg plus auxiliary-pool proceeds).
         uint256 ptToRedeem = IERC20(pt).balanceOf(address(this)) - ptBefore;
-        // The redeemed uAsset is measured by the balance delta below, not by the return value.
-        // forge-lint: disable-next-line(unused-return)
-        if (ptToRedeem > 0) IPOLSplitter(polSplitter).redeemPT(verseId, ptToRedeem, address(this));
+        if (ptToRedeem > 0) {
+            if (IPOLSplitter(polSplitter).previewPTToUAsset(verseId, ptToRedeem) > 0) {
+                // The redeemed uAsset is measured by the balance delta below, not by the return value.
+                // forge-lint: disable-next-line(unused-return)
+                IPOLSplitter(polSplitter).redeemPT(verseId, ptToRedeem, address(this));
+            } else {
+                // Dust PT that floors to zero uAsset would revert in redeemPT; return it instead
+                // of failing the whole atomic exit.
+                IERC20(pt).safeTransfer(msg.sender, ptToRedeem);
+            }
+        }
 
         uint256 polToRedeem = IERC20(verse.pol).balanceOf(address(this)) - polBefore;
         if (polToRedeem > 0) {
+            // The launcher proxy burns the helper's POL through MemePol.burn(account, amount),
+            // which spends the holder's allowance, so the helper must approve it per call.
+            SafeERC20.forceApprove(IERC20(verse.pol), address(LAUNCHER), polToRedeem);
             // The end-to-end minimums below cover the whole exit; zero per-leg minimums are safe
             // because the whole unwind executes atomically at one pool price inside this call.
             // forge-lint: disable-next-line(unused-return)
             LAUNCHER.redeemMemecoinLiquidity(verseId, polToRedeem, true, 0, 0, limits.deadline);
+            SafeERC20.forceApprove(IERC20(verse.pol), address(LAUNCHER), 0);
         }
 
         uAssetOut = IERC20(verse.uAsset).balanceOf(address(this)) - uAssetBefore;

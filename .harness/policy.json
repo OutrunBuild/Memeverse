@@ -1519,6 +1519,19 @@
             "script/deployment/OutrunDeployer.sol",
             "script/deployment/interfaces/IOutrunDeployer.sol"
           ]
+        },
+        {
+          "change_tests": [
+            "test/verse/MemeverseExitHelper.t.sol"
+          ],
+          "evidence_tests": [
+            "test/verse/MemeverseExitHelper.t.sol"
+          ],
+          "id": "verse-exit-helper",
+          "paths": [
+            "src/verse/MemeverseExitHelper.sol",
+            "src/verse/interfaces/IMemeverseExitHelper.sol"
+          ]
         }
       ]
     }

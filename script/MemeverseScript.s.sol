@@ -80,7 +80,10 @@ contract MemeverseScript is GenesisCreditAirdropBase {
     string internal constant SALT_MEMEVERSE_UNISWAP_HOOK_LENS = "MemeverseUniswapHookLens";
     string internal constant SALT_MEMEVERSE_SWAP_ROUTER = "MemeverseSwapRouter";
     string internal constant SALT_MEMEVERSE_YT_FLASH_SWAP_ROUTER = "MemeverseYTFlashSwapRouter";
-    string internal constant SALT_MEMEVERSE_EXIT_HELPER = "MemeverseExitHelper";
+    // Salt revision 2: the helper's bytecode is immutable at its CREATE3 address, so the
+    // allowance/Pt-dust fix ships as a new salt within the same deployment generation. Future
+    // full deploys derive this address directly; re-running the batch is idempotent.
+    string internal constant SALT_MEMEVERSE_EXIT_HELPER = "MemeverseExitHelperV2";
     string internal constant SALT_UNISWAP_V4_POOL_MANAGER = "UniswapV4PoolManager";
 
     // LayerZero executor gas budgets for the two cross-chain compose routes (independent holders —
